@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.13'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.14'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -302,6 +302,16 @@ public static int SetMode(int w, int h, int hz) {   // 0 = done; tested first so
     if (ChangeDisplaySettings(ref dm, 2) != 0) return -2;   // CDS_TEST
     return ChangeDisplaySettings(ref dm, 1);
 }
+// stretched resolution: fixedOut 1 = stretch to fill, 0 = driver default. flags: 0 = until restart, 1 = saved, 2 = only test.
+// Tested first, so an unsupported mode is never applied; drivers that ignore the scaling field still get the resolution.
+public static int SetScaled(int w, int h, int hz, int fixedOut, int flags) {
+    var dm = new DevMode(); dm.Size = (short)Marshal.SizeOf(dm);
+    if (!EnumDisplaySettings(null, -1, ref dm)) return -1;
+    dm.Width = w; dm.Height = h; dm.Hz = hz; dm.Fixed = fixedOut; dm.Fields = 0x80000 | 0x100000 | 0x400000 | 0x20000000;
+    if (ChangeDisplaySettings(ref dm, 2) != 0) { dm.Fields &= ~0x20000000; if (ChangeDisplaySettings(ref dm, 2) != 0) return -2; }
+    return flags == 2 ? 0 : ChangeDisplaySettings(ref dm, flags);
+}
+public static int CurrentFixed() { var d = new DevMode(); d.Size = (short)Marshal.SizeOf(d); EnumDisplaySettings(null, -1, ref d); return d.Fixed; }
 '@
 Add-Type -Namespace HT -Name Native -ErrorAction SilentlyContinue -MemberDefinition $NativeSrc   # kept in a variable: the color keeper reuses it
 
@@ -2142,7 +2152,9 @@ $Xaml = @'
       <RadioButton x:Name="NavFans"  Style="{StaticResource Nav}" Tag="&#xE9CA;" Content="Fans &amp; Cooling"/>
       <RadioButton x:Name="NavPerf"  Style="{StaticResource Nav}" Tag="&#xEC4A;" Content="FPS &amp; Performance"/>
       <RadioButton x:Name="NavGpu"  Style="{StaticResource Nav}" Tag="&#xE964;" Content="Graphics Card"/>
-      <RadioButton x:Name="NavDisplay" Style="{StaticResource Nav}" Tag="&#xE7F8;" Content="Display"/><RadioButton x:Name="NavColor" Style="{StaticResource Nav}" Tag="&#xE790;" Content="Color &amp; Quality"/><RadioButton x:Name="NavInput" Style="{StaticResource Nav}" Tag="&#xE916;" Content="Input &amp; Latency"/>
+      <RadioButton x:Name="NavOc"  Style="{StaticResource Nav}" Tag="&#xE945;" Content="Overclocking"/>
+      <RadioButton x:Name="NavDisplay" Style="{StaticResource Nav}" Tag="&#xE7F8;" Content="Display"/>
+      <RadioButton x:Name="NavStretch" Style="{StaticResource Nav}" Tag="&#xE740;" Content="Stretched Res"/><RadioButton x:Name="NavColor" Style="{StaticResource Nav}" Tag="&#xE790;" Content="Color &amp; Quality"/><RadioButton x:Name="NavInput" Style="{StaticResource Nav}" Tag="&#xE916;" Content="Input &amp; Latency"/>
       <RadioButton x:Name="NavMouse" Style="{StaticResource Nav}" Tag="&#xE962;" Content="Mouse"/><RadioButton x:Name="NavKeys" Style="{StaticResource Nav}" Tag="&#xE765;" Content="Keyboard"/>
       <RadioButton x:Name="NavNet"   Style="{StaticResource Nav}" Tag="&#xE968;" Content="Network &amp; Wi-Fi"/><RadioButton x:Name="NavPad" Style="{StaticResource Nav}" Tag="&#xE7FC;" Content="Controller"/>
       <RadioButton x:Name="NavAudio" Style="{StaticResource Nav}" Tag="&#xE767;" Content="Audio"/>
@@ -2162,6 +2174,7 @@ $Xaml = @'
       <RadioButton x:Name="NavBench" Style="{StaticResource Nav}" Tag="&#xE9D9;" Content="Benchmark"/>
       <RadioButton x:Name="NavSec" Style="{StaticResource Nav}" Tag="&#xEA18;" Content="Security"/>
       <RadioButton x:Name="NavHist" Style="{StaticResource Nav}" Tag="&#xE81C;" Content="History"/>
+      <RadioButton x:Name="NavHwid" Style="{StaticResource Nav}" Tag="&#xE8EC;" Content="Hardware IDs"/>
       <RadioButton x:Name="NavTools" Style="{StaticResource Nav}" Tag="&#xE896;" Content="Tools &amp; Downloads"/><RadioButton x:Name="NavSettings" Style="{StaticResource Nav}" Tag="&#xE713;" Content="Settings"/>
     </StackPanel></ScrollViewer>
     <Button x:Name="BtnUpdPill" Grid.Row="1" Grid.RowSpan="2" VerticalAlignment="Bottom" Margin="16,0,16,42" Style="{StaticResource BtnBig}" FontSize="13" Padding="12,9" Visibility="Collapsed">
@@ -2864,6 +2877,73 @@ $Xaml = @'
             <TextBlock Text="Every change Hype Tweaks made on this PC, newest first. Undo any of them right here." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnHistClear" Content="Clear list" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
           <StackPanel x:Name="HistList" Margin="0,12,0,0"/>
+        </StackPanel>
+      </ScrollViewer>
+
+      <ScrollViewer x:Name="PageHwid" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,6,32,28">
+          <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,300,0"><TextBlock Text="Hardware IDs" Style="{StaticResource H1}"/>
+            <TextBlock Text="The serial numbers and IDs of every part, the ones games, anti-cheat and Windows activation use to recognize this PC. Read-only: nothing here is changed." Style="{StaticResource Sub}" TextWrapping="Wrap"/></StackPanel>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+              <Button x:Name="BtnHwidShow" Content="Show serials" Style="{StaticResource Ghost}"/>
+              <Button x:Name="BtnHwidCopy" Content="Copy all" Style="{StaticResource Ghost}"/>
+              <Button x:Name="BtnHwidRefresh" Content="Refresh" Style="{StaticResource Ghost}" Margin="0"/></StackPanel></Grid>
+          <ProgressBar x:Name="HwidBusy" IsIndeterminate="True" Style="{StaticResource Bar}" Margin="0,6,0,6" Visibility="Collapsed"/>
+          <TextBlock x:Name="TxtHwid" Style="{StaticResource Small}" Margin="0,0,0,10" Text="Serials are hidden so you can share screenshots safely. Copy buttons always copy the full value."/>
+          <StackPanel x:Name="HwidList"/>
+        </StackPanel>
+      </ScrollViewer>
+
+      <ScrollViewer x:Name="PageStretch" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,6,32,28">
+          <TextBlock Text="Stretched Resolution" Style="{StaticResource H1}"/>
+          <TextBlock Text="Play at 4:3 or another lower resolution stretched to fill your screen: wider-looking players and higher FPS, like the pros in Valorant, Fortnite and CS2." Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,4,0,14"/>
+          <Border x:Name="StretchKeepBar" Visibility="Collapsed" CornerRadius="12" Padding="18,12" Margin="0,0,0,12" Background="#24161A" BorderBrush="#FF2E4A" BorderThickness="1"><Grid>
+            <TextBlock x:Name="TxtStretchKeep" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="White"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"><Button x:Name="BtnStretchKeep" Content="Keep" Style="{StaticResource Btn}"/><Button x:Name="BtnStretchRevert" Content="Go back" Style="{StaticResource Ghost}" Margin="0"/></StackPanel></Grid></Border>
+          <Border Style="{StaticResource Card}" Padding="22,18"><StackPanel>
+            <Grid><StackPanel Margin="0,0,320,0"><TextBlock Text="YOUR SCREEN" FontSize="11" FontWeight="SemiBold" Foreground="#7E7E86"/>
+                <TextBlock x:Name="TxtStretchCur" FontSize="20" FontWeight="Bold" Foreground="White" Margin="0,4,0,0"/>
+                <TextBlock x:Name="TxtStretchNative" Style="{StaticResource Small}"/></StackPanel>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center"><Button x:Name="BtnStretchNative" Content="Back to normal" Style="{StaticResource Ghost}"/><Button x:Name="BtnStretchGpu" Content="GPU scaling settings" Style="{StaticResource Ghost}" Margin="0"/></StackPanel></Grid>
+            <TextBlock Text="PICK A RESOLUTION" FontSize="11" FontWeight="SemiBold" Foreground="#7E7E86" Margin="0,16,0,8"/>
+            <WrapPanel x:Name="StretchPresets"/>
+            <StackPanel Orientation="Horizontal" Margin="0,4,0,0"><TextBlock Text="Custom" VerticalAlignment="Center" Foreground="#C9C9CF" Margin="0,0,10,0"/>
+              <TextBox x:Name="TxtStretchW" Width="70" Height="32" Padding="8,0" VerticalContentAlignment="Center"/><TextBlock Text="x" VerticalAlignment="Center" Margin="8,0" Foreground="#9A9AA2"/>
+              <TextBox x:Name="TxtStretchH" Width="70" Height="32" Padding="8,0" VerticalContentAlignment="Center"/>
+              <Button x:Name="BtnStretchCustom" Content="Use" Style="{StaticResource Ghost}" Margin="10,0,0,0"/></StackPanel>
+            <Grid Margin="0,14,0,0"><StackPanel Margin="0,0,70,0"><TextBlock Text="Keep it after a restart" FontWeight="SemiBold"/>
+                <TextBlock Text="Off: Windows goes back to your normal resolution when the PC restarts, so you can never get stuck." Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
+              <ToggleButton x:Name="SwStretchKeep" Style="{StaticResource Switch}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
+            <Button x:Name="BtnStretchApply" Content="Apply stretched" Style="{StaticResource BtnBig}" HorizontalAlignment="Left" Margin="0,16,0,0"/>
+            <TextBlock x:Name="TxtStretchNote" Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,12,0,0"/>
+          </StackPanel></Border>
+          <TextBlock Text="GAME SETTINGS" Style="{StaticResource H2}" Margin="0,18,0,10"/>
+          <TextBlock Text="Valorant and Fortnite only stretch when their settings file has the same resolution and black bars off. Close the game first. The original file is backed up and Restore puts it back." Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+          <StackPanel x:Name="StretchGames"/>
+        </StackPanel>
+      </ScrollViewer>
+
+      <ScrollViewer x:Name="PageOc" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,6,32,28">
+          <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,140,0"><TextBlock Text="Overclocking" Style="{StaticResource H1}"/>
+            <TextBlock Text="Where your CPU, memory and graphics card stand, the safe one-click limits, and a step-by-step plan for the rest." Style="{StaticResource Sub}" TextWrapping="Wrap"/></StackPanel>
+            <Button x:Name="BtnOcRefresh" Content="Refresh" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
+          <ProgressBar x:Name="OcBusy" IsIndeterminate="True" Style="{StaticResource Bar}" Margin="0,6,0,6" Visibility="Collapsed"/>
+          <StackPanel x:Name="OcList" Margin="0,8,0,0"/>
+          <Border x:Name="OcPlCard" Style="{StaticResource Card}" Padding="22,18" Margin="0,0,0,10" Visibility="Collapsed"><StackPanel>
+            <TextBlock Text="GRAPHICS CARD POWER LIMIT" FontSize="11" FontWeight="SemiBold" Foreground="#7E7E86"/>
+            <TextBlock x:Name="TxtOcPl" FontSize="20" FontWeight="Bold" Foreground="White" Margin="0,4,0,0"/>
+            <TextBlock Text="More power lets the card hold higher boost clocks under load (more heat and fan noise). Less power runs it cooler and quieter. Only the range NVIDIA allows for your card is offered. Goes back to default when the PC restarts." Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,4,0,10"/>
+            <Slider x:Name="SlOcPl" SmallChange="1" LargeChange="10" IsSnapToTickEnabled="True" TickFrequency="1"/>
+            <StackPanel Orientation="Horizontal" Margin="0,12,0,0"><Button x:Name="BtnOcPlApply" Content="Apply" Style="{StaticResource Btn}"/><Button x:Name="BtnOcPlMax" Content="Max" Style="{StaticResource Ghost}"/><Button x:Name="BtnOcPlDef" Content="Default" Style="{StaticResource Ghost}" Margin="0"/></StackPanel>
+          </StackPanel></Border>
+          <TextBlock Text="YOUR OVERCLOCKING PLAN" Style="{StaticResource H2}" Margin="0,8,0,10"/>
+          <StackPanel x:Name="OcSteps"/>
+          <TextBlock Text="TOOLS" Style="{StaticResource H2}" Margin="0,8,0,10"/>
+          <Border Style="{StaticResource Card}" Padding="22,18"><StackPanel>
+            <TextBlock Text="Test every step: run a stress test for 15+ minutes and play a game for an hour. A crash, freeze or error means go back one step. Overclocking is at your own risk and can void warranties." Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+            <WrapPanel x:Name="OcTools"/></StackPanel></Border>
         </StackPanel>
       </ScrollViewer>
 
@@ -5965,7 +6045,7 @@ function Set-CfgText([string]$Text, $C) {   # returns @(new text, number of keys
         $rx = switch ($C.Fmt) { 'ini' { "(?m)^([ \t]*$ek[ \t]*=[ \t]*)[^\r\n]*" } 'quoted' { "(?m)^([ \t]*`"$ek`"[ \t]+`")[^`"\r\n]*(`")" } 'ow' { "(?m)^([ \t]*$ek[ \t]*=[ \t]*`")[^`"\r\n]*(`")" } 'colon' { "(?m)^(${ek}:)[^\r\n]*" } }
         $rep = if ($C.Fmt -in 'quoted', 'ow') { '${1}' + $v + '${2}' } else { '${1}' + $v }
         $new = [regex]::Replace($Text, $rx, $rep)
-        if ([regex]::IsMatch($Text, $rx)) { if ($new -ne $Text) { $n++ }; $Text = $new }
+        if ([regex]::IsMatch($Text, $rx)) { if ($new -cne $Text) { $n++ }; $Text = $new }   # -cne: True to true is a change too
     }
     @($Text, $n)
 }
@@ -6317,16 +6397,247 @@ $Window.Add_ContentRendered({
 })
 $Window.Add_Closed({ Stop-Overlay; Set-Tray $false })
 
+# ---------------------------------------------------------------- hardware IDs (read-only)
+$HwidWork = {
+    $r = New-Object System.Collections.Generic.List[object]
+    function Add-I($S, $N, $V) { $v = "$V".Trim(); if ($v) { $r.Add([pscustomobject]@{ S = $S; N = "$N".Trim(); V = $v }) } }
+    $cim = { param($c, $ns = 'root/cimv2') try { @(Get-CimInstance -Namespace $ns -ClassName $c -ErrorAction Stop) } catch { @() } }
+    foreach ($b in (& $cim Win32_ComputerSystemProduct)) { Add-I 'Motherboard' 'System UUID (SMBIOS)' $b.UUID }
+    foreach ($b in (& $cim Win32_BaseBoard)) { Add-I 'Motherboard' "Board serial  ($("$($b.Manufacturer) $($b.Product)".Trim()))" $b.SerialNumber }
+    foreach ($b in (& $cim Win32_BIOS)) { Add-I 'Motherboard' "BIOS serial  ($($b.Manufacturer) $($b.SMBIOSBIOSVersion))" $b.SerialNumber }
+    foreach ($b in (& $cim Win32_SystemEnclosure)) { Add-I 'Motherboard' 'Chassis serial' $b.SerialNumber }
+    foreach ($c in (& $cim Win32_Processor)) { Add-I 'Processor' "Processor ID  ($($c.Name))" $c.ProcessorId }
+    foreach ($d in @(Get-PhysicalDisk -ErrorAction SilentlyContinue | Sort-Object DeviceId)) { Add-I 'Drives' "$($d.FriendlyName)  ($($d.BusType))" $d.SerialNumber }
+    foreach ($v in (& $cim Win32_LogicalDisk | Where-Object { $_.VolumeSerialNumber })) { Add-I 'Drives' "Volume serial  $($v.DeviceID)" $v.VolumeSerialNumber }
+    foreach ($m in (& $cim Win32_PhysicalMemory)) { Add-I 'Memory' "$($m.DeviceLocator)  ($("$($m.Manufacturer) $($m.PartNumber)".Trim()))" $m.SerialNumber }
+    foreach ($g in (& $cim Win32_VideoController)) { Add-I 'Graphics' "$($g.Name)" $g.PNPDeviceID }
+    foreach ($m in (& $cim WmiMonitorID 'root/wmi')) {
+        $dec = { param($a) -join ([char[]]@($a | Where-Object { $_ }) ) }
+        Add-I 'Monitors' "$(& $dec $m.UserFriendlyName)$(if (-not $m.UserFriendlyName) { 'Monitor' })  ($(& $dec $m.ManufacturerName))" (& $dec $m.SerialNumberID)
+    }
+    foreach ($a in @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Sort-Object Name)) { Add-I 'Network' "MAC  $($a.Name)  ($($a.InterfaceDescription))" $a.MacAddress }
+    try { $t = Get-TpmEndorsementKeyInfo -HashAlgorithm Sha256 -ErrorAction Stop; Add-I 'Security chip (TPM)' 'Endorsement key hash' $t.PublicKeyHash } catch { }
+    foreach ($t in (& $cim Win32_Tpm 'root/cimv2/Security/MicrosoftTpm')) { Add-I 'Security chip (TPM)' 'Maker and version' "$($t.ManufacturerIdTxt) $($t.ManufacturerVersion)  (TPM $(("$($t.SpecVersion)" -split ',')[0].Trim()))" }
+    Add-I 'Windows' 'Machine GUID' (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography' -ErrorAction SilentlyContinue).MachineGuid
+    foreach ($o in (& $cim Win32_OperatingSystem)) { Add-I 'Windows' 'Product ID' $o.SerialNumber }
+    Add-I 'Windows' 'Computer name' $env:COMPUTERNAME
+    ConvertTo-Json -InputObject $r.ToArray() -Compress   # not @($r): PS 5.1's array binder can fail on a generic List here
+}
+$HwidJunk = '^(to be filled.*|default string|system serial number|none|n/?a|not (specified|applicable|available)|0+|chassis serial number|base board serial number|123456789|[0\-]+)$'   # placeholders makers leave in
+function Format-Hwid([string]$V) {
+    if ($V -match $HwidJunk) { return 'not set by the maker' }
+    if ($script:HwidShow -or $V.Length -le 4) { return $V }
+    ([string][char]0x2022 * [math]::Min(12, $V.Length - 4)) + $V.Substring($V.Length - 4)   # last 4 stay visible to tell parts apart
+}
+function Show-HwidResult([string]$Out) {
+    $ui.HwidBusy.Visibility = 'Collapsed'; $ui.BtnHwidRefresh.IsEnabled = $true
+    $list = @(try { ($Out | ConvertFrom-Json) | ForEach-Object { $_ } } catch { }) | Where-Object { $_ }
+    $script:HwidItems = @([pscustomobject]@{ S = 'Hype Tweaks'; N = 'PC ID (what your key is locked to)'; V = (Format-PcId (Get-PcId)) }) + $list
+    Show-HwidList
+}
+function Show-HwidList {
+    $ui.HwidList.Children.Clear()
+    $ui.BtnHwidShow.Content = if ($script:HwidShow) { 'Hide serials' } else { 'Show serials' }
+    foreach ($grp in ($script:HwidItems | Group-Object S)) {
+        $sp = New-Object Windows.Controls.StackPanel
+        [void]$sp.Children.Add([HT.Theme]::Parse("<TextBlock xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Text='$(ConvertTo-XmlText $grp.Name.ToUpper())' FontSize='11' FontWeight='SemiBold' Foreground='#FF4A62' Margin='0,0,0,6'/>"))
+        foreach ($i in $grp.Group) {
+            $junk = $i.V -match $HwidJunk
+            [void]$sp.Children.Add([HT.Theme]::Parse(@"
+<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Margin='0,3'><Grid.ColumnDefinitions><ColumnDefinition Width='5*'/><ColumnDefinition Width='4*'/><ColumnDefinition Width='Auto'/></Grid.ColumnDefinitions>
+ <TextBlock Text='$(ConvertTo-XmlText $i.N)' FontSize='12.5' Foreground='#C9C9CF' TextTrimming='CharacterEllipsis' VerticalAlignment='Center' Margin='0,0,12,0' ToolTip='$(ConvertTo-XmlText $i.N)'/>
+ <TextBlock Grid.Column='1' Text='$(ConvertTo-XmlText (Format-Hwid $i.V))' FontFamily='Consolas' FontSize='12.5' Foreground='$(if ($junk) { '#77777F' } else { 'White' })' TextTrimming='CharacterEllipsis' VerticalAlignment='Center' Margin='0,0,12,0'/>
+ <Button Grid.Column='2' Content='Copy' Tag='$(ConvertTo-XmlText $i.V)' Padding='10,2' Margin='0' Visibility='$(if ($junk) { 'Hidden' } else { 'Visible' })'/>
+</Grid>
+"@))
+        }
+        foreach ($g in @($sp.Children | Where-Object { $_ -is [Windows.Controls.Grid] })) { $g.Children[2].Style = $Window.FindResource('Ghost') }
+        $b = New-Object Windows.Controls.Border; $b.Style = $Window.FindResource('Card'); $b.Margin = '0,0,0,10'; $b.Child = $sp
+        [void]$ui.HwidList.Children.Add($b)
+    }
+}
+function Show-Hwid { $ui.HwidBusy.Visibility = 'Visible'; $ui.BtnHwidRefresh.IsEnabled = $false; Invoke-Bg $HwidWork $null { param($out) Show-HwidResult $out } }
+$ui.HwidList.AddHandler([Windows.Controls.Primitives.ButtonBase]::ClickEvent, [Windows.RoutedEventHandler]{
+    param($s, $e); $v = "$($e.OriginalSource.Tag)"; if ($v) { [Windows.Clipboard]::SetText($v); Set-Status 'Copied.' }
+})
+$ui.BtnHwidShow.Add_Click({ $script:HwidShow = -not $script:HwidShow; if ($script:HwidItems) { Show-HwidList } })
+$ui.BtnHwidRefresh.Add_Click({ Show-Hwid })
+$ui.BtnHwidCopy.Add_Click({
+    if (-not $script:HwidItems) { return }
+    $t = ($script:HwidItems | Group-Object S | ForEach-Object { "[$($_.Name)]"; foreach ($i in $_.Group) { "$($i.N): $(if ($i.V -match $HwidJunk) { 'not set' } else { $i.V })" }; '' }) -join "`r`n"
+    [Windows.Clipboard]::SetText($t); Set-Status "All $(@($script:HwidItems).Count) IDs copied (full values: share them only with people you trust)."
+})
+
+# ---------------------------------------------------------------- stretched resolution
+$StretchPresets = @(@(1440, 1080, '4:3 (most popular)'), @(1280, 960, '4:3'), @(1024, 768, '4:3'), @(1280, 1024, '5:4'), @(1680, 1050, '16:10'), @(1600, 900, '16:9 lower'))
+function Get-StretchModes {   # @{ 'WxH' = highest Hz } for the main screen
+    $m = @{}; foreach ($x in [HT.Native]::ListModes()) { if ($x -match '^(\d+) x (\d+) @ (\d+) Hz$') { $k = "$($Matches[1])x$($Matches[2])"; if ([int]$Matches[3] -gt [int]$m[$k]) { $m[$k] = [int]$Matches[3] } } }; $m
+}
+function Get-NativeMode {   # remembered before the first stretch; otherwise the current mode (when not stretched) or the biggest one
+    if ("$($AppSettings.NativeMode)" -match '^(\d+)x(\d+)@(\d+)$') { return @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3]) }
+    $c = [HT.Native]::CurrentMode(); if ([HT.Native]::CurrentFixed() -ne 1) { return $c }
+    $f = @([HT.Native]::ListModes())[0]; if ($f -match '^(\d+) x (\d+) @ (\d+) Hz$') { @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3]) } else { $c }
+}
+function Show-Stretch {
+    $c = [HT.Native]::CurrentMode(); $n = Get-NativeMode; $modes = Get-StretchModes
+    $ui.TxtStretchCur.Text = "$($c[0]) x $($c[1]) @ $($c[2]) Hz$(if ([HT.Native]::CurrentFixed() -eq 1 -or $c[0] -ne $n[0]) { '  ·  stretched' })"
+    $ui.TxtStretchNative.Text = "Normal: $($n[0]) x $($n[1]) @ $($n[2]) Hz"
+    if (-not $script:StretchPick) { $script:StretchPick = @(1440, 1080) }
+    $ui.StretchPresets.Children.Clear()
+    foreach ($p in $StretchPresets) {
+        if ($p[0] -ge $n[0] -and $p[1] -ge $n[1]) { continue }
+        $ok = $modes.ContainsKey("$($p[0])x$($p[1])")
+        $b = New-Object Windows.Controls.Button; $b.Content = "$($p[0]) x $($p[1])  $($p[2])$(if (-not $ok) { '  (add first)' })"; $b.Tag = @($p[0], $p[1]); $b.Margin = '0,0,8,8'; $b.Padding = '12,6'
+        $b.Style = $Window.FindResource($(if ($p[0] -eq $script:StretchPick[0] -and $p[1] -eq $script:StretchPick[1]) { 'Btn' } else { 'Ghost' }))
+        $b.Add_Click({ $script:StretchPick = $this.Tag; Show-Stretch }); [void]$ui.StretchPresets.Children.Add($b)
+    }
+    $ui.TxtStretchW.Text = "$($script:StretchPick[0])"; $ui.TxtStretchH.Text = "$($script:StretchPick[1])"
+    $k = "$($script:StretchPick[0])x$($script:StretchPick[1])"
+    $ui.BtnStretchApply.IsEnabled = $modes.ContainsKey($k)
+    $ui.TxtStretchNote.Text = if ($modes.ContainsKey($k)) { "$($script:StretchPick[0]) x $($script:StretchPick[1]) runs at up to $($modes[$k]) Hz on this screen. If you see black bars after applying, open GPU scaling settings: NVIDIA: Adjust desktop size and position > Full-screen, scaling on GPU. AMD: Display > GPU Scaling on, Scaling Mode Full panel." }
+        else { "$($script:StretchPick[0]) x $($script:StretchPick[1]) is not in your screen's list yet. Add it as a custom resolution: NVIDIA Control Panel > Change resolution > Customize > Create custom resolution. AMD Software > Display > Custom Resolutions. Then come back and press Refresh (switch pages)." }
+    Show-StretchGames
+}
+function Set-StretchMode([int[]]$M, [int]$Fixed, [int]$Flags) { [HT.Native]::SetScaled($M[0], $M[1], $M[2], $Fixed, $Flags) }
+$StretchTimer = New-Object Windows.Threading.DispatcherTimer; $StretchTimer.Interval = [TimeSpan]::FromSeconds(1)
+function Stop-StretchKeep([bool]$Keep) {
+    $StretchTimer.Stop(); $ui.StretchKeepBar.Visibility = 'Collapsed'
+    if (-not $Keep) { [void](Set-StretchMode $script:StretchOld 0 0); Set-Status 'Changed back.' } else { Set-Status 'Stretched resolution kept.' }
+    Show-Stretch
+}
+$StretchTimer.Add_Tick({ $script:StretchLeft--; if ($script:StretchLeft -le 0) { Stop-StretchKeep $false } else { $ui.TxtStretchKeep.Text = "Keep this resolution? Going back in $($script:StretchLeft) s." } })
+$ui.BtnStretchKeep.Add_Click({ Stop-StretchKeep $true })
+$ui.BtnStretchRevert.Add_Click({ Stop-StretchKeep $false })
+$ui.BtnStretchApply.Add_Click({
+    $modes = Get-StretchModes; $k = "$($script:StretchPick[0])x$($script:StretchPick[1])"; if (-not $modes.ContainsKey($k)) { return }
+    if ([HT.Native]::CurrentFixed() -ne 1 -and -not $AppSettings.NativeMode) { $c = [HT.Native]::CurrentMode(); Set-AppSetting 'NativeMode' "$($c[0])x$($c[1])@$($c[2])" }
+    $script:StretchOld = [HT.Native]::CurrentMode()
+    $r = Set-StretchMode @($script:StretchPick[0], $script:StretchPick[1], $modes[$k]) 1 $(if ($ui.SwStretchKeep.IsChecked) { 1 } else { 0 })
+    if ($r -ne 0) { Set-Status "Your screen or driver does not accept that mode (code $r)." $true; return }
+    Add-History 'stretch' "Stretched resolution $($script:StretchPick[0]) x $($script:StretchPick[1])" 'Applied'
+    $script:StretchLeft = 15; $ui.TxtStretchKeep.Text = 'Keep this resolution? Going back in 15 s.'; $ui.StretchKeepBar.Visibility = 'Visible'; $StretchTimer.Start(); Show-Stretch
+})
+$ui.BtnStretchNative.Add_Click({
+    $r = Set-StretchMode (Get-NativeMode) 0 1   # saved, so a stretch that was kept after restart is undone too
+    if ($r -ne 0) { Set-Status "Could not switch back (code $r). Use Windows Display settings." $true; return }
+    Set-AppSetting 'NativeMode' $null; Add-History 'stretch' 'Normal resolution' 'Undone'; Set-Status 'Back to your normal resolution.'; Show-Stretch
+})
+$ui.BtnStretchCustom.Add_Click({
+    $w = 0; $h = 0
+    if (-not [int]::TryParse($ui.TxtStretchW.Text, [ref]$w) -or -not [int]::TryParse($ui.TxtStretchH.Text, [ref]$h) -or $w -lt 640 -or $h -lt 480 -or $w -gt 7680 -or $h -gt 4320) { Set-Status 'Enter a width and height, like 1440 x 1080.' $true; return }
+    $script:StretchPick = @($w, $h); Show-Stretch
+})
+$ui.BtnStretchGpu.Add_Click({
+    if ("$GpuName" -match 'NVIDIA') { try { Start-Process 'shell:AppsFolder\NVIDIACorp.NVIDIAControlPanel_56jk63e9ld8a8!NVIDIACorp.NVIDIAControlPanel' -ErrorAction Stop } catch { Set-Status 'Open NVIDIA Control Panel from the Start menu.' $true } }
+    elseif ("$GpuName" -match 'AMD|Radeon') { $a = "$env:ProgramFiles\AMD\CNext\CNext\RadeonSoftware.exe"; if (Test-Path $a) { Start-Process $a } else { Set-Status 'Open AMD Software: Adrenalin Edition from the Start menu.' $true } }
+    else { Start-Process 'ms-settings:display' }
+})
+function Get-StretchCfg($Base) {   # a game config entry from $GameCfgs with the picked resolution and black bars off
+    $w = "$($script:StretchPick[0])"; $h = "$($script:StretchPick[1])"
+    $set = [ordered]@{ ResolutionSizeX = $w; ResolutionSizeY = $h; LastUserConfirmedResolutionSizeX = $w; LastUserConfirmedResolutionSizeY = $h; DesiredScreenWidth = $w; DesiredScreenHeight = $h
+        LastUserConfirmedDesiredScreenWidth = $w; LastUserConfirmedDesiredScreenHeight = $h; FullscreenMode = '0'; LastConfirmedFullscreenMode = '0'; PreferredFullscreenMode = '0'; bShouldLetterbox = 'False'; bLastConfirmedShouldLetterbox = 'False' }
+    @{ Name = $Base.Name; Proc = $Base.Proc; Fmt = 'ini'; Files = $Base.Files; Set = $set }
+}
+function Show-StretchGames {
+    $ui.StretchGames.Children.Clear()
+    foreach ($g in @($GameCfgs | Where-Object { $_.Name -in 'Valorant', 'Fortnite' })) {
+        $files = Get-CfgFiles $g; $done = @($files | Where-Object { Test-Path -LiteralPath "$_.hypebak" }).Count
+        $sp = New-Object Windows.Controls.StackPanel; $sp.Orientation = 'Horizontal'
+        if ($files) {
+            [void]$sp.Children.Add((New-Pill "Set $($script:StretchPick[0]) x $($script:StretchPick[1])" $true $g {
+                try { $n = Invoke-GameCfg (Get-StretchCfg $this.Tag); Set-Status $(if ($n) { "$($this.Tag.Name): set to $($script:StretchPick[0]) x $($script:StretchPick[1]) fullscreen, black bars off. Apply the stretched resolution here before starting the game." } else { "$($this.Tag.Name) already uses this resolution." }) } catch { Set-Status $_.Exception.Message $true }
+                Show-StretchGames }))
+            if ($done) { [void]$sp.Children.Add((New-Pill 'Restore' $false $g { try { [void](Undo-GameCfg $this.Tag); Set-Status "$($this.Tag.Name): original settings file put back." } catch { Set-Status $_.Exception.Message $true }; Show-StretchGames })) }
+        }
+        [void]$ui.StretchGames.Children.Add((New-Card $g.Name $(if ($files) { 'Sets the resolution, fullscreen mode and black bars off in its settings file.' } else { 'Not found: start the game once so it creates its settings file.' }) @($(if ($done) { 'Changed' })) $sp))
+    }
+    [void]$ui.StretchGames.Children.Add((New-Card 'Counter-Strike 2 and others' 'Set it in game: Video > Aspect ratio 4:3, the same resolution, and Display mode Fullscreen. Then pick "Stretched" in GPU scaling settings (above).' @() $null))
+}
+
+# ---------------------------------------------------------------- overclocking
+$OcWork = {
+    param($smi)
+    $r = [ordered]@{}
+    try { $c = Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1; $r.Cpu = "$($c.Name)".Trim(); $r.CpuBase = [int]$c.MaxClockSpeed; $r.Cores = [int]$c.NumberOfCores; $r.Threads = [int]$c.NumberOfLogicalProcessors } catch { }
+    try { $pp = (Get-Counter '\Processor Information(_Total)\% Processor Performance' -SampleInterval 1 -MaxSamples 1 -ErrorAction Stop).CounterSamples[0].CookedValue; $r.CpuNow = [int]($r.CpuBase * $pp / 100) } catch { }
+    try { $m = @(Get-CimInstance Win32_PhysicalMemory -ErrorAction Stop); $r.RamNow = [int]($m | Measure-Object ConfiguredClockSpeed -Minimum).Minimum; $r.RamRated = [int]($m | Measure-Object Speed -Maximum).Maximum; $r.RamType = [int]$m[0].SMBIOSMemoryType; $r.RamParts = (@($m | ForEach-Object { "$($_.PartNumber)".Trim() } | Select-Object -Unique) -join ', ') } catch { }
+    if ($smi) {
+        $psi = New-Object Diagnostics.ProcessStartInfo($smi, '--query-gpu=name,power.limit,power.default_limit,power.min_limit,power.max_limit,clocks.gr,clocks.max.gr,clocks.mem,clocks.max.mem,temperature.gpu --format=csv,noheader,nounits')
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true
+        try { $p = [Diagnostics.Process]::Start($psi); $r.Smi = ($p.StandardOutput.ReadToEnd() -split "`n")[0].Trim(); $p.WaitForExit() } catch { }
+    }
+    ConvertTo-Json $r -Compress
+}
+function Get-SmiNum([string[]]$F, [int]$I) { $x = 0.0; if ($I -lt $F.Count -and [double]::TryParse($F[$I].Trim(), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$x)) { $x } else { $null } }
+function Show-OcResult([string]$Out) {
+    $ui.OcBusy.Visibility = 'Collapsed'; $ui.BtnOcRefresh.IsEnabled = $true; $ui.OcList.Children.Clear(); $ui.OcSteps.Children.Clear()
+    $r = try { $Out | ConvertFrom-Json } catch { $null }; if (-not $r) { return }
+    $amd = "$($r.Cpu)" -match 'AMD|Ryzen'; $x3d = "$($r.Cpu)" -match 'X3D'; $k = "$($r.Cpu)" -match '\d{4,5}K'
+    $cpuLine = "$($r.Cores) cores, $($r.Threads) threads  ·  base $([math]::Round($r.CpuBase / 1000, 2)) GHz$(if ($r.CpuNow) { "  ·  now $([math]::Round($r.CpuNow / 1000, 2)) GHz" })"
+    Add-HealthRow $true "$($r.Cpu)" $cpuLine $ui.OcList
+    $ddr = @{ 26 = 'DDR4'; 34 = 'DDR5' }[[int]$r.RamType]
+    $slow = ($r.RamType -eq 26 -and $r.RamNow -le 2666) -or ($r.RamType -eq 34 -and $r.RamNow -le 4800)
+    if ($r.RamNow) { Add-HealthRow (-not $slow) "Memory: $ddr $($r.RamNow) MT/s" $(if ($slow) { "Running at the safe default speed. Your sticks ($($r.RamParts)) are almost surely rated faster: turn on $(if ($amd) { 'EXPO' } else { 'XMP' }) in the BIOS (step 1 below)." } else { "XMP/EXPO is on ($($r.RamParts))." }) $ui.OcList }
+    $f = @("$($r.Smi)" -split ',')
+    $pl = Get-SmiNum $f 1; $pld = Get-SmiNum $f 2; $plmin = Get-SmiNum $f 3; $plmax = Get-SmiNum $f 4
+    if ($f.Count -ge 10) { Add-HealthRow $true "$($f[0].Trim())" "core $(Get-SmiNum $f 5) / max $(Get-SmiNum $f 6) MHz  ·  memory $(Get-SmiNum $f 7) / max $(Get-SmiNum $f 8) MHz  ·  $([math]::Round([double](Get-SmiNum $f 9)))°C" $ui.OcList }
+    if ($null -ne $pl -and $null -ne $plmin -and $null -ne $plmax -and $plmax -gt $plmin) {
+        $ui.OcPlCard.Visibility = 'Visible'; $script:OcPl = @($pld, $plmin, $plmax)
+        $ui.SlOcPl.Minimum = [math]::Floor($plmin); $ui.SlOcPl.Maximum = [math]::Floor($plmax); $ui.SlOcPl.Value = [math]::Round($pl)
+        Update-OcPlText
+    } else { $ui.OcPlCard.Visibility = 'Collapsed' }
+    $steps = @(, @('1. Memory: XMP / EXPO', "Restart into the BIOS (Del or F2 while booting), find $(if ($amd) { 'EXPO (AMD Extreme Memory Profile)' } else { 'XMP (Extreme Memory Profile)' }) and pick Profile 1. Free performance, made for exactly this. $(if (-not $slow) { 'Already on for you.' })", $(if ($slow) { 'Do this first' } else { 'Done' })))
+    if ($amd) {
+        $steps += , @('2. CPU: Precision Boost Overdrive', "$(if ($x3d) { 'X3D chips gain little from PBO, but Curve Optimizer works: ' } else { '' })In the BIOS, enable PBO, then Curve Optimizer > All Cores > Negative, start at 10. Test, then try 15, 20, 25 or 30. Lower voltage at the same clock = higher boost and less heat. If games crash, go back 5.", $(if ($x3d) { 'Small gain' } else { 'Free 3-8%' }))
+    } elseif ($k) {
+        $steps += , @('2. CPU: power limits and undervolt', 'K chips can boost higher with raised power limits (PL1/PL2) in the BIOS, if your cooler keeps it under 90 °C. Intel 13th/14th gen: update the BIOS first and keep the Intel Default profile for stability.', 'Advanced')
+    } else {
+        $steps += , @('2. CPU', 'This CPU is locked for overclocking. Keep it cool and use Aggressive CPU boost (FPS & Performance page): that is the safe headroom.', 'Locked')
+    }
+    $steps += , @('3. Graphics card: power limit', 'Raise it to the maximum above. The card then holds its top boost clock longer in heavy games. Watch temperatures in Monitor.', 'One click')
+    $steps += , @('4. Graphics card: core and memory', 'In MSI Afterburner: core clock +50 MHz steps, memory +200 MHz steps, testing a game after each. Or undervolt: flatten the curve at around 0.9-0.95 V for the same speed with far less heat. Save as a profile and enable "apply at startup".', 'Advanced')
+    $steps += , @('5. Test', 'After every change: OCCT or y-cruncher 15+ minutes, then an hour of your hardest game. Crashes, freezes, errors or WHEA warnings mean the last step was too far: go back one.', 'Every step')
+    foreach ($st in $steps) { [void]$ui.OcSteps.Children.Add((New-Card $st[0] $st[1] @($st[2]) $null)) }
+    $script:OcStepTitles = @($steps | ForEach-Object { $_[0] })
+}
+function Update-OcPlText { if ($script:OcPl) { $ui.TxtOcPl.Text = "$([int]$ui.SlOcPl.Value) W  ·  default $([int]$script:OcPl[0]) W  ·  range $([int]$script:OcPl[1])-$([int]$script:OcPl[2]) W" } }
+$ui.SlOcPl.Add_ValueChanged({ Update-OcPlText })
+function Set-GpuPowerLimit([int]$W) {
+    if (-not $NvSmi -or -not $script:OcPl -or $W -lt [math]::Floor($script:OcPl[1]) -or $W -gt [math]::Floor($script:OcPl[2])) { Set-Status 'That power limit is outside what your card allows.' $true; return }
+    $ui.BtnOcPlApply.IsEnabled = $false; Set-Status "Setting the power limit to $W W..."
+    Invoke-Bg { param($o)
+        $psi = New-Object Diagnostics.ProcessStartInfo($o.Smi, "-i 0 -pl $($o.W)"); $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        $p = [Diagnostics.Process]::Start($psi); $t = $p.StandardOutput.ReadToEnd() + $p.StandardError.ReadToEnd(); $p.WaitForExit(); "$($p.ExitCode)|$($t.Trim())"
+    } @{ Smi = $NvSmi; W = $W } { param($out)
+        $ui.BtnOcPlApply.IsEnabled = $true; $code, $msg = "$out" -split '\|', 2
+        if ($code -eq '0') { Set-Status "Power limit set to $W W (until the PC restarts)."; Add-History 'gpupl' "GPU power limit $W W" 'Applied' } else { Set-Status "NVIDIA refused: $msg" $true }
+        Show-Oc
+    }
+}
+$ui.BtnOcPlApply.Add_Click({ Set-GpuPowerLimit ([int]$ui.SlOcPl.Value) })
+$ui.BtnOcPlMax.Add_Click({ if ($script:OcPl) { $ui.SlOcPl.Value = [math]::Floor($script:OcPl[2]); Set-GpuPowerLimit ([int]$ui.SlOcPl.Value) } })
+$ui.BtnOcPlDef.Add_Click({ if ($script:OcPl) { $ui.SlOcPl.Value = [math]::Round($script:OcPl[0]); Set-GpuPowerLimit ([int]$ui.SlOcPl.Value) } })
+function Show-Oc {
+    if (-not $ui.OcTools.Children.Count) {
+        $links = [ordered]@{ 'MSI Afterburner' = 'https://www.msi.com/Landing/afterburner/graphics-cards'; 'OCCT (stability test)' = 'https://www.ocbase.com/'; 'y-cruncher (stability test)' = 'http://www.numberworld.org/y-cruncher/'; 'HWiNFO (sensors)' = 'https://www.hwinfo.com/download/' }
+        if ("$env:PROCESSOR_IDENTIFIER" -match 'AMD') { $links['AMD Ryzen Master'] = 'https://www.amd.com/en/products/software/ryzen-master.html' } else { $links['Intel XTU'] = 'https://www.intel.com/content/www/us/en/download/17881/intel-extreme-tuning-utility-intel-xtu.html' }
+        foreach ($k in $links.Keys) { $b = New-Object Windows.Controls.Button; $b.Content = $k; $b.Tag = $links[$k]; $b.Style = $Window.FindResource('Ghost'); $b.Margin = '0,0,8,8'; $b.Add_Click({ Start-Process $this.Tag }); [void]$ui.OcTools.Children.Add($b) }
+    }
+    $ui.OcBusy.Visibility = 'Visible'; $ui.BtnOcRefresh.IsEnabled = $false
+    Invoke-Bg $OcWork $NvSmi { param($out) Show-OcResult $out }
+}
+$ui.BtnOcRefresh.Add_Click({ Show-Oc })
+
 # ---------------------------------------------------------------- events
 $ui.BtnChangeKey.Add_Click({ [void](Request-License 'Enter a new key. If you cancel, your current key stays active.' 'Cancel') })
 $Pages = @{ NavDash = 'PageDash'; NavPerf = 'PagePerf'; NavInput = 'PageInput'; NavNet = 'PageNet'; NavPriv = 'PagePriv'; NavWin = 'PageWin'
             NavClean = 'PageClean'; NavStart = 'PageStart'; NavBoost = 'PageBoost'; NavDebloat = 'PageDebloat'; NavBench = 'PageBench'; NavMon = 'PageMon'; NavSettings = 'PageSettings'
             NavDisplay = 'PageDisplay'; NavPad = 'PagePad'; NavApps = 'PageApps'; NavTools = 'PageTools'; NavFans = 'PageFans'; NavFixer = 'PageFixer'
             NavProfiles = 'PageProfiles'; NavColor = 'PageColor'; NavTasks = 'PageTasks'; NavRec = 'PageRec'; NavMouse = 'PageMouse'; NavKeys = 'PageKeys'
-            NavGpu = 'PageGpu'; NavAudio = 'PageAudio'; NavSvc = 'PageSvc'; NavStorage = 'PageStorage'; NavSec = 'PageSec'; NavLib = 'PageLib'; NavFpsTool = 'PageFpsTool'; NavHist = 'PageHist' }
+            NavGpu = 'PageGpu'; NavAudio = 'PageAudio'; NavSvc = 'PageSvc'; NavStorage = 'PageStorage'; NavSec = 'PageSec'; NavLib = 'PageLib'; NavFpsTool = 'PageFpsTool'; NavHist = 'PageHist'; NavHwid = 'PageHwid'; NavStretch = 'PageStretch'; NavOc = 'PageOc' }
 $PageWords = @{ NavFpsTool = 'overlay fps counter presentmon frame test 1% lows frametime'; NavLib = 'games steam epic riot battle.net config settings file'; NavStorage = 'ssd hdd trim drive disk page file space wear'
     NavSec = 'defender antivirus firewall tpm secure boot exclusion'; NavGpu = 'gpu nvidia amd clocks overclock afterburner pcie power'; NavAudio = 'sound headset headphones volume'
-    NavSvc = 'services background'; NavHist = 'history undo log changes'; NavClean = 'junk temp cache space'; NavTasks = 'process end task'; NavBench = 'benchmark score'
+    NavSvc = 'services background'; NavHist = 'history undo log changes'; NavHwid = 'hwid serial number hardware id uuid mac address motherboard disk'; NavStretch = 'stretched stretch res resolution 4:3 1440x1080 black bars'; NavOc = 'overclock oc xmp expo pbo undervolt power limit afterburner'; NavClean = 'junk temp cache space'; NavTasks = 'process end task'; NavBench = 'benchmark score'
     NavNet = 'ping dns tcp wifi ethernet server region'; NavBoost = 'priority'; NavRec = 'recommended best settings'; NavSettings = 'theme color accent alerts setup code' }
 foreach ($n in $Pages.Keys) {
     $ui[$n].Add_Checked({
@@ -6342,7 +6653,7 @@ foreach ($n in $Pages.Keys) {
             'NavMon' { if (-not $script:UpdChecked) { $script:UpdChecked = $true; Start-UpdateCheck } }
             'NavRec' { Show-Rec } 'NavMouse' { Show-Mouse } 'NavKeys' { Show-FilterKeys } 'NavPerf' { Show-Fps }
             'NavGpu' { Show-Gpu } 'NavAudio' { Show-Audio } 'NavStorage' { if (-not $script:DiskShown) { $script:DiskShown = $true; Show-Storage } } 'NavSec' { if (-not $script:SecShown) { $script:SecShown = $true; Show-Security } }
-            'NavLib' { if ($null -eq $script:LibGames) { Start-LibScan } else { Show-Lib } } 'NavFpsTool' { Show-FpsTool } 'NavHist' { Show-History }
+            'NavLib' { if ($null -eq $script:LibGames) { Start-LibScan } else { Show-Lib } } 'NavFpsTool' { Show-FpsTool } 'NavHist' { Show-History } 'NavHwid' { if (-not $script:HwidItems) { Show-Hwid } } 'NavStretch' { Show-Stretch } 'NavOc' { Show-Oc }
         }
     })
 }
@@ -7192,6 +7503,25 @@ if ($SelfTest) {
     if ((& $FrameTestWork @{ Pm = $fk; Digest = $PmDl.Digest; Lock = "$PmLockCode"; Proc = 'x.exe'; Sec = 1; Csv = "$env:TEMP\ht-none.csv" }) -notmatch 'changed') { throw 'frame test ran a fake PresentMon' }
     $hk = (Get-FileHash $fk -Algorithm SHA256).Hash.ToLower(); $l = & $PmLockCode $fk "sha256:$hk"; if (-not $l) { throw 'checked open' }
     try { [IO.File]::WriteAllText($fk, 'swap'); throw 'not locked' } catch [IO.IOException] { } finally { $l.Close() }; Remove-Item $fk
+    $hw = & $HwidWork; Show-HwidResult $hw; $hi = @($script:HwidItems)
+    if ($hi.Count -lt 6 -or $ui.HwidList.Children.Count -lt 4 -or -not ($hi | Where-Object S -eq 'Motherboard')) { throw "hardware ids: $($hi.Count)" }
+    $hv = ($hi | Where-Object { $_.V.Length -gt 8 -and $_.V -notmatch $HwidJunk } | Select-Object -First 1).V
+    $script:HwidShow = $false; if ((Format-Hwid $hv) -eq $hv -or (Format-Hwid $hv) -notlike "*$($hv.Substring($hv.Length - 4))") { throw 'hwid masking' }
+    $script:HwidShow = $true; if ((Format-Hwid $hv) -ne $hv) { throw 'hwid show' }; $script:HwidShow = $false
+    if ((Format-Hwid 'To be filled by O.E.M.') -ne 'not set by the maker' -or (Format-Hwid 'Default string') -ne 'not set by the maker') { throw 'hwid placeholder' }
+    "hardware ids: $($hi.Count) in $((@($hi | Group-Object S) | ForEach-Object { "$($_.Name) $($_.Count)" }) -join ', ')"
+    $cm = [HT.Native]::CurrentMode(); if ([HT.Native]::SetScaled($cm[0], $cm[1], $cm[2], 1, 2) -ne 0) { throw 'stretch test mode' }
+    if ([HT.Native]::SetScaled(123, 77, 1, 1, 2) -ne -2) { throw 'stretch accepted a bad mode' }
+    $script:StretchPick = @(1440, 1080); Show-Stretch; if (-not $ui.TxtStretchCur.Text -or -not $ui.StretchPresets.Children.Count -or $ui.StretchGames.Children.Count -lt 1) { throw 'stretch page' }
+    $sc = Get-StretchCfg @{ Name = 'Valorant'; Proc = 'x'; Files = { } }
+    $sv = Set-CfgText "[/Script/ShooterGame.ShooterGameUserSettings]`r`nResolutionSizeX=1920`r`nResolutionSizeY=1080`r`nbShouldLetterbox=True`r`nFullscreenMode=1`r`nbUseVSync=False" $sc
+    if ($sv[1] -ne 3 -or $sv[0] -notmatch 'ResolutionSizeX=1440' -or $sv[0] -notmatch 'bShouldLetterbox=False' -or $sv[0] -notmatch 'FullscreenMode=0' -or $sv[0] -match 'DesiredScreen') { throw "stretch config: $($sv[1])" }
+    Show-OcResult (& $OcWork $NvSmi); if ($ui.OcList.Children.Count -lt 2 -or @($script:OcStepTitles).Count -ne 5 -or $script:OcStepTitles[0] -ne '1. Memory: XMP / EXPO' -or $script:OcStepTitles[4] -ne '5. Test') { throw "overclocking steps: $($script:OcStepTitles -join ' / ')" }
+    Show-OcResult '{"Cpu":"AMD Ryzen 7 9800X3D","CpuBase":4700,"Cores":8,"Threads":16,"RamNow":4800,"RamRated":4800,"RamType":34,"RamParts":"X","Smi":"NVIDIA GeForce RTX 5070, 250.00, 250.00, 175.00, 250.00, 210, 3090, 405, 14001, 40"}'
+    if ($ui.OcPlCard.Visibility -ne 'Visible' -or $ui.SlOcPl.Minimum -ne 175 -or $ui.SlOcPl.Maximum -ne 250 -or $ui.OcList.Children[1].Children[0].Text -eq [string][char]0xE73E) { throw 'overclocking parse' }
+    Show-OcResult '{"Cpu":"Intel Core i5-12400","CpuBase":2500,"Cores":6,"Threads":12,"Smi":"Laptop GPU, [N/A], [N/A], [N/A], [N/A], 210, 3105, 405, 8001, 40"}'; if ($ui.OcPlCard.Visibility -eq 'Visible') { throw 'power limit on a card without one' }
+    Set-GpuPowerLimit 99999; Show-OcResult (& $OcWork $NvSmi)
+    "stretch: now $($ui.TxtStretchCur.Text), $($ui.StretchPresets.Children.Count) presets; overclocking: $(@($ui.OcList.Children | ForEach-Object { $_.Children[1].Children[0].Text }) -join ' | '); power limit $($ui.TxtOcPl.Text)"
     Show-FpsTool; Start-Overlay; Update-Overlay; $ovt = $script:OvText.Text; Stop-Overlay; if (-not $ovt -or $script:Overlay) { throw 'overlay' }
     "1.13: storage $($ui.DiskList.Children.Count) rows, security $($ui.TxtSecSum.Text), gpu $($GpuT.Temp[0].Text) $($GpuT.Core[0].Text) $($GpuT.Pcie[0].Text), library $(@($script:LibGames).Count) games ($((@($script:LibGames) | Select-Object -First 6 | ForEach-Object { "$($_.Name) [$(if ($_.Exe) { Split-Path $_.Exe -Leaf })]" }) -join '; ')), game configs $(@($GameCfgs | Where-Object { Get-CfgFiles $_ }).Count), ping $((@($ui.GamePingList.Children) | ForEach-Object { $_.Children[2].Text }) -join '/'), overlay '$ovt', services $(@($Tweaks | Where-Object Cat -eq 'Svc').Count)"
     Remove-Item (Join-Path $DataDir 'history.json') -ErrorAction SilentlyContinue
@@ -7223,7 +7553,7 @@ if ($ScreenshotDir) {
     $ke = New-Object Windows.Media.Imaging.PngBitmapEncoder; $ke.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($kb))
     $kf = [IO.File]::Create((Join-Path $ScreenshotDir 'KeyWindow.png')); $ke.Save($kf); $kf.Close(); $kw.Close()
     $Window.WindowStartupLocation = 'Manual'; $Window.Left = -5000; $Window.Top = 0
-    $script:Shots = @('NavDash', 'NavPerf', 'NavMon', 'NavClean', 'NavSettings', 'NavDisplay', 'NavNet', 'NavPad', 'NavApps', 'NavTools', 'NavFixer', 'NavInput', 'NavProfiles', 'NavColor', 'NavTasks', 'NavBench', 'NavDebloat', 'NavFans', 'NavRec', 'NavMouse', 'NavKeys', 'NavBoost', 'NavGpu', 'NavAudio', 'NavSvc', 'NavStorage', 'NavSec', 'NavLib', 'NavFpsTool', 'NavHist', 'Tcp', 'GamePing', 'LibCfg', 'SetGen', 'Curves', 'Health', 'MonMore', 'CleanMore', 'Speed', 'Sys', 'Upd'); $script:ShotIdx = -1
+    $script:Shots = @('NavDash', 'NavPerf', 'NavMon', 'NavClean', 'NavSettings', 'NavDisplay', 'NavNet', 'NavPad', 'NavApps', 'NavTools', 'NavFixer', 'NavInput', 'NavProfiles', 'NavColor', 'NavTasks', 'NavBench', 'NavDebloat', 'NavFans', 'NavRec', 'NavMouse', 'NavKeys', 'NavBoost', 'NavGpu', 'NavAudio', 'NavSvc', 'NavStorage', 'NavSec', 'NavLib', 'NavFpsTool', 'NavHist', 'NavHwid', 'NavStretch', 'NavOc', 'Tcp', 'GamePing', 'LibCfg', 'SetGen', 'Curves', 'Health', 'MonMore', 'CleanMore', 'Speed', 'Sys', 'Upd'); $script:ShotIdx = -1
     $ShotScroll = @{ SetGen = 'NavSettings', 'ThemeRow'; GamePing = 'NavNet', 'GamePingList'; LibCfg = 'NavLib', 'GameCfgList'; Tcp = 'NavNet', 'ListTcp'; Curves = 'NavPad', 'CurveLine'; Health = 'NavDash', 'HealthList'; MonMore = 'NavMon', 'BtnDrvFind'; CleanMore = 'NavClean', 'BtnCleanAll' }   # page, element scrolled into view
     $st = New-Object Windows.Threading.DispatcherTimer; $st.Interval = [TimeSpan]::FromSeconds(4)
     $st.Add_Tick({
