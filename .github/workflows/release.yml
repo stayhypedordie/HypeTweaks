@@ -12,12 +12,15 @@ jobs:
   release:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout cannot fetch SHA-256 repositories (this one is), so download the one file the build needs
       - name: Build and publish if the version is new
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
+          Invoke-WebRequest "https://api.github.com/repos/$env:GH_REPO/contents/HypeTweaks.ps1?ref=$env:GITHUB_SHA" -UseBasicParsing -OutFile HypeTweaks.ps1 `
+            -Headers @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github.raw' }
           $ErrorActionPreference = 'Continue'   # gh writes "release not found" to stderr; that is the normal case
           $v = [regex]::Match((Get-Content HypeTweaks.ps1 -Raw), "\`$AppVersion\s*=\s*'([\d.]+)'").Groups[1].Value
           if (-not $v) { throw 'AppVersion not found in HypeTweaks.ps1' }
