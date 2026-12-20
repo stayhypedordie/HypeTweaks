@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.16'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.17'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -316,7 +316,7 @@ public static int CurrentFixed() { var d = new DevMode(); d.Size = (short)Marsha
 Add-Type -Namespace HT -Name Native -ErrorAction SilentlyContinue -MemberDefinition $NativeSrc   # kept in a variable: the color keeper reuses it
 
 # Task Manager rows: updated in place so the list does not flicker or lose its scroll position
-Add-Type -ReferencedAssemblies PresentationFramework, WindowsBase, System.Xaml -ErrorAction SilentlyContinue -TypeDefinition @'
+Add-Type -ReferencedAssemblies PresentationFramework, PresentationCore, WindowsBase, System.Xaml -ErrorAction SilentlyContinue -TypeDefinition @'
 using System.Runtime.InteropServices; using System; using System.Collections.Generic; using System.Collections.ObjectModel; using System.ComponentModel; using System.Diagnostics; using System.Windows.Data;
 using System.Globalization; using System.Text.RegularExpressions;
 namespace HT {
@@ -325,6 +325,20 @@ public static class Theme {
     public static Dictionary<string, string> Map = new Dictionary<string, string>();
     public static string Apply(string s) { if (s == null || Map.Count == 0) return s; foreach (var kv in Map) s = Regex.Replace(s, Regex.Escape(kv.Key), kv.Value, RegexOptions.IgnoreCase); return s; }
     public static object Parse(string s) { return System.Windows.Markup.XamlReader.Parse(Apply(s)); }
+}
+// mouse polling rate: every report the mouse sends arrives as one WM_INPUT once the window registers for raw mouse input
+public static class RawMouse {
+    [StructLayout(LayoutKind.Sequential)] struct RID { public ushort Page, Usage; public uint Flags; public IntPtr Target; }
+    [DllImport("user32.dll")] static extern bool RegisterRawInputDevices(RID[] d, uint n, uint size);
+    static long count; static System.Windows.Interop.HwndSource src;
+    public static long Count { get { return count; } }
+    static IntPtr Hook(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) { if (msg == 0x00FF) count++; return IntPtr.Zero; }
+    public static bool Start(System.Windows.Window win) {
+        IntPtr h = new System.Windows.Interop.WindowInteropHelper(win).Handle;
+        if (src == null) { src = System.Windows.Interop.HwndSource.FromHwnd(h); src.AddHook(Hook); }
+        return RegisterRawInputDevices(new[] { new RID { Page = 1, Usage = 2, Flags = 0x100, Target = h } }, 1, (uint)Marshal.SizeOf(typeof(RID)));   // INPUTSINK: counts even when another window has focus
+    }
+    public static void Stop() { RegisterRawInputDevices(new[] { new RID { Page = 1, Usage = 2, Flags = 1, Target = IntPtr.Zero } }, 1, (uint)Marshal.SizeOf(typeof(RID))); }   // REMOVE
 }
 // Live frame rate from PresentMon's CSV on stdout: per process, the frames of the last second (from their frame times,
 // so output buffering cannot skew it)
@@ -2433,6 +2447,12 @@ $Xaml = @'
             <TextBlock Text="Raw, 1:1 aim: no acceleration, no skipped pixels, nothing between your hand and the crosshair." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnRecMouse" Tag="Mouse" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
           <Border Style="{StaticResource Card}" Margin="0,12,0,10" Padding="22,18"><Grid>
+            <StackPanel Margin="0,0,180,0"><TextBlock Text="POLLING RATE TEST" Style="{StaticResource Label}"/>
+              <TextBlock x:Name="TxtMPoll" FontSize="34" FontWeight="Bold" Foreground="White" Text="-- Hz"/>
+              <TextBlock x:Name="TxtMPollNote" Style="{StaticResource Small}" Text="Press Start, then move your mouse fast in circles for 5 seconds. Shows the real report rate your mouse sends (125 to 8000 Hz)."/>
+              <ProgressBar x:Name="BarMPoll" Style="{StaticResource Bar}" Maximum="6" Margin="0,10,0,0"/></StackPanel>
+            <Button x:Name="BtnMPoll" Content="Start (5 s)" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid></Border>
+          <Border Style="{StaticResource Card}" Margin="0,12,0,10" Padding="22,18"><Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <Border Width="56" Height="56" CornerRadius="14" Background="#1E1E22" Margin="0,0,18,0" VerticalAlignment="Top" Effect="{StaticResource Glow}"><TextBlock Text="&#xE962;" FontFamily="{StaticResource Icons}" FontSize="24" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
             <StackPanel Grid.Column="1" Margin="0,0,16,0">
@@ -2503,6 +2523,14 @@ $Xaml = @'
             <Grid><TextBlock x:Name="TxtGamePing" Style="{StaticResource Small}" Margin="0,0,170,0" VerticalAlignment="Center" Text="Valorant, Fortnite and many other games run their servers in these Amazon regions, so this is close to the ping you get in game. Pick the lowest region the game offers."/>
               <Button x:Name="BtnGamePing" Content="Test game regions" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
             <StackPanel x:Name="GamePingList" Margin="0,10,0,0"/>
+          </StackPanel></Border>
+          <TextBlock Text="FIND WHERE LAG STARTS" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}" Padding="22,18"><StackPanel>
+            <Grid><TextBlock x:Name="TxtTrace" Style="{StaticResource Small}" Margin="0,0,330,0" VerticalAlignment="Center" Text="Traces every hop between you and a server and shows which one adds the delay: your own network, your internet provider, or the far end."/>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center"><TextBox x:Name="TxtTraceHost" Width="210" Text="1.1.1.1" Margin="0,0,8,0" ToolTip="A server address or name, e.g. 1.1.1.1 or a game server IP"/>
+                <Button x:Name="BtnTrace" Content="Trace" Style="{StaticResource Btn}" Margin="0"/></StackPanel></Grid>
+            <ProgressBar x:Name="TraceBusy" Style="{StaticResource Bar}" IsIndeterminate="True" Height="4" Margin="0,10,0,0" Visibility="Collapsed"/>
+            <StackPanel x:Name="TraceList" Margin="0,10,0,0"/>
           </StackPanel></Border>
 
           <TextBlock Text="INTERNET SPEED TEST" Style="{StaticResource H2}"/>
@@ -2898,6 +2926,18 @@ $Xaml = @'
             <TextBlock Text="&#xE721;" FontFamily="{StaticResource Icons}" Foreground="#7E7E86" VerticalAlignment="Center" Margin="13,0,0,0" IsHitTestVisible="False"/>
             <TextBlock x:Name="TxtLibFindHint" Text="Search your games" Foreground="#5A5A62" VerticalAlignment="Center" Margin="37,0,0,0" IsHitTestVisible="False"/></Grid>
           <WrapPanel x:Name="LibHub" Margin="-6,0"/>
+          <TextBlock Text="AUTO GAME MODE" Style="{StaticResource H2}" Margin="0,18,0,10"/>
+          <Border Style="{StaticResource Card}" Padding="22,18"><StackPanel>
+            <Grid><StackPanel Margin="0,0,70,0"><TextBlock Text="Turn on Game Mode when a game starts" FontWeight="SemiBold"/>
+              <TextBlock x:Name="TxtGm" Style="{StaticResource Small}" Text="Hype Tweaks watches for your games. When one starts it does what is ticked below, and puts it back when the game closes. Keep Hype Tweaks open (closing it with X keeps it in the tray)."/></StackPanel>
+              <ToggleButton x:Name="SwGm" Style="{StaticResource Switch}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
+            <CheckBox x:Name="CbGmPower" Content="Switch to the High performance power plan" Margin="0,12,0,4"/>
+            <CheckBox x:Name="CbGmUpd" Content="Pause Windows Update downloads"/>
+            <CheckBox x:Name="CbGmClose" Content="Close these apps (they are not reopened afterwards):"/>
+            <TextBox x:Name="TxtGmClose" Margin="30,2,0,6" ToolTip="App names separated by commas, as in Task Manager, e.g. OneDrive, Teams, Spotify"/>
+            <CheckBox x:Name="CbGmSum" Content="Show a summary when the game closes (time played, highest temperatures)"/>
+            <TextBlock Style="{StaticResource Small}" Margin="0,8,0,0" Text="Stretched resolution per game: right-click a game above > Stretched res when playing. Playtime is tracked for every game, Game Mode on or off."/>
+          </StackPanel></Border>
           <TextBlock Text="PER-GAME SETTINGS" Style="{StaticResource H2}" Margin="0,18,0,10"/>
           <StackPanel x:Name="LibList"/>
           <TextBlock Text="GAME CONFIG TWEAKS" Style="{StaticResource H2}" Margin="0,18,0,10"/>
@@ -3040,7 +3080,7 @@ $Xaml = @'
                 <StackPanel><TextBlock Text="BENCH RACE" FontFamily="Segoe UI Black" FontSize="28" Foreground="White"/>
                   <TextBlock x:Name="TxtBenchStage" Text="Press Start. Takes about 15 seconds; keep the PC idle." Style="{StaticResource Small}" FontSize="13"/></StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                  <Button x:Name="BtnBenchReset" Content="Reset baseline" Style="{StaticResource Ghost}" Margin="0,0,10,0"/>
+                  <Button x:Name="BtnShareCard" Content="Share report card" Style="{StaticResource Ghost}" Margin="0,0,10,0" ToolTip="Makes a picture of your results (score, FPS, boot time, ping) to post on Discord"/><Button x:Name="BtnBenchReset" Content="Reset baseline" Style="{StaticResource Ghost}" Margin="0,0,10,0"/>
                   <Button x:Name="BtnBench" Style="{StaticResource BtnBig}" Width="170"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE768;" FontFamily="{StaticResource Icons}" VerticalAlignment="Center" Margin="0,0,10,0"/><TextBlock Text="Start"/></StackPanel></Button>
                 </StackPanel>
               </Grid>
@@ -3189,7 +3229,13 @@ $Xaml = @'
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,140,0"><TextBlock Text="Startup Apps" Style="{StaticResource H1}"/>
             <TextBlock Text="Apps that launch with Windows. Fewer means faster boot and more free RAM and CPU in games. Uses the same switch as Task Manager." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnStartRefresh" Content="Refresh" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
-          <StackPanel x:Name="StartupList" Margin="0,12,0,0"/>
+          <TextBlock Text="BOOT TIME" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}" Padding="22,18"><StackPanel>
+            <TextBlock x:Name="TxtBoot" Style="{StaticResource Small}" Text="Reading..."/>
+            <StackPanel x:Name="BootBars" Orientation="Horizontal" Height="130" Margin="0,12,0,0"/>
+          </StackPanel></Border>
+          <TextBlock Text="APPS THAT START WITH WINDOWS" Style="{StaticResource H2}"/>
+          <StackPanel x:Name="StartupList"/>
         </StackPanel>
       </ScrollViewer>
 
@@ -4206,6 +4252,7 @@ foreach ($c in @(@('Processor Information', '% Processor Utility'), @('Processor
 }
 # ---------------------------------------------------------------- monitor tiles (2-minute graphs)
 $Deg = "$([char]0xB0)C"
+$CpuName = "$((Get-CimInstance Win32_Processor | Select-Object -First 1).Name)".Trim()
 $GpuName = (Get-CimInstance Win32_VideoController | Where-Object { $_.Name -notmatch 'Virtual|Basic Display|Remote|Parsec|Mirage|Citrix' } | Sort-Object AdapterRAM -Descending | Select-Object -First 1).Name
 $VramTotal = (Get-ItemProperty 'HKLM:\SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0*' -Name 'HardwareInformation.qwMemorySize' -ErrorAction SilentlyContinue |
               ForEach-Object { [double]$_.'HardwareInformation.qwMemorySize' } | Measure-Object -Maximum).Maximum
@@ -6079,12 +6126,15 @@ function New-Pill([string]$Text, [bool]$On, $Tag, [scriptblock]$Click) {
     $b.Style = $Window.FindResource($(if ($On) { 'Btn' } else { 'Ghost' })); $b.Add_Click($Click); $b
 }
 function Start-Game($G) {
+    if ($G.Exe -and -not $script:GameNow -and ($AppSettings.GmOn -or (Get-StretchFor $G.Name))) { Start-GameSession $G.Name -Pending }
     # via Explorer so the game runs as you, not as administrator (launchers and anti-cheat expect that)
     if ($G.Launch) { Start-Process explorer.exe $G.Launch } elseif ($G.Exe) { Start-Process explorer.exe "`"$($G.Exe)`"" }
     else { Set-Status "Could not find how to start $($G.Name). Right-click it > Open folder and start it from there." $true; return }
     Set-Status "Starting $($G.Name)..."
 }
 function New-GameTile($G) {
+    $pt = $Play[$G.Name]; $st = Get-StretchFor $G.Name
+    $sub = (@($(if ($pt) { "$(Format-Play $pt.Sec)  ·  $(Format-Ago $pt.Last)" } elseif ($G.Launch -or $G.Exe) { 'Ready to play' } else { 'Start file not found' }), $(if ($st) { "$($st[0])x$($st[1])" })) | Where-Object { $_ }) -join '  ·  '
     $init = -join @(("$($G.Name)" -split '[^\p{L}\p{N}]+' | Where-Object { $_ } | Select-Object -First 2) | ForEach-Object { $_.Substring(0, 1).ToUpper() })
     $x = @"
 <Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Width='232' Margin='6' CornerRadius='14' BorderThickness='1' Background='#0C0C0E' Cursor='Hand'>
@@ -6097,7 +6147,7 @@ function New-GameTile($G) {
   <Border HorizontalAlignment='Left' VerticalAlignment='Top' Margin='8' Background='#CC000000' CornerRadius='6' Padding='7,2'><TextBlock Text='$(ConvertTo-XmlText $G.Store)' FontSize='10.5' FontWeight='SemiBold' Foreground='#D6D6DC'/></Border>
   <Grid Grid.Row='1' Margin='12,6,10,12'><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width='Auto'/></Grid.ColumnDefinitions>
    <StackPanel VerticalAlignment='Center' Margin='0,0,8,0'><TextBlock Text='$(ConvertTo-XmlText $G.Name)' FontWeight='SemiBold' Foreground='#F2F4F8' TextTrimming='CharacterEllipsis' ToolTip='$(ConvertTo-XmlText $G.Name)'/>
-    <TextBlock Text='$(if ($G.Launch -or $G.Exe) { 'Ready to play' } else { 'Start file not found' })' FontSize='11' Foreground='#7E7E86'/></StackPanel>
+    <TextBlock Text='$(ConvertTo-XmlText $sub)' FontSize='11' Foreground='#7E7E86' TextTrimming='CharacterEllipsis'/></StackPanel>
    <ContentControl x:Name='Slot' Grid.Column='1' Focusable='False'/></Grid>
  </Grid></Border>
 "@
@@ -6116,6 +6166,10 @@ function New-GameTile($G) {
         $m['High CPU priority on / off'] = { $g = $this.Tag; $l = Split-Path $g.Exe -Leaf
             try { if (@(Get-Boosted | Where-Object { $_.Exe -eq $l })) { Remove-Item "$Ifeo\$l\PerfOptions" -Recurse -Force -ErrorAction SilentlyContinue; Set-Status "Boost removed from $($g.Name)." } else { Add-Boost $l 3; Set-Status "$($g.Name) starts with High CPU priority from now on." } } catch { Set-Status $_.Exception.Message $true }
             Show-Lib }
+        $m["Stretched res when playing: $(if ($st) { 'off' } else { 'on' })"] = { $g = $this.Tag
+            if (Get-StretchFor $g.Name) { Set-StretchFor $g.Name $null; Set-Status "$($g.Name) plays at your normal resolution again." }
+            else { $r = $(if ($script:StretchPick) { $script:StretchPick } else { @(1440, 1080) }); Set-StretchFor $g.Name $r; Set-Status "$($g.Name) switches to $($r[0]) x $($r[1]) stretched while it runs, and back when it closes. Change the size on the Stretched Res page." }
+            Show-Lib }
         $m['Fast graphics card on / off'] = { Set-GpuPref $this.Tag.Exe (-not (Test-GpuPref $this.Tag.Exe)); Set-Status "$($this.Tag.Name): graphics preference saved. Restart the game."; Show-Lib }
     }
     $m['-2'] = $null; $m['Copy install path'] = { Set-Clipboard $this.Tag.Dir; Set-Status 'Copied.' }
@@ -6132,8 +6186,8 @@ function Show-Lib {
     $list = @($script:LibGames)
     $ui.TxtLib.Text = if ($list.Count) { "$($list.Count) game(s) found. Red buttons are on. Boost = higher CPU priority; GPU = always the fast graphics card; FSO off = classic fullscreen (try it if a game stutters or has input lag in fullscreen)." } else { 'No games found from Steam, Epic, Riot, Battle.net, EA or Ubisoft.' }
     $boosted = @{}; foreach ($b in @(Get-Boosted)) { $boosted[$b.Exe.ToLower()] = 1 }
+    foreach ($g in @($list | Sort-Object { if ($Play[$_.Name]) { [datetime]$Play[$_.Name].Last } else { [datetime]::MinValue } } -Descending)) { [void]$ui.LibHub.Children.Add((New-GameTile $g)) }
     foreach ($g in $list) {
-        [void]$ui.LibHub.Children.Add((New-GameTile $g))
         $sp = New-Object Windows.Controls.StackPanel; $sp.Orientation = 'Horizontal'
         if ($g.Exe) {
             $leaf = Split-Path $g.Exe -Leaf
@@ -6155,9 +6209,103 @@ function Start-LibScan {
     Invoke-Bg $LibWork $BoostGames { param($out)
         $ui.LibBusy.Visibility = 'Collapsed'; $ui.BtnLibScan.IsEnabled = $true
         $script:LibGames = @(try { ($out | ConvertFrom-Json) | ForEach-Object { $_ } } catch { }) | Where-Object { $_ }
+        $script:GameExes = Get-GameExeMap
         Show-Lib }
 }
 $ui.BtnLibScan.Add_Click({ Start-LibScan })
+
+# ---------------------------------------------------------------- game watcher: auto game mode, stretched res per game, playtime
+$PlayFile = Join-Path $DataDir 'playtime.json'
+$Play = @{}; if (Test-Path $PlayFile) { try { (Get-Content $PlayFile -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $Play[$_.Name] = $_.Value } } catch { } }
+function Add-Playtime([string]$Name, [double]$Sec) {
+    $o = $Play[$Name]; $Play[$Name] = [pscustomobject]@{ Sec = [double]$(if ($o) { $o.Sec } else { 0 }) + $Sec; Last = (Get-Date).ToString('o') }
+    try { New-Item $DataDir -ItemType Directory -Force | Out-Null; $Play | ConvertTo-Json -Depth 3 | Set-Content $PlayFile } catch { }
+}
+function Format-Play([double]$Sec) { if ($Sec -ge 3600) { '{0:0.#} h' -f ($Sec / 3600) } else { '{0} min' -f [int][math]::Max(1, $Sec / 60) } }
+function Format-Ago([string]$Iso) {
+    $d = [int]((Get-Date).Date - ([datetime]$Iso).Date).TotalDays
+    if ($d -le 0) { 'today' } elseif ($d -eq 1) { 'yesterday' } else { "$d days ago" }
+}
+function Get-GameExeMap {   # lower-case exe name -> game name; library names win over the built-in list
+    $m = @{}
+    foreach ($k in $BoostGames.Keys) { foreach ($e in $BoostGames[$k]) { $m[$e.ToLower()] = $k } }
+    foreach ($g in @($script:LibGames)) { if ($g.Exe) { $m[(Split-Path $g.Exe -Leaf).ToLower()] = $g.Name } }
+    $m
+}
+$GameExes = Get-GameExeMap
+function Get-StretchFor([string]$Name) { foreach ($x in @($AppSettings.StretchGames)) { if ("$x" -match '^(.+)\|(\d+)x(\d+)$' -and $Matches[1] -eq $Name) { return @([int]$Matches[2], [int]$Matches[3]) } } }
+function Set-StretchFor([string]$Name, $Res) {
+    $l = @(@($AppSettings.StretchGames) | Where-Object { "$_" -match '^(.+)\|' -and $Matches[1] -ne $Name })
+    if ($Res) { $l += "$Name|$($Res[0])x$($Res[1])" }
+    Set-AppSetting 'StretchGames' $l
+}
+$GmNever = 'explorer', 'csrss', 'winlogon', 'wininit', 'services', 'lsass', 'svchost', 'smss', 'dwm', 'system', 'registry', 'fontdrvhost', 'sihost', 'ctfmon'   # closing these would crash Windows
+function Start-GameSession([string]$Name, [switch]$Pending) {
+    $s = @{ Name = $Name; Start = Get-Date; Saved = Get-Date; MaxCpu = 0.0; MaxGpu = 0.0; Pending = [bool]$Pending; Tick = 0 }
+    $script:GameNow = $s
+    if ($AppSettings.GmOn) {
+        if ($AppSettings.GmPower) {
+            $cur = [regex]::Match((powercfg /getactivescheme | Out-String), '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}').Value
+            if ($cur) { $s.Plan = $cur; [void](powercfg /setactive SCHEME_MIN) }
+        }
+        if ($AppSettings.GmUpd) {
+            $s.Svc = @(Get-Service wuauserv, BITS, DoSvc -ErrorAction SilentlyContinue | Where-Object Status -eq 'Running' | ForEach-Object Name)
+            if ($s.Svc) { Invoke-Bg { param($n) Stop-Service $n -Force -ErrorAction SilentlyContinue } $s.Svc { } }   # can take seconds: off the UI thread
+        }
+        if ($AppSettings.GmClose) {
+            foreach ($n in ("$($AppSettings.GmCloseList)" -split '[,;]')) {
+                $n = $n.Trim() -replace '(?i)\.exe$'
+                if ($n -and $n -notmatch '[*?\[\]]' -and $n -notin $GmNever -and $n -ne [Diagnostics.Process]::GetCurrentProcess().ProcessName)   # no wildcards: Stop-Process -Name '*' would end everything { Stop-Process -Name $n -Force -ErrorAction SilentlyContinue }
+            }
+        }
+    }
+    $st = Get-StretchFor $Name
+    if ($st) {
+        $modes = Get-StretchModes; $k = "$($st[0])x$($st[1])"
+        if (-not $modes.ContainsKey($k)) { Set-Status "$Name is set to play stretched at $($st[0]) x $($st[1]), but your screen does not list that resolution. See the Stretched Res page." $true }
+        else {
+            if ([HT.Native]::CurrentFixed() -ne 1 -and -not $AppSettings.NativeMode) { $c = [HT.Native]::CurrentMode(); Set-AppSetting 'NativeMode' "$($c[0])x$($c[1])@$($c[2])" }
+            if ((Set-StretchMode @($st[0], $st[1], $modes[$k]) 1 0) -eq 0) { $s.Stretched = $true }   # not saved: a crash or restart brings the normal resolution back
+        }
+    }
+    Set-Status "$Name started$(if ($AppSettings.GmOn) { ': Game Mode on' })$(if ($s.Stretched) { ", stretched to $($st[0]) x $($st[1])" })."
+}
+function Stop-GameSession {
+    $s = $script:GameNow; if (-not $s) { return }; $script:GameNow = $null
+    Add-Playtime $s.Name ((Get-Date) - $s.Saved).TotalSeconds
+    if ($s.Plan) { [void](powercfg /setactive $s.Plan) }
+    if ($s.Svc) { Invoke-Bg { param($n) Start-Service $n -ErrorAction SilentlyContinue } $s.Svc { } }
+    if ($s.Stretched) { [void](Set-StretchMode (Get-NativeMode) 0 0) }
+    if ($s.Pending) { Set-Status "$($s.Name) did not start."; return }
+    $secs = ((Get-Date) - $s.Start).TotalSeconds
+    $msg = "$($s.Name): played $(Format-Play $secs)$(if ($s.MaxCpu -gt 0) { ", CPU up to $([int]$s.MaxCpu)°C" })$(if ($s.MaxGpu -gt 0) { ", GPU up to $([int]$s.MaxGpu)°C" })."
+    Set-Status "$msg$(if ($AppSettings.GmOn) { ' Game Mode off, settings put back.' })"
+    if ($AppSettings.GmSum -ne $false -and $script:Tray -and $secs -ge 120) { $script:Tray.ShowBalloonTip(8000, 'Game session', $msg, [System.Windows.Forms.ToolTipIcon]::Info) }
+    if ($ui.PageLib.Visibility -eq 'Visible') { Show-Lib }
+}
+$GameTimer = New-Object Windows.Threading.DispatcherTimer; $GameTimer.Interval = [TimeSpan]::FromSeconds(3)
+$GameTimer.Add_Tick({
+    $running = $null
+    foreach ($p in [Diagnostics.Process]::GetProcesses()) { $n = "$($p.ProcessName).exe".ToLower(); if ($GameExes.ContainsKey($n)) { $running = $GameExes[$n]; break } }
+    $s = $script:GameNow
+    if ($s -and $s.Pending) {   # started from the hub: wait up to 2 minutes for the launcher to start the game
+        if ($running -eq $s.Name) { $s.Pending = $false; $s.Start = Get-Date; $s.Saved = Get-Date } elseif (((Get-Date) - $s.Start).TotalMinutes -lt 2) { return } else { Stop-GameSession; return }
+    }
+    if ($running -and -not $s) { Start-GameSession $running }
+    elseif ($s -and $running -ne $s.Name) { Stop-GameSession; if ($running) { Start-GameSession $running } }
+    elseif ($s) {
+        $s.MaxCpu = [math]::Max($s.MaxCpu, [double]"0$($Sensors.CpuTemp)"); $s.MaxGpu = [math]::Max($s.MaxGpu, [double]"0$($Sensors.GpuTemp)")
+        if ((++$s.Tick % 20) -eq 0) { Add-Playtime $s.Name ((Get-Date) - $s.Saved).TotalSeconds; $s.Saved = Get-Date }   # once a minute, so a crash loses little
+    }
+})
+$Window.Add_Closed({ $GameTimer.Stop(); Stop-GameSession })
+# game mode settings
+foreach ($k in 'GmPower', 'GmUpd', 'GmSum') { if ($null -eq $AppSettings[$k]) { $AppSettings[$k] = $true } }
+$ui.SwGm.IsChecked = [bool]$AppSettings.GmOn; $ui.CbGmPower.IsChecked = [bool]$AppSettings.GmPower; $ui.CbGmUpd.IsChecked = [bool]$AppSettings.GmUpd
+$ui.CbGmClose.IsChecked = [bool]$AppSettings.GmClose; $ui.CbGmSum.IsChecked = [bool]$AppSettings.GmSum; $ui.TxtGmClose.Text = "$($AppSettings.GmCloseList)"
+$ui.SwGm.Add_Click({ Set-AppSetting 'GmOn' ([bool]$ui.SwGm.IsChecked); Set-Status $(if ($ui.SwGm.IsChecked) { 'Auto Game Mode on: it starts with your next game.' } else { 'Auto Game Mode off.' }) })
+foreach ($n in 'CbGmPower', 'CbGmUpd', 'CbGmClose', 'CbGmSum') { $ui[$n].Add_Click({ Set-AppSetting ($this.Name -replace '^Cb') ([bool]$this.IsChecked) }) }
+$ui.TxtGmClose.Add_LostFocus({ Set-AppSetting 'GmCloseList' $ui.TxtGmClose.Text.Trim() })
 
 # game settings files. Only keys that already exist in the file are changed, so a wrong guess can never add junk.
 $Docs = [Environment]::GetFolderPath('MyDocuments')
@@ -6778,7 +6926,7 @@ $Pages = @{ NavDash = 'PageDash'; NavPerf = 'PagePerf'; NavInput = 'PageInput'; 
             NavGpu = 'PageGpu'; NavAudio = 'PageAudio'; NavSvc = 'PageSvc'; NavStorage = 'PageStorage'; NavSec = 'PageSec'; NavLib = 'PageLib'; NavFpsTool = 'PageFpsTool'; NavHist = 'PageHist'; NavHwid = 'PageHwid'; NavStretch = 'PageStretch'; NavOc = 'PageOc' }
 $PageWords = @{ NavFixer = 'repair fix sfc dism bluetooth winsock network reset search start menu sound audio printer'; NavFpsTool = 'overlay fps counter presentmon frame test 1% lows frametime'; NavLib = 'games hub library launch play steam epic riot battle.net config settings file'; NavStorage = 'ssd hdd trim drive disk page file space wear'
     NavSec = 'defender antivirus firewall tpm secure boot exclusion'; NavGpu = 'gpu nvidia amd clocks overclock afterburner pcie power'; NavAudio = 'sound headset headphones volume'
-    NavSvc = 'services background'; NavHist = 'history undo log changes'; NavHwid = 'hwid serial number hardware id uuid mac address motherboard disk'; NavStretch = 'stretched stretch res resolution 4:3 1440x1080 black bars'; NavOc = 'overclock oc xmp expo pbo undervolt power limit afterburner'; NavClean = 'junk temp cache space'; NavTasks = 'process end task'; NavBench = 'benchmark score'
+    NavSvc = 'services background'; NavHist = 'history undo log changes'; NavHwid = 'hwid serial number hardware id uuid mac address motherboard disk'; NavStretch = 'stretched stretch res resolution 4:3 1440x1080 black bars'; NavOc = 'overclock oc xmp expo pbo undervolt power limit afterburner'; NavClean = 'junk temp cache space'; NavTasks = 'process end task'; NavBench = 'benchmark score report card share'; NavStart = 'boot time startup speed'; NavMouse = 'polling rate hz dpi acceleration'
     NavNet = 'ping dns tcp wifi ethernet server region mac address changer spoof'; NavBoost = 'priority'; NavRec = 'recommended best settings'; NavSettings = 'theme color accent alerts setup code' }
 foreach ($n in $Pages.Keys) {
     $ui[$n].Add_Checked({
@@ -6791,7 +6939,7 @@ foreach ($n in $Pages.Keys) {
         $slide = New-Object Windows.Media.Animation.DoubleAnimation 14, 0, ([TimeSpan]::FromMilliseconds(260)); $slide.EasingFunction = New-Object Windows.Media.Animation.CubicEase -Property @{ EasingMode = 'EaseOut' }
         $page.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, $slide)
         switch ($this.Name) {
-            'NavStart' { Show-Startup } 'NavBoost' { Show-Boost } 'NavNet' { Show-Dns; Show-Mac } 'NavDebloat' { Show-Debloat }
+            'NavStart' { Show-Startup; Show-Boot } 'NavBoost' { Show-Boost } 'NavNet' { Show-Dns; Show-Mac } 'NavDebloat' { Show-Debloat }
             'NavClean' { Show-AutoClean; Show-Disk; if (-not $script:CleanScanned) { $script:CleanScanned = $true; Start-Clean $true } } 'NavBench' { Show-Bench (Read-Bench) } 'NavTools' { Update-DlInstalled } 'NavFans' { Show-Fans; Update-DlInstalled } 'NavSettings' { Show-Settings } 'NavDisplay' { Show-Display } 'NavPad' { $PadTimer.Start() } 'NavApps' { Show-Apps } 'NavInput' { Show-Timer }
             'NavProfiles' { Show-Profiles } 'NavColor' { Show-Color } 'NavTasks' { $Tasks.Refresh(); Update-TaskStats; $TaskTimer.Start() }
             'NavMon' { if (-not $script:UpdChecked) { $script:UpdChecked = $true; Start-UpdateCheck } }
@@ -6972,6 +7120,163 @@ foreach ($id in $Fixes.Keys) {
     [void]$ui.FixList.Children.Add((New-Card $f[0] $f[1] @($f[2]) $btn))
 }
 $ui.BtnFlushDns.Add_Click({ Clear-DnsClientCache; Set-Status 'DNS cache flushed.' })
+
+# ---------------------------------------------------------------- boot time: Windows logs each startup's duration (needs admin)
+$BootWork = {
+    try {
+        $ev = Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Diagnostics-Performance/Operational'; Id = 100 } -MaxEvents 12 -ErrorAction Stop
+        ConvertTo-Json @($ev | ForEach-Object { $d = ([xml]$_.ToXml()).Event.EventData.Data; [pscustomobject]@{ Date = $_.TimeCreated.ToString('MMM d'); Ms = [int](($d | Where-Object Name -eq 'BootTime').'#text') } } | Where-Object Ms -gt 0) -Compress
+    } catch { '' }
+}
+function Show-BootResult([string]$Out) {
+    $ui.BootBars.Children.Clear()
+    $b = @(try { ($Out | ConvertFrom-Json) | ForEach-Object { $_ } } catch { }) | Where-Object { $_ }
+    $ui.BootBars.Visibility = if ($b) { 'Visible' } else { 'Collapsed' }
+    if (-not $b) { $ui.TxtBoot.Text = "Windows has not recorded any startup times on this PC yet (its boot performance log is empty or turned off). Restart once and check again."; return }
+    [array]::Reverse($b)   # oldest first, left to right
+    $max = ($b | Measure-Object Ms -Maximum).Maximum; $last = $b[-1].Ms / 1000; $avg = ($b | Measure-Object Ms -Average).Average / 1000
+    $ui.TxtBoot.Text = "Last startup took $([math]::Round($last, 1)) s (average of the last $($b.Count): $([math]::Round($avg, 1)) s). Turning off apps below makes the bars shorter after your next restart.$(if ($last -gt 60) { ' Over a minute is slow: switch off apps you do not need right away.' })"
+    for ($i = 0; $i -lt $b.Count; $i++) {
+        $sec = $b[$i].Ms / 1000; $h = [math]::Max(6, 90 * $b[$i].Ms / $max)
+        [void]$ui.BootBars.Children.Add([HT.Theme]::Parse(@"
+<StackPanel xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='54' Margin='0,0,8,0' VerticalAlignment='Bottom'>
+ <TextBlock Text='$([math]::Round($sec))s' HorizontalAlignment='Center' FontSize='11' Foreground='$(if ($i -eq $b.Count - 1) { '#FFFFFF' } else { '#9A9AA2' })' Margin='0,0,0,4'/>
+ <Border Height='$h' CornerRadius='6,6,2,2' Background='$(if ($i -eq $b.Count - 1) { '#FF2E4A' } else { '#2A2A2F' })'/>
+ <TextBlock Text='$($b[$i].Date)' HorizontalAlignment='Center' FontSize='10.5' Foreground='#7E7E86' Margin='0,4,0,0'/></StackPanel>
+"@))
+    }
+    $script:BootLast = $b
+}
+function Show-Boot { Invoke-Bg $BootWork $null { param($out) Show-BootResult $out } }
+
+# ---------------------------------------------------------------- mouse polling rate: count raw input reports in 250 ms windows, keep the best
+$MPollTimer = New-Object Windows.Threading.DispatcherTimer; $MPollTimer.Interval = [TimeSpan]::FromMilliseconds(250)
+function Get-PollSnap([double]$Hz) {   # nearest standard rate when within 15%
+    foreach ($r in 125, 250, 500, 1000, 2000, 4000, 8000) { if ([math]::Abs($Hz - $r) -le 0.15 * $r) { return $r } }
+    [int]$Hz
+}
+function Show-MPoll([double]$Hz) {
+    $ui.TxtMPoll.Text = if ($Hz -gt 0) { "$(Get-PollSnap $Hz) Hz" } else { '-- Hz' }
+    $ui.BarMPoll.Value = if ($Hz -gt 0) { [math]::Max(0, [math]::Log($Hz / 125, 2)) } else { 0 }   # 125 ... 8000 evenly spaced
+}
+$MPollTimer.Add_Tick({
+    $now = [HT.RawMouse]::Count; $hz = ($now - $script:MPoll.Prev) * 4; $script:MPoll.Prev = $now
+    if ($hz -gt $script:MPoll.Best) { $script:MPoll.Best = $hz }
+    Show-MPoll $hz
+    if (((Get-Date) - $script:MPoll.Start).TotalSeconds -lt 5) { return }
+    $MPollTimer.Stop(); [HT.RawMouse]::Stop(); $ui.BtnMPoll.IsEnabled = $true; $ui.BtnMPoll.Content = 'Start (5 s)'
+    $best = Get-PollSnap $script:MPoll.Best; Show-MPoll $script:MPoll.Best
+    $ui.TxtMPollNote.Text = if ($script:MPoll.Best -lt 60) { 'No movement seen. Press Start and keep moving the mouse fast the whole 5 seconds.' }
+        elseif ($best -ge 2000) { "$best Hz: a high-end rate. If games stutter, try 1000 Hz in your mouse software: very high rates cost CPU time." }
+        elseif ($best -ge 900) { "$best Hz: the gaming standard, 1 ms between reports. Nothing to gain unless your mouse supports more." }
+        else { "$best Hz: $([math]::Round(1000 / [math]::Max(1, $best), 1)) ms between reports. Set 1000 Hz in your mouse's software (or its button on the bottom) for smoother, quicker aim." }
+})
+$ui.BtnMPoll.Add_Click({
+    if (-not [HT.RawMouse]::Start($Window)) { Set-Status 'Windows did not allow reading the mouse directly.' $true; return }
+    $script:MPoll = @{ Prev = [HT.RawMouse]::Count; Best = 0; Start = Get-Date }
+    $ui.BtnMPoll.IsEnabled = $false; $ui.BtnMPoll.Content = 'Move the mouse!'; $ui.TxtMPollNote.Text = 'Move the mouse fast in circles...'; $MPollTimer.Start()
+})
+
+# ---------------------------------------------------------------- route tracer: which hop adds the delay
+$TraceWork = {
+    param($o)
+    ${function:Invoke-Hidden} = [scriptblock]::Create($o.Hidden)
+    (Invoke-Hidden 'tracert.exe' @('-d', '-w', '800', '-h', '24', $o.Target)) -join "`n"
+}
+function Read-Trace([string]$Out) {   # tracert lines -> hops with their best time (ms) and address
+    foreach ($l in $Out -split '\r?\n') {
+        if ($l -notmatch '^\s*(\d+)\s+(.*)$') { continue }
+        $n = [int]$Matches[1]; $rest = $Matches[2]
+        $t = @([regex]::Matches($rest, '<?(\d+)\s*ms') | ForEach-Object { [int]$_.Groups[1].Value })
+        $ip = [regex]::Match($rest, '(\d{1,3}(\.\d{1,3}){3}|[0-9a-fA-F]*:[0-9a-fA-F:]+)\s*$').Groups[1].Value
+        [pscustomobject]@{ N = $n; Ms = $(if ($t) { ($t | Measure-Object -Minimum).Minimum } else { $null }); Ip = $ip }
+    }
+}
+function Test-PrivateIp([string]$Ip) { $Ip -match '^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|fe80:|fd)' }
+function Get-LagHop($Hops) {   # the hop where the time jumps by 20+ ms and stays up; $null if none
+    $h = @($Hops | Where-Object { $null -ne $_.Ms }); $best = $null; $prev = 0
+    for ($i = 0; $i -lt $h.Count; $i++) {
+        $jump = $h[$i].Ms - $prev
+        $after = @($h | Select-Object -Skip $i | ForEach-Object Ms | Measure-Object -Minimum).Minimum
+        if ($jump -ge 20 -and $after -ge $h[$i].Ms - 15 -and (-not $best -or $jump -gt $best.Jump)) { $best = [pscustomobject]@{ Hop = $h[$i]; Jump = $jump } }
+        $prev = [math]::Max($prev, $h[$i].Ms)
+    }
+    if ($best) { $best.Hop }
+}
+function Show-Trace([string]$Out) {
+    $ui.TraceList.Children.Clear()
+    $hops = @(Read-Trace $Out); if (-not $hops) { $ui.TxtTrace.Text = 'The trace got no answers. Check the address and your connection.'; return }
+    $lag = Get-LagHop $hops; $max = [math]::Max(1, ($hops | Where-Object Ms | Measure-Object Ms -Maximum).Maximum)
+    foreach ($x in $hops) {
+        $who = if ($x.N -eq 1) { 'Your router' } elseif ($x -eq $hops[-1]) { 'Destination' } elseif (Test-PrivateIp $x.Ip) { 'Your internet provider' } elseif (-not $x.Ip) { 'No answer (normal for some routers)' } else { 'Internet' }
+        $isLag = $lag -and $x.N -eq $lag.N
+        [void]$ui.TraceList.Children.Add([HT.Theme]::Parse(@"
+<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Margin='0,2'>
+ <Grid.ColumnDefinitions><ColumnDefinition Width='34'/><ColumnDefinition Width='150'/><ColumnDefinition Width='210'/><ColumnDefinition/><ColumnDefinition Width='70'/></Grid.ColumnDefinitions>
+ <TextBlock Text='$($x.N)' Foreground='#7E7E86'/>
+ <TextBlock Grid.Column='1' Text='$(ConvertTo-XmlText $(if ($x.Ip) { $x.Ip } else { '*' }))' FontFamily='Cascadia Mono, Consolas' Foreground='#C9C9CF'/>
+ <TextBlock Grid.Column='2' Text='$(ConvertTo-XmlText "$who$(if ($isLag) { '  ·  lag starts here' })")' Foreground='$(if ($isLag) { '#FF4A62' } else { '#9A9AA2' })' FontWeight='$(if ($isLag) { 'SemiBold' } else { 'Normal' })'/>
+ <Border Grid.Column='3' Height='6' CornerRadius='3' Background='#1E1E22' VerticalAlignment='Center'><Border HorizontalAlignment='Left' CornerRadius='3' Width='$(if ($x.Ms) { [math]::Round(300 * $x.Ms / $max) } else { 0 })' MaxWidth='300' Background='$(if ($isLag) { '#FF2E4A' } else { '#4A4A52' })'/></Border>
+ <TextBlock Grid.Column='4' Text='$(if ($null -ne $x.Ms) { "$($x.Ms) ms" } else { '--' })' HorizontalAlignment='Right' Foreground='#E8EAF0'/></Grid>
+"@))
+    }
+    $ui.TxtTrace.Text = if (-not $lag) { "No hop adds much delay ($($hops.Count) hops). The route to this server looks healthy." }
+        elseif ($lag.N -eq 1) { "Your own network adds the delay (+$($lag.Ms) ms at your router). Use a cable instead of Wi-Fi, move closer to the router, or restart it." }
+        elseif ((Test-PrivateIp $lag.Ip) -or $lag.N -le 3) { "The delay starts at your internet provider (hop $($lag.N), $($lag.Ms) ms). Restart your modem; if it stays, contact your provider." }
+        else { "The delay starts far away (hop $($lag.N), $($lag.Ms) ms), on the way to the server. Not something you can fix at home: try a closer server or region." }
+}
+$ui.BtnTrace.Add_Click({
+    $t = $ui.TxtTraceHost.Text.Trim()
+    if ($t -notmatch '^[A-Za-z0-9][A-Za-z0-9.\-:]{0,252}$') { Set-Status 'Enter a server address like 1.1.1.1 or a name like google.com.' $true; return }
+    $ui.BtnTrace.IsEnabled = $false; $ui.TraceBusy.Visibility = 'Visible'; $ui.TxtTrace.Text = "Tracing the route to $t (up to a minute)..."; $ui.TraceList.Children.Clear()
+    Invoke-Bg $TraceWork @{ Target = $t; Hidden = ${function:Invoke-Hidden}.ToString() } { param($out) $ui.BtnTrace.IsEnabled = $true; $ui.TraceBusy.Visibility = 'Collapsed'; Show-Trace "$out" }
+})
+
+# ---------------------------------------------------------------- share report card: a picture of the results for Discord
+function New-ReportCard {
+    $runs = @(Read-Bench); $fps = @(Read-FpsRuns); $spd = @(Read-SpeedHistory)
+    $opt = [int](100 * @($Cards | Where-Object { $_.Sw.IsChecked }).Count / [math]::Max(1, $Cards.Count))
+    $tile = { param($label, $big, $small) "<Border Background='#111113' BorderBrush='#26262B' BorderThickness='1' CornerRadius='16' Padding='24,26' Margin='8'><StackPanel><TextBlock Text='$(ConvertTo-XmlText $label)' FontSize='14' FontWeight='Bold' Foreground='#FF4A62'/><TextBlock Text='$(ConvertTo-XmlText $big)' FontSize='44' FontWeight='Bold' Foreground='White' Margin='0,4,0,0'/><TextBlock Text='$(ConvertTo-XmlText $small)' FontSize='15' Foreground='#9A9AA2' TextWrapping='Wrap'/></StackPanel></Border>" }
+    $bench = if ($runs) { $lt = Get-BenchTotal $runs[-1]; & $tile 'BENCHMARK' "$lt  $(Get-BenchGrade $lt)" $(if ($runs.Count -gt 1) { $d = (Get-BenchTotal $runs[-1]) - (Get-BenchTotal $runs[0]); "$(if ($d -ge 0) { '+' })$d vs before tweaking" } else { 'first run' }) } else { & $tile 'BENCHMARK' '--' 'not run yet' }
+    $f = if ($fps) { $l = $fps[-1]; & $tile "FPS  ·  $($l.Game)" "$($l.Avg)" "1% low $($l.Low1)" } else { & $tile 'FPS' '--' 'no frame test yet' }
+    $boot = if ($script:BootLast) { $bl = $script:BootLast; & $tile 'BOOT TIME' "$([math]::Round($bl[-1].Ms / 1000, 1)) s" $(if ($bl.Count -gt 1) { "was $([math]::Round($bl[0].Ms / 1000, 1)) s on $($bl[0].Date)" } else { 'last startup' }) } else { & $tile 'BOOT TIME' '--' 'open Startup Apps first' }
+    $net = if ($spd) { $s = $spd[-1]; & $tile 'INTERNET' "$($s.Ping) ms" "$($s.Down) down  ·  $($s.Up) up" } else { & $tile 'INTERNET' '--' 'no speed test yet' }
+    $hrs = ($Play.Values | Measure-Object Sec -Sum).Sum
+    $x = @"
+<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='1200' Height='630' Background='#000000'>
+ <Grid>
+  <Border><Border.Background><RadialGradientBrush Center='1,0' GradientOrigin='1,0' RadiusX='0.9' RadiusY='1.2'><GradientStop Color='#40FF1F3D' Offset='0'/><GradientStop Color='#00FF1F3D' Offset='1'/></RadialGradientBrush></Border.Background></Border>
+  <StackPanel Margin='48,40'>
+   <Grid><StackPanel Orientation='Horizontal'><Border Width='44' Height='44' CornerRadius='12' Background='#FF2E4A'><TextBlock Text='&#xE945;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='22' Foreground='White' HorizontalAlignment='Center' VerticalAlignment='Center'/></Border>
+     <TextBlock Text='HYPE TWEAKS' FontSize='30' FontWeight='Black' Foreground='White' VerticalAlignment='Center' Margin='14,0,0,0'/><TextBlock Text='  PC REPORT' FontSize='30' FontWeight='Black' Foreground='#FF4A62' VerticalAlignment='Center'/></StackPanel>
+    <TextBlock Text='$((Get-Date).ToString('MMMM d, yyyy'))' FontSize='16' Foreground='#7E7E86' HorizontalAlignment='Right' VerticalAlignment='Center'/></Grid>
+   <TextBlock Text='$(ConvertTo-XmlText "$CpuName  ·  $GpuName")' FontSize='17' Foreground='#C9C9CF' Margin='0,14,0,18' TextTrimming='CharacterEllipsis'/>
+   <UniformGrid Columns='3' Margin='-8,0'>
+    $(& $tile 'OPTIMIZED' "$opt%" "$(@($Cards | Where-Object { $_.Sw.IsChecked }).Count) of $($Cards.Count) tweaks on")
+    $bench
+    $f
+    $boot
+    $net
+    $(& $tile 'GAMING' $(if ($hrs) { Format-Play $hrs } else { '--' }) $(if ($hrs) { "played in $($Play.Count) game(s)" } else { 'no games tracked yet' }))
+   </UniformGrid>
+  </StackPanel>
+  <TextBlock Text='Optimized with Hype Tweaks' FontSize='15' Foreground='#5A5A62' HorizontalAlignment='Right' VerticalAlignment='Bottom' Margin='0,0,48,32'/>
+ </Grid></Border>
+"@
+    [HT.Theme]::Parse($x)
+}
+$ui.BtnShareCard.Add_Click({
+    try {
+        if (-not $script:BootLast) { Show-BootResult (& $BootWork) }
+        $c = New-ReportCard; $c.Measure([Windows.Size]::new(1200, 630)); $c.Arrange([Windows.Rect]::new(0, 0, 1200, 630)); $c.UpdateLayout()
+        $bmp = New-Object Windows.Media.Imaging.RenderTargetBitmap(1200, 630, 96, 96, [Windows.Media.PixelFormats]::Pbgra32); $bmp.Render($c)
+        $path = Join-Path ([Environment]::GetFolderPath('Desktop')) "Hype Tweaks report $(Get-Date -Format 'yyyy-MM-dd').png"
+        $enc = New-Object Windows.Media.Imaging.PngBitmapEncoder; $enc.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bmp))
+        $fs = [IO.File]::Create($path); try { $enc.Save($fs) } finally { $fs.Close() }
+        [Windows.Clipboard]::SetImage($bmp)
+        Set-Status "Report card copied: paste it in Discord with Ctrl+V. Also saved to your desktop."
+    } catch { Set-Status "Could not make the report card: $($_.Exception.Message)" $true }
+})
 
 # MAC address changer: the driver's NetworkAddress value overrides the burned-in MAC; removing it brings the original back
 $NicClass = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}'
@@ -7221,6 +7526,7 @@ $Window.Add_ContentRendered({
         $script:RestoreRunning = $true
         Invoke-Bg $RestoreWork @{ SkipIfRecent = $true } { param($out) $script:RestoreRunning = $false; Show-RestoreResult $out }
     } else { $ui.TxtSafety.Text = 'Safety: daily restore point is off (Settings). Tweak backups and Undo still work.' }
+    if (-not $ScreenshotDir) { $GameTimer.Start(); if ($null -eq $script:LibGames) { Start-LibScan } }
     if ("$(Get-Content $UpdTriedFile -ErrorAction SilentlyContinue)".Trim() -eq "v$AppVersion") { Remove-Item $UpdTriedFile -ErrorAction SilentlyContinue; Set-Status "Updated to v$AppVersion. See what's new under Settings > All releases." }
     if (-not $ScreenshotDir -and $AppSettings.AutoUpdate) { Start-AppUpdCheck }
     if (-not $ScreenshotDir -and -not (Test-ColorDefault $script:ColorKept)) { Set-ScreenColor $script:ColorKept }
@@ -7729,6 +8035,18 @@ if ($SelfTest) {
     $ui.TxtLibFind.Text = 'zzz'; if ($ui.LibHub.Children[0].Visibility -ne 'Collapsed') { throw 'hub filter' }; $ui.TxtLibFind.Text = 'deluxe'; if ($ui.LibHub.Children[0].Visibility -ne 'Visible') { throw 'hub filter 2' }; $ui.TxtLibFind.Text = ''
     $script:LibGames = $realLib; Show-Lib
     if (-not $Cards[0].Card.ContextMenu -or $Cards[0].Card.ContextMenu.Items.Count -ne 4) { throw 'tweak card menu' }
+    # route tracer: lag at hop 3 (provider), parsing of timeouts and <1 ms
+    $tr = "Tracing route to 1.1.1.1`n`n  1    <1 ms    <1 ms    <1 ms  192.168.1.1`n  2     *        *        *     Request timed out.`n  3    48 ms    45 ms    47 ms  10.20.0.1`n  4    49 ms    50 ms    48 ms  72.14.1.9`n  5    50 ms    51 ms    49 ms  1.1.1.1`n`nTrace complete."
+    $hp = @(Read-Trace $tr); if ($hp.Count -ne 5 -or $hp[0].Ms -ne 1 -or $null -ne $hp[1].Ms -or $hp[2].Ip -ne '10.20.0.1') { throw "trace parse: $($hp | ConvertTo-Json -Compress)" }
+    if ((Get-LagHop $hp).N -ne 3) { throw 'lag hop' }; if (Get-LagHop @(Read-Trace "  1  1 ms 1 ms 1 ms 192.168.1.1`n  2  9 ms 9 ms 9 ms 8.8.8.8")) { throw 'false lag' }
+    Show-Trace $tr; if ($ui.TraceList.Children.Count -ne 5 -or $ui.TxtTrace.Text -notmatch 'provider') { throw "trace view: $($ui.TxtTrace.Text)" }
+    Show-BootResult '[{"Date":"Dec 20","Ms":31000},{"Date":"Dec 19","Ms":52000}]'; if ($ui.BootBars.Children.Count -ne 2 -or $ui.TxtBoot.Text -notmatch '31') { throw 'boot view' }
+    Show-BootResult (& $BootWork)   # real log: either bars or the "not recorded" note, never an error
+    if ((Get-PollSnap 1010) -ne 1000 -or (Get-PollSnap 7400) -ne 8000 -or (Get-PollSnap 700) -ne 700 -or [HT.RawMouse]::Count -lt 0) { throw 'mouse poll' }
+    if ((Format-Play 5400) -ne '1.5 h' -or (Format-Play 30) -ne '1 min' -or (Format-Ago (Get-Date).ToString('o')) -ne 'today') { throw 'playtime format' }
+    $AppSettings.StretchGames = @('Valorant|1440x1080', 'A|B|1280x960'); if ((Get-StretchFor 'Valorant')[1] -ne 1080 -or (Get-StretchFor 'A|B')[0] -ne 1280 -or (Get-StretchFor 'Fortnite')) { throw 'stretch per game' }; $AppSettings.StretchGames = $null
+    if ((Get-GameExeMap)['valorant-win64-shipping.exe'] -ne 'Valorant') { throw "exe map: $((Get-GameExeMap).Keys -join ',')" }
+    $rc = New-ReportCard; $rc.Measure([Windows.Size]::new(1200, 630)); $rc.Arrange([Windows.Rect]::new(0, 0, 1200, 630)); if ($rc.ActualWidth -ne 1200) { throw 'report card' }
     Show-GamePing (& $GamePingWork ([ordered]@{ 'US East (Virginia)' = 'us-east-1'; 'Europe (Frankfurt)' = 'eu-central-1' })); if ($ui.GamePingList.Children.Count -ne 2 -or $ui.GamePingList.Children[0].Children[2].Text -notmatch '^\d+ ms$') { throw 'game ping' }
     $fk = Join-Path $env:TEMP 'ht-fake-pm.exe'; [IO.File]::WriteAllBytes($fk, [byte[]](0x4D, 0x5A, 1, 2, 3))
     if (& $PmLockCode $fk $PmDl.Digest) { throw 'fake PresentMon accepted' }
