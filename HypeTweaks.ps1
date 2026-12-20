@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.17'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.18'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -6255,7 +6255,7 @@ function Start-GameSession([string]$Name, [switch]$Pending) {
         if ($AppSettings.GmClose) {
             foreach ($n in ("$($AppSettings.GmCloseList)" -split '[,;]')) {
                 $n = $n.Trim() -replace '(?i)\.exe$'
-                if ($n -and $n -notmatch '[*?\[\]]' -and $n -notin $GmNever -and $n -ne [Diagnostics.Process]::GetCurrentProcess().ProcessName)   # no wildcards: Stop-Process -Name '*' would end everything { Stop-Process -Name $n -Force -ErrorAction SilentlyContinue }
+                if ($n -and $n -notmatch '[*?\[\]]' -and $n -notin $GmNever -and $n -ne [Diagnostics.Process]::GetCurrentProcess().ProcessName) { Stop-Process -Name $n -Force -ErrorAction SilentlyContinue }   # no wildcards: Stop-Process -Name '*' would end everything
             }
         }
     }
