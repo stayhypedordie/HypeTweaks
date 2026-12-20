@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.9'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.10'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -601,7 +601,7 @@ function Test-LicenseKey([string]$Key) {
 }
 # ---------------------------------------------------------------- PC lock: a key works on the first PC that activates it, and nowhere else
 # The lock server (HypeLockServer, a Cloudflare worker) remembers each key's PC and signs its replies; the app trusts only signed replies.
-$LockUrl       = 'https://hypetweaks-license.REPLACE.workers.dev'
+$LockUrl       = 'https://hypetweaks-license.ype-ock-erver.workers.dev'
 $LockOn        = $LockUrl -notmatch 'REPLACE'   # the PC lock stays off until the lock server is live, so no one is locked out
 $LockPublicKey = 'RUNTMSAAAABQKOyDSm7sU/hfZ/6xFf1XeXldVACgXV9yNKJZzg8Y8G81UNKtdEBwEZq+1cvRU35ZBW1b5/h+5MJvCDxHG74T'
 $LockEc        = New-Object Security.Cryptography.ECDsaCng ([Security.Cryptography.CngKey]::Import([Convert]::FromBase64String($LockPublicKey), [Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob))
