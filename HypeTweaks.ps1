@@ -4,7 +4,10 @@ param([switch]$SelfTest, [string]$ScreenshotDir)   # -ScreenshotDir: test-only, 
 
 $AppName    = 'Hype Tweaks'
 $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web downloads, module loads) pops up as its own window
-$AppVersion = '1.4'                          # bump for each release; the GitHub release tag must be v<this>
+# In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
+# code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
+if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
+$AppVersion = '1.5'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -2072,6 +2075,11 @@ $Xaml = @'
 
 [xml]$xml = $Xaml
 $Window = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xml))
+$Window.Dispatcher.Add_UnhandledException({
+    param($s, $e)
+    $e.Handled = $true   # one failing button or timer must not close the app
+    try { Set-Status "Something went wrong: $($e.Exception.Message)" $true } catch { }
+})
 $ui = @{}
 foreach ($node in $xml.SelectNodes('//*[@*[local-name()="Name"]]')) {
     $n = ($node.Attributes | Where-Object LocalName -eq 'Name' | Select-Object -First 1).Value
@@ -2987,8 +2995,8 @@ $ui.TaskList.AddHandler([Windows.Controls.Primitives.ButtonBase]::ClickEvent, [W
     $name = if ($one) { $b.Tag.Name } else { "$($b.Tag)" }
     if ($CriticalProcs -contains $name) { Set-Status "$name is a core part of Windows. Ending it would crash or restart your PC, so Hype Tweaks will not." $true; return }
     $ids = @(if ($one) { $b.Tag.Id } else { Get-Process -Name $name -ErrorAction SilentlyContinue | ForEach-Object Id }) | Where-Object { $_ -ne $PID }
-    if (-not $ids) { Set-Status 'That is Hype Tweaks itself. Close it with the X instead.'; return }
-    $q = if ($one) { "End $name (PID $($ids[0]))?" } else { "End all $($ids.Count) processes named $name?" }
+    if (-not $ids) { Set-Status $(if ($one -and $b.Tag.Id -eq $PID) { 'That is Hype Tweaks itself. Close it with the X instead.' } else { "$name has already closed." }); $Tasks.Refresh(); return }
+    $q = if ($one) { "End $name (PID $($ids[0]))?" } else { "End all $($ids.Count) processes named ${name}?" }
     if ([Windows.MessageBox]::Show("$q`n`nAnything unsaved in it is lost.", $AppName, 'YesNo', 'Warning') -ne 'Yes') { return }
     $fail = 0; foreach ($id in $ids) { try { Stop-Process -Id $id -Force -ErrorAction Stop } catch { $fail++ } }
     Start-Sleep -Milliseconds 300; $Tasks.Refresh()
@@ -3032,7 +3040,7 @@ function Set-ScreenColor($c) {
     if ($NvOk) { [void][HT.Native]::SetVibrance($c.Vib) }
     if (-not $ok) {   # Windows refuses strong gamma curves until GdiIcmGammaRange is raised, which needs one restart
         try { Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ICM' 'GdiIcmGammaRange' 256 'DWord' } catch { }
-        Set-Status 'Windows blocked a change this strong. The limit is now lifted: restart your PC once to use the full range.' $true
+        Set-Status 'Windows refused this color change. With HDR on, Windows ignores these sliders (turn HDR off to use them). Otherwise the range limit is now lifted: restart your PC once.' $true
     }
 }
 # the Keep / Revert bar: one pending change at a time; nothing confirmed in 15 s goes back by itself
@@ -3383,10 +3391,15 @@ $UpdateDownloadWork = {
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
         $ProgressPreference = 'SilentlyContinue'
+        $want = [regex]::Match("$($o.Digest)", '^sha256:([0-9a-fA-F]{64})$')
+        if (-not $want.Success) { throw 'the release has no checksum, so it cannot be verified' }   # never install an unverified file
+        if ($o.Url -notmatch '^https://github\.com/') { throw 'the download is not on GitHub' }
         Invoke-WebRequest $o.Url -OutFile $o.Dest -UseBasicParsing -TimeoutSec 300 -ErrorAction Stop
-        if ($o.Digest -match '^sha256:(\w+)$' -and (Get-FileHash $o.Dest -Algorithm SHA256).Hash -ne $Matches[1]) { Remove-Item $o.Dest -Force; throw 'download is damaged (checksum mismatch)' }
+        if ((Get-FileHash $o.Dest -Algorithm SHA256).Hash -ne $want.Groups[1].Value) { throw 'download is damaged (checksum mismatch)' }
+        $fs = [IO.File]::OpenRead($o.Dest); $mz = $fs.ReadByte() -eq 0x4D -and $fs.ReadByte() -eq 0x5A; $fs.Close()
+        if (-not $mz) { throw 'download is not a Windows program' }
         'OK'
-    } catch { "ERR: $($_.Exception.Message)" }
+    } catch { Remove-Item $o.Dest -Force -ErrorAction SilentlyContinue; "ERR: $($_.Exception.Message)" }
 }
 function Test-NewerVersion([string]$Tag, [string]$Current) {
     $v = $null; [version]::TryParse($Tag.TrimStart('v', 'V'), [ref]$v) -and $v -gt [version]$Current
@@ -3400,9 +3413,8 @@ function Start-SwapHelper([int]$WaitPid, [string]$New, [string]$Exe) {
     Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-EncodedCommand', $enc
 }
 function Show-UpdateOffer([string]$Out) {
-    if (-not $Out) { return }
-    $r = $Out | ConvertFrom-Json
-    if (-not (Test-NewerVersion $r.Tag $AppVersion)) { return }
+    $r = try { $Out | ConvertFrom-Json -ErrorAction Stop } catch { $null }   # offline, rate-limited or odd reply: stay quiet
+    if (-not $r -or -not $r.Tag -or -not (Test-NewerVersion $r.Tag $AppVersion)) { return }
     $exe = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
     if (-not $r.Url -or $exe -match '\\(powershell|pwsh)\.exe$') {   # running the .ps1, not the exe: point to the release page
         Set-Status "$AppName $($r.Tag) is available: $($r.Page)"; return
@@ -3515,7 +3527,9 @@ if ($SelfTest) {
     # updater download: the real release file passes its checksum, a wrong checksum is caught and the file removed
     $rel = (& $UpdateCheckWork $UpdateRepo) | ConvertFrom-Json; $df = Join-Path $env:TEMP 'hypetweaks-dl-test.exe'
     if ((& $UpdateDownloadWork @{ Url = $rel.Url; Digest = $rel.Digest; Dest = $df }) -ne 'OK') { throw 'update download failed' }
-    if ((& $UpdateDownloadWork @{ Url = $rel.Url; Digest = 'sha256:' + ('0' * 64); Dest = $df }) -notlike 'ERR*checksum*' -or (Test-Path $df)) { throw 'bad download not caught' }
+    if ((& $UpdateDownloadWork @{ Url = $rel.Url; Digest = 'sha256:' + ('0' * 64); Dest = $df }) -notlike 'ERR*damaged*' -or (Test-Path $df)) { throw 'bad download not caught' }
+    if ((& $UpdateDownloadWork @{ Url = $rel.Url; Digest = $null; Dest = $df }) -notlike 'ERR*no checksum*' -or (Test-Path $df)) { throw 'unverified download allowed' }
+    Show-UpdateOffer 'not json'; Show-UpdateOffer ''; Show-UpdateOffer '{"Tag":"v0.1"}'   # must stay quiet, not throw
     # updater swap: waits for the app to exit, replaces the exe (path with a space and an apostrophe) and starts it
     $ud = Join-Path $env:TEMP "hype upd'test"; Remove-Item $ud -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $ud | Out-Null
     $ux = Join-Path $ud 'Hype Tweaks.exe'; Copy-Item "$env:windir\System32\whoami.exe" $ux; Copy-Item "$env:windir\System32\hostname.exe" "$ux.new"
