@@ -31,5 +31,8 @@ jobs:
           Invoke-ps2exe -inputFile .\HypeTweaks.ps1 -outputFile '.\Hype Tweaks.exe' -noConsole -requireAdmin -STA `
             -title 'Hype Tweaks' -product 'Hype Tweaks' -description 'Hype Tweaks' -version "$v.0.0"
           if (-not (Test-Path '.\Hype Tweaks.exe')) { throw 'exe was not built' }
-          gh release create "v$v" '.\Hype Tweaks.exe' --title "Hype Tweaks v$v" --generate-notes
+          # the commit message is what the app's update popup shows under "What's new"
+          $msg = (Invoke-RestMethod "https://api.github.com/repos/$env:GH_REPO/commits/$env:GITHUB_SHA" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }).commit.message
+          (@($msg -split "`n" | Where-Object { $_ -notmatch '^Co-Authored-By' }) -join "`n").Trim() | Set-Content notes.md -Encoding utf8
+          gh release create "v$v" '.\Hype Tweaks.exe' --title "Hype Tweaks v$v" --notes-file notes.md
           if ($LASTEXITCODE -ne 0) { throw 'release upload failed' }

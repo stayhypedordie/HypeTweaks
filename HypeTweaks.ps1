@@ -1,13 +1,13 @@
 ﻿#Requires -Version 5.1
 # Hype Tweaks - Windows performance / latency / network tweaker. Every change is backed up and reversible.
-param([switch]$SelfTest, [string]$ScreenshotDir)   # -ScreenshotDir: test-only, renders pages to PNG off-screen
+param([switch]$SelfTest, [string]$ScreenshotDir, [switch]$Minimized)   # -Minimized: started with Windows   # -ScreenshotDir: test-only, renders pages to PNG off-screen
 
 $AppName    = 'Hype Tweaks'
 $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web downloads, module loads) pops up as its own window
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.6'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.7'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -21,7 +21,7 @@ if (-not $SelfTest -and -not $ScreenshotDir) {
 }
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Microsoft.VisualBasic
-Add-Type -Namespace HT -Name Native -ErrorAction SilentlyContinue -MemberDefinition @'
+$NativeSrc = @'
 [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint action, uint uiParam, int[] pvParam, uint winIni);
 [DllImport("user32.dll", EntryPoint = "SystemParametersInfo")] public static extern bool SPIPtr(uint action, uint uiParam, IntPtr pvParam, uint winIni);
 [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int size);
@@ -41,6 +41,84 @@ public static double CpuScore(int ms) {
     while (sw.ElapsedMilliseconds < ms) { for (int i = 0; i < 10000; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; } it++; }
     if (x == 0) it++;
     return it / (double)ms;
+}
+// All cores at once: the same work as CpuScore on every logical processor, summed.
+public static double CpuMulti(int ms) {
+    int n = Environment.ProcessorCount; var res = new double[n]; var th = new System.Threading.Thread[n];
+    for (int i = 0; i < n; i++) { int k = i; th[k] = new System.Threading.Thread(() => { res[k] = CpuScore(ms); }); th[k].Start(); }
+    foreach (var t in th) t.Join();
+    double s = 0; foreach (var r in res) s += r; return s;
+}
+// Memory copy speed in GB/s (128 MB blocks: bigger than any CPU cache, so this is RAM speed)
+public static double MemBandwidth(int ms) {
+    var a = new byte[128 << 20]; var b = new byte[128 << 20]; Buffer.BlockCopy(a, 0, b, 0, a.Length);
+    var sw = System.Diagnostics.Stopwatch.StartNew(); long bytes = 0;
+    while (sw.ElapsedMilliseconds < ms) { Buffer.BlockCopy(a, 0, b, 0, a.Length); bytes += a.Length; }
+    return bytes * 2 / sw.Elapsed.TotalSeconds / 1e9;   // each copy reads and writes
+}
+[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr sa, uint disp, uint flags, IntPtr tmpl);
+[DllImport("kernel32.dll", SetLastError = true)] static extern bool WriteFile(IntPtr h, IntPtr buf, uint n, out uint done, IntPtr ov);
+[DllImport("kernel32.dll", SetLastError = true)] static extern bool ReadFile(IntPtr h, IntPtr buf, uint n, out uint done, IntPtr ov);
+[DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+[DllImport("kernel32.dll")] static extern IntPtr VirtualAlloc(IntPtr a, UIntPtr size, uint type, uint protect);
+[DllImport("kernel32.dll")] static extern bool VirtualFree(IntPtr a, UIntPtr size, uint type);
+// {write MB/s, read MB/s}: sequential 4 MB blocks with the Windows file cache off (it would measure RAM instead); -1 = failed
+public static double[] DiskSpeed(string path, int mb) {
+    const uint NOBUF = 0x20000000, WT = 0x80000000; uint blk = 4u << 20; int n = mb / 4; uint d;
+    var r = new double[] { -1, -1 };
+    IntPtr buf = VirtualAlloc(IntPtr.Zero, (UIntPtr)blk, 0x3000, 4);   // page-aligned, as uncached I/O requires
+    try {
+        var rnd = new byte[blk]; new Random(1).NextBytes(rnd); Marshal.Copy(rnd, 0, buf, (int)blk);   // random data: drives that compress cannot cheat
+        IntPtr h = CreateFile(path, 0x40000000, 0, IntPtr.Zero, 2, NOBUF | WT, IntPtr.Zero);
+        if (h == (IntPtr)(-1)) return r;
+        var sw = System.Diagnostics.Stopwatch.StartNew(); bool ok = true;
+        for (int i = 0; i < n && ok; i++) ok = WriteFile(h, buf, blk, out d, IntPtr.Zero);
+        CloseHandle(h); if (!ok) return r;
+        r[0] = mb / sw.Elapsed.TotalSeconds;
+        h = CreateFile(path, 0x80000000, 0, IntPtr.Zero, 3, NOBUF, IntPtr.Zero);
+        if (h == (IntPtr)(-1)) return r;
+        sw.Restart(); ok = true;
+        for (int i = 0; i < n && ok; i++) ok = ReadFile(h, buf, blk, out d, IntPtr.Zero);
+        CloseHandle(h); if (ok) r[1] = mb / sw.Elapsed.TotalSeconds;
+        return r;
+    } finally { VirtualFree(buf, UIntPtr.Zero, 0x8000); try { System.IO.File.Delete(path); } catch { } }
+}
+// Every active monitor through the Windows display-config API (the one Settings > Display uses):
+// {\\.\DISPLAYn, device path, name, connection, refresh Hz, HDR supported, HDR on, bits per color, width, height, max Hz at this size, x, y}
+[StructLayout(LayoutKind.Sequential)] struct DcPath {
+    public uint SrcLo; public int SrcHi; public uint SrcId, SrcMode, SrcFlags;
+    public uint TgtLo; public int TgtHi; public uint TgtId, TgtMode, Tech, Rotation, Scaling, HzNum, HzDen, ScanLine; public int Available; public uint TgtFlags;
+    public uint Flags; }
+[StructLayout(LayoutKind.Sequential, Size = 64)] struct DcMode { public uint Type; }
+[StructLayout(LayoutKind.Sequential)] struct DcHeader { public int Type, Size; public uint Lo; public int Hi; public uint Id; }   // LUID = 2 x 4 bytes, no padding
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct DcTarget { public DcHeader H; public uint Flags, Tech; public ushort Maker, Product; public uint Connector;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string Name; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Path; }
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct DcSource { public DcHeader H; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Gdi; }
+[StructLayout(LayoutKind.Sequential)] struct DcColor { public DcHeader H; public uint Value, Encoding, Bits; }
+[DllImport("user32.dll")] static extern int GetDisplayConfigBufferSizes(uint flags, out uint paths, out uint modes);
+[DllImport("user32.dll")] static extern int QueryDisplayConfig(uint flags, ref uint np, [Out] DcPath[] paths, ref uint nm, [Out] DcMode[] modes, IntPtr topo);
+[DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(ref DcTarget t);
+[DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(ref DcSource s);
+[DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(ref DcColor c);
+public static string[][] Monitors() {
+    uint np, nm; var list = new System.Collections.Generic.List<string[]>();
+    if (GetDisplayConfigBufferSizes(2, out np, out nm) != 0) return list.ToArray();   // 2 = active paths only
+    var paths = new DcPath[np]; var modes = new DcMode[nm];
+    if (QueryDisplayConfig(2, ref np, paths, ref nm, modes, IntPtr.Zero) != 0) return list.ToArray();
+    for (int i = 0; i < np; i++) {
+        var p = paths[i];
+        var t = new DcTarget(); t.H.Type = 2; t.H.Size = Marshal.SizeOf(t); t.H.Lo = p.TgtLo; t.H.Hi = p.TgtHi; t.H.Id = p.TgtId; DisplayConfigGetDeviceInfo(ref t);
+        var s = new DcSource(); s.H.Type = 1; s.H.Size = Marshal.SizeOf(s); s.H.Lo = p.SrcLo; s.H.Hi = p.SrcHi; s.H.Id = p.SrcId; DisplayConfigGetDeviceInfo(ref s);
+        var c = new DcColor(); c.H.Type = 9; c.H.Size = Marshal.SizeOf(c); c.H.Lo = p.TgtLo; c.H.Hi = p.TgtHi; c.H.Id = p.TgtId;
+        bool colorOk = DisplayConfigGetDeviceInfo(ref c) == 0;
+        var cur = new DevMode(); cur.Size = (short)Marshal.SizeOf(cur); EnumDisplaySettings(s.Gdi, -1, ref cur);
+        var m = new DevMode(); m.Size = (short)Marshal.SizeOf(m); int max = 0;
+        for (int k = 0; EnumDisplaySettings(s.Gdi, k, ref m); k++) if (m.Width == cur.Width && m.Height == cur.Height && m.Hz > max) max = m.Hz;
+        list.Add(new[] { s.Gdi, t.Path, t.Name, ((int)p.Tech).ToString(), p.HzDen > 0 ? (p.HzNum / (double)p.HzDen).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) : "0",
+            colorOk && (c.Value & 1) != 0 ? "1" : "0", colorOk && (c.Value & 2) != 0 ? "1" : "0", colorOk ? c.Bits.ToString() : "0",
+            cur.Width.ToString(), cur.Height.ToString(), max.ToString(), cur.X.ToString(), cur.Y.ToString() });
+    }
+    return list.ToArray();
 }
 // Main monitor refresh rate: {current Hz, highest Hz at the current resolution}, and setting it (saved, like Display settings does).
 [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct DevMode {
@@ -101,6 +179,14 @@ public static ushort[] GammaRamp(double bright, double contrast, double gamma, d
         for (int c = 0; c < 3; c++) r[c * 256 + i] = (ushort)(Math.Max(0, Math.Min(1, v * mul[c])) * 65535);
     }
     return r;
+}
+[DllImport("gdi32.dll")] static extern bool GetDeviceGammaRamp(IntPtr dc, ushort[] ramp);
+// true if the screen already shows this curve (drivers round a little); also true if the ramp cannot be read
+public static bool GammaIs(double bright, double contrast, double gamma, double temp) {
+    var want = GammaRamp(bright, contrast, gamma, temp); var cur = new ushort[768]; IntPtr dc = GetDC(IntPtr.Zero);
+    try { if (!GetDeviceGammaRamp(dc, cur)) return true; } finally { ReleaseDC(IntPtr.Zero, dc); }
+    for (int i = 0; i < 768; i++) if (Math.Abs(cur[i] - want[i]) > 600) return false;
+    return true;
 }
 public static bool SetGamma(double bright, double contrast, double gamma, double temp) {
     IntPtr dc = GetDC(IntPtr.Zero);
@@ -203,11 +289,158 @@ public static int SetMode(int w, int h, int hz) {   // 0 = done; tested first so
     return ChangeDisplaySettings(ref dm, 1);
 }
 '@
+Add-Type -Namespace HT -Name Native -ErrorAction SilentlyContinue -MemberDefinition $NativeSrc   # kept in a variable: the color keeper reuses it
 
 # Task Manager rows: updated in place so the list does not flicker or lose its scroll position
 Add-Type -ReferencedAssemblies PresentationFramework, WindowsBase, System.Xaml -ErrorAction SilentlyContinue -TypeDefinition @'
-using System; using System.Collections.Generic; using System.Collections.ObjectModel; using System.ComponentModel; using System.Diagnostics; using System.Windows.Data;
+using System.Runtime.InteropServices; using System; using System.Collections.Generic; using System.Collections.ObjectModel; using System.ComponentModel; using System.Diagnostics; using System.Windows.Data;
 namespace HT {
+// Internet speed test against Cloudflare (speed.cloudflare.com, as its own web test does): time-boxed parallel streams,
+// live Mbps for the gauge, and latency measured while the line is busy (bufferbloat: the lag spikes you get when someone downloads).
+public class SpeedTest {
+    const string Base = "https://speed.cloudflare.com";
+    public volatile int Phase = -1;          // 0 latency, 1 download, 2 upload, 3 done
+    public volatile string Error;
+    public double Live, Down, Up, Ping, Jitter, LoadedDown, LoadedUp;
+    public long Used;                        // bytes moved in total
+    long bytes; volatile bool stop;
+    readonly System.Collections.Generic.List<System.Net.HttpWebRequest> open = new System.Collections.Generic.List<System.Net.HttpWebRequest>();
+    static SpeedTest() {
+        System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+        System.Net.ServicePointManager.DefaultConnectionLimit = 32; System.Net.ServicePointManager.Expect100Continue = false;
+    }
+    System.Net.HttpWebRequest Req(string url, string method) {
+        var r = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(url); r.Method = method; r.Timeout = 15000; r.ReadWriteTimeout = 15000;
+        r.Referer = Base + "/"; r.UserAgent = "HypeTweaks"; return r;
+    }
+    // one small request; minus the server's own processing time (server-timing header) so it is network time only
+    double Probe() {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        using (var resp = Req(Base + "/__down?bytes=0", "GET").GetResponse()) {
+            double ms = sw.Elapsed.TotalMilliseconds;
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(resp.Headers["Server-Timing"] ?? "", @"dur=([\d.]+)")) {   // edge + worker time
+                double srv; if (double.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out srv)) ms -= srv; }
+            return Math.Max(0.1, ms);
+        }
+    }
+    static double Median(System.Collections.Generic.List<double> v) { if (v.Count == 0) return 0; v.Sort(); return v[v.Count / 2]; }
+    void Worker(bool upload, DateTime end, long cap) {
+        var buf = new byte[1 << 16]; if (upload) new Random().NextBytes(buf);
+        while (!stop && DateTime.UtcNow < end && System.Threading.Interlocked.Read(ref bytes) < cap) {
+            System.Net.HttpWebRequest r = null;
+            try {
+                if (upload) {
+                    const int size = 8 << 20;
+                    r = Req(Base + "/__up", "POST"); r.ContentLength = size; r.AllowWriteStreamBuffering = false; r.ContentType = "application/octet-stream";
+                    lock (open) open.Add(r);
+                    using (var st = r.GetRequestStream()) {
+                        for (int sent = 0; sent < size; sent += buf.Length) {
+                            if (stop || DateTime.UtcNow >= end) { r.Abort(); return; }
+                            st.Write(buf, 0, buf.Length); System.Threading.Interlocked.Add(ref bytes, buf.Length);
+                        }
+                    }
+                    r.GetResponse().Close();
+                } else {
+                    r = Req(Base + "/__down?bytes=" + (100 << 20), "GET"); lock (open) open.Add(r);
+                    using (var resp = r.GetResponse()) using (var st = resp.GetResponseStream()) {
+                        int n; while ((n = st.Read(buf, 0, buf.Length)) > 0) {
+                            System.Threading.Interlocked.Add(ref bytes, n);
+                            if (stop || DateTime.UtcNow >= end) { r.Abort(); return; }
+                        }
+                    }
+                }
+            } catch { if (stop || DateTime.UtcNow >= end) return; System.Threading.Thread.Sleep(200); }
+            finally { if (r != null) lock (open) open.Remove(r); }
+        }
+    }
+    // runs one direction for Secs; the first 1.5 s (TCP ramp-up) is not counted in the result
+    double Measure(bool upload, double secs, long cap, out double loaded) {
+        System.Threading.Interlocked.Exchange(ref bytes, 0); Live = 0;
+        var start = DateTime.UtcNow; var end = start.AddSeconds(secs);
+        var th = new System.Collections.Generic.List<System.Threading.Thread>();
+        for (int i = 0; i < 6; i++) { var t = new System.Threading.Thread(() => Worker(upload, end, cap)) { IsBackground = true }; t.Start(); th.Add(t); }
+        var lat = new System.Collections.Generic.List<double>();
+        var pinger = new System.Threading.Thread(() => {
+            System.Threading.Thread.Sleep(1500);
+            while (!stop && DateTime.UtcNow < end) { try { var v = Probe(); lock (lat) lat.Add(v); } catch { } System.Threading.Thread.Sleep(300); }
+        }) { IsBackground = true };
+        pinger.Start();
+        long atRamp = -1; DateTime rampT = start; var hist = new System.Collections.Generic.Queue<KeyValuePair<DateTime, long>>();
+        while (DateTime.UtcNow < end && !stop && System.Threading.Interlocked.Read(ref bytes) < cap) {
+            System.Threading.Thread.Sleep(100);
+            var now = DateTime.UtcNow; long b = System.Threading.Interlocked.Read(ref bytes);
+            hist.Enqueue(new KeyValuePair<DateTime, long>(now, b)); while (hist.Count > 1 && (now - hist.Peek().Key).TotalSeconds > 1.0) hist.Dequeue();
+            var first = hist.Peek(); double dt = (now - first.Key).TotalSeconds;
+            if (dt > 0.2) Live = (b - first.Value) * 8 / dt / 1e6;
+            if (atRamp < 0 && (now - start).TotalSeconds >= 1.5) { atRamp = b; rampT = now; }
+        }
+        var stopT = DateTime.UtcNow; long total = System.Threading.Interlocked.Read(ref bytes);
+        lock (open) foreach (var r in open.ToArray()) try { r.Abort(); } catch { }
+        foreach (var t in th) t.Join(3000); pinger.Join(3000);
+        Used += total;
+        lock (lat) loaded = Median(lat);
+        if (atRamp < 0) { atRamp = 0; rampT = start; }   // finished (cap) before the ramp mark: count it all
+        double span = (stopT - rampT).TotalSeconds;
+        return span > 0.2 ? (total - atRamp) * 8 / span / 1e6 : 0;
+    }
+    public void Run(double secs) {
+        try {
+            Phase = 0; var lat = new System.Collections.Generic.List<double>();
+            for (int i = 0; i < 12 && !stop; i++) { var v = Probe(); if (i > 0) lat.Add(v); }   // the first one includes the TLS handshake
+            double j = 0; for (int i = 1; i < lat.Count; i++) j += Math.Abs(lat[i] - lat[i - 1]);
+            Jitter = lat.Count > 1 ? j / (lat.Count - 1) : 0; Ping = Median(new System.Collections.Generic.List<double>(lat));
+            Phase = 1; Down = Measure(false, secs, 1L << 30, out LoadedDown);
+            Phase = 2; Up = Measure(true, secs, 512L << 20, out LoadedUp);
+        } catch (Exception e) { Error = e.GetBaseException().Message; }
+        Live = 0; Phase = 3;
+    }
+    public void Run_8() { Run(8); }
+    public void Cancel() { stop = true; lock (open) foreach (var r in open.ToArray()) try { r.Abort(); } catch { } }
+}
+
+// Windows Core Audio: the default playback device's name, mute and volume (for the Fixer's sound repair)
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorCom { }
+[Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceEnumerator { int EnumAudioEndpoints(int flow, int mask, out IntPtr devices); int GetDefaultAudioEndpoint(int flow, int role, out IMMDevice dev); }
+[Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDevice { int Activate(ref Guid iid, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); int OpenPropertyStore(int access, out IPropertyStore store); }
+[Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPropertyStore { int GetCount(out int c); int GetAt(int i, out PropKey k); int GetValue(ref PropKey k, out PropVar v); }
+[StructLayout(LayoutKind.Sequential)] struct PropKey { public Guid Fmt; public int Pid; }
+[StructLayout(LayoutKind.Explicit)] struct PropVar { [FieldOffset(0)] public short Vt; [FieldOffset(8)] public IntPtr P; [FieldOffset(16)] public long Pad; }   // 24 bytes on 64-bit
+[Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioEndpointVolume {
+    int RegisterControlChangeNotify(IntPtr n); int UnregisterControlChangeNotify(IntPtr n); int GetChannelCount(out int c);
+    int SetMasterVolumeLevel(float db, ref Guid ctx); int SetMasterVolumeLevelScalar(float v, ref Guid ctx);
+    int GetMasterVolumeLevel(out float db); int GetMasterVolumeLevelScalar(out float v);
+    int SetChannelVolumeLevel(uint ch, float db, ref Guid ctx); int SetChannelVolumeLevelScalar(uint ch, float v, ref Guid ctx);
+    int GetChannelVolumeLevel(uint ch, out float db); int GetChannelVolumeLevelScalar(uint ch, out float v);
+    int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, ref Guid ctx); int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
+}
+public static class Audio {
+    static IAudioEndpointVolume Vol(out string name) {
+        name = null; IMMDevice dev;
+        var en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+        if (en.GetDefaultAudioEndpoint(0, 1, out dev) != 0 || dev == null) return null;   // eRender, eMultimedia
+        IPropertyStore ps;
+        if (dev.OpenPropertyStore(0, out ps) == 0) {
+            var k = new PropKey { Fmt = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), Pid = 14 }; PropVar v;   // PKEY_Device_FriendlyName
+            if (ps.GetValue(ref k, out v) == 0 && v.Vt == 31) name = Marshal.PtrToStringUni(v.P);
+        }
+        var iid = typeof(IAudioEndpointVolume).GUID; object o;
+        if (dev.Activate(ref iid, 23, IntPtr.Zero, out o) != 0) return null;
+        return (IAudioEndpointVolume)o;
+    }
+    // {name, "1" if muted, volume 0..100}; null when there is no playback device at all
+    public static string[] Default() {
+        string name; var v = Vol(out name); if (v == null) return null;
+        bool m; float f; v.GetMute(out m); v.GetMasterVolumeLevelScalar(out f);
+        return new[] { name ?? "Unknown device", m ? "1" : "0", ((int)Math.Round(f * 100)).ToString() };
+    }
+    public static bool SetMute(bool mute) { string n; var v = Vol(out n); var g = Guid.Empty; return v != null && v.SetMute(mute, ref g) == 0; }
+    public static bool SetVolume(int pct) { string n; var v = Vol(out n); var g = Guid.Empty; return v != null && v.SetMasterVolumeLevelScalar(Math.Max(0, Math.Min(100, pct)) / 100f, ref g) == 0; }
+}
+
 public class ProcRow : INotifyPropertyChanged {
     public event PropertyChangedEventHandler PropertyChanged;
     void On(string n) { var h = PropertyChanged; if (h != null) h(this, new PropertyChangedEventArgs(n)); }
@@ -327,21 +560,103 @@ if ($PolicyGist -and -not $SelfTest -and -not $ScreenshotDir) {
     } catch { }   # offline: keep using the last policy we saw
 }
 
-# Key = "HT-" + base64url(type [1] + expiry unix seconds [4] + nonce [4] + ECDSA P-256 signature [64]).
-# Returns @{ Type; Expires (UTC, after policy; MaxValue lifetime, MinValue revoked); Revoked; Id }, or $null if forged/garbled.
+function Get-Sha256Hex([string]$Text) { -join ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)) | ForEach-Object { $_.ToString('x2') }) }
+# The one spelling of a key that is saved, hashed and sent: "hypetweaks-" + 24 digits (dashes and spaces dropped), or an old "HT-..." key. $null if neither.
+function ConvertTo-LicenseText([string]$Key) {
+    $k = "$Key" -replace '\s'
+    if ($k -match '^(?i)hypetweaks-?([\d-]+)$') { $d = $Matches[1] -replace '-'; if ($d.Length -eq 24) { return "hypetweaks-$d" }; return $null }
+    if ($k -cmatch '^HT-[A-Za-z0-9_\-]{90,100}={0,2}$') { return $k }
+    $null
+}
+function Format-LicenseKey([string]$Canon) { if ($Canon -match '^hypetweaks-(\d{6})(\d{6})(\d{6})(\d{6})$') { "hypetweaks-$($Matches[1])-$($Matches[2])-$($Matches[3])-$($Matches[4])" } else { $Canon } }
+
+# New keys are 24 random digits: the keygen lists each one in the signed policy as {h: first 32 hex of its sha256, type, made, end}.
+# Old keys: "HT-" + base64url(type [1] + expiry unix seconds [4] + nonce [4] + ECDSA P-256 signature [64]).
+# Returns @{ Type; Expires (UTC, after policy; MaxValue lifetime, MinValue revoked); Revoked; Id; Canon; LockHash }, or $null if forged/garbled/unknown.
 function Test-LicenseKey([string]$Key) {
     try {
-        [byte[]]$b = [Convert]::FromBase64String(($Key -replace '\s' -replace '^HT-').Replace('-', '+').Replace('_', '/'))
-        if ($b.Length -ne 73 -or $b[0] -lt 1 -or $b[0] -gt $Tiers.Count) { return $null }
-        if (-not $LicenseEc.VerifyData($b, 0, 9, [byte[]]$b[9..72])) { return $null }
-        $type = @($Tiers.Keys)[$b[0] - 1]
-        $id = -join ([Security.Cryptography.SHA256]::Create().ComputeHash($b)[0..5] | ForEach-Object { $_.ToString('x2') })
-        $base = [long][BitConverter]::ToUInt32($b, 1)
+        $canon = ConvertTo-LicenseText $Key; if (-not $canon) { return $null }
+        $lockHash = Get-Sha256Hex $canon
+        if ($canon.StartsWith('hypetweaks-')) {
+            $id = $lockHash.Substring(0, 12); $e = $Policy.keys.$id
+            if (-not $e -or $e.h -ne $lockHash.Substring(0, 32) -or -not $Tiers.Contains([string]$e.type)) { return $null }
+            $type = [string]$e.type; $created = [long]$e.made; $base = [long]$e.end
+        } else {
+            [byte[]]$b = [Convert]::FromBase64String($canon.Substring(3).Replace('-', '+').Replace('_', '/'))
+            if ($b.Length -ne 73 -or $b[0] -lt 1 -or $b[0] -gt $Tiers.Count) { return $null }
+            if (-not $LicenseEc.VerifyData($b, 0, 9, [byte[]]$b[9..72])) { return $null }
+            $type = @($Tiers.Keys)[$b[0] - 1]
+            $id = -join ([Security.Cryptography.SHA256]::Create().ComputeHash($b)[0..5] | ForEach-Object { $_.ToString('x2') })
+            $base = [long][BitConverter]::ToUInt32($b, 1); $created = $base - $Tiers[$type][3].TotalSeconds
+        }
         $end = if ($type -eq 'Lifetime') { if ($Policy.adj.$id.revoked) { -1 } else { [long]::MaxValue } }
-               else { Get-KeyEnd ($base - $Tiers[$type][3].TotalSeconds) $base $id $Policy ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) }
-        @{ Type = $type; Id = $id; Revoked = $end -lt 0
+               else { Get-KeyEnd $created $base $id $Policy ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) }
+        @{ Type = $type; Id = $id; Revoked = $end -lt 0; Canon = $canon; LockHash = $lockHash
            Expires = $(if ($end -lt 0) { [DateTime]::MinValue } elseif ($end -eq [long]::MaxValue) { [DateTime]::MaxValue } else { [DateTimeOffset]::FromUnixTimeSeconds($end).UtcDateTime }) }
     } catch { $null }
+}
+# ---------------------------------------------------------------- PC lock: a key works on the first PC that activates it, and nowhere else
+# The lock server (HypeLockServer, a Cloudflare worker) remembers each key's PC and signs its replies; the app trusts only signed replies.
+$LockUrl       = 'https://hypetweaks-license.REPLACE.workers.dev'
+$LockOn        = $LockUrl -notmatch 'REPLACE'   # the PC lock stays off until the lock server is live, so no one is locked out
+$LockPublicKey = 'RUNTMSAAAABQKOyDSm7sU/hfZ/6xFf1XeXldVACgXV9yNKJZzg8Y8G81UNKtdEBwEZq+1cvRU35ZBW1b5/h+5MJvCDxHG74T'
+$LockEc        = New-Object Security.Cryptography.ECDsaCng ([Security.Cryptography.CngKey]::Import([Convert]::FromBase64String($LockPublicKey), [Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob))
+$LockFile      = Join-Path $DataDir 'lock.json'   # last signed "ok" for this key and PC: lets the app start offline for 14 days
+$LockMessages  = @{
+    taken   = 'This key is already in use on another PC. Each key works on one PC only. If you changed PCs, ask the seller to move your key.'
+    unknown = 'This key is not activated on the server yet. Ask the seller to check it.'
+    offline = 'Could not reach the activation server. Connect to the internet and try again (needed once per PC, then every 2 weeks).'
+}
+# 16 hex chars from hardware that survives a Windows reinstall (board UUID and serial, CPU id); MachineGuid fills in for blank values.
+function Get-PcId {
+    if ($script:PcId) { return $script:PcId }
+    $junk = '^(|0+|F+|None|Default string|To be filled by O\.E\.M\.|System Serial Number|Not Applicable|Not Specified|[0-]+|[F-]+)$'
+    $parts = @((Get-CimInstance Win32_ComputerSystemProduct -ErrorAction SilentlyContinue).UUID, (Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue).SerialNumber,
+               @(Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue)[0].ProcessorId) | ForEach-Object { "$_".Trim() } | Where-Object { $_ -notmatch $junk }
+    if (@($parts).Count -lt 2) { $parts = @($parts) + (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography' -ErrorAction SilentlyContinue).MachineGuid }
+    $script:PcId = (Get-Sha256Hex ('hypetweaks-pc|' + ($parts -join '|'))).Substring(0, 16).ToUpper()
+    $script:PcId
+}
+function Format-PcId([string]$Id) { $Id -replace '(.{4})(?!$)', '$1-' }
+# The server's reply, if it is signed by the lock server and about this key on this PC; otherwise $null.
+function Read-LockReply([string]$Json, [string]$Hash) {
+    try {
+        $r = $Json | ConvertFrom-Json -ErrorAction Stop
+        if ($r.h -ne $Hash -or $r.pc -ne (Get-PcId) -or $r.status -notin 'ok', 'taken', 'unknown') { return $null }
+        if (-not $LockEc.VerifyData([Text.Encoding]::UTF8.GetBytes("$($r.h)|$($r.pc)|$($r.status)|$([long]$r.t)"), [Convert]::FromBase64String($r.sig))) { return $null }
+        $r
+    } catch { $null }
+}
+$LockWork = {   # runs anywhere (also off the UI thread): the raw reply, or '' when offline
+    param($o)
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $w = New-Object Net.WebClient; $w.Headers['Content-Type'] = 'application/json'; $w.Encoding = [Text.Encoding]::UTF8
+        $w.UploadString("$($o.Url)/activate", (@{ key = $o.Key; pc = $o.Pc } | ConvertTo-Json -Compress))
+    } catch { '' }
+}
+# Keeps a verified reply ('ok' is saved as proof, anything else drops the proof). Returns 'ok', 'taken', 'unknown' or 'offline'.
+function Save-LockReply([string]$Raw, $Lic) {
+    $r = Read-LockReply $Raw $Lic.LockHash
+    if (-not $r) { return 'offline' }
+    if ($r.status -eq 'ok') { New-Item $DataDir -ItemType Directory -Force | Out-Null; Set-Content $LockFile $Raw } else { Remove-Item $LockFile -ErrorAction SilentlyContinue }
+    $script:LockState = $r.status
+    $r.status
+}
+function Invoke-LockCheck($Lic) { if (-not $LockOn) { $script:LockState = 'ok'; return 'ok' }; Save-LockReply (& $LockWork @{ Url = $LockUrl; Key = $Lic.Canon; Pc = Get-PcId }) $Lic }   # blocks up to ~10 s
+function Test-LockProof($Lic) {   # a saved signed "ok" for this key on this PC, from the last 14 days
+    if (-not $LockOn) { return [bool]$Lic }
+    if (-not $Lic -or -not (Test-Path $LockFile)) { return $false }
+    $r = Read-LockReply (Get-Content $LockFile -Raw) $Lic.LockHash
+    [bool]($r -and $r.status -eq 'ok' -and ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$r.t) -lt 14 * 86400)
+}
+# Why the app may not run right now ($null = it may)
+function Get-LicenseProblem {
+    if (-not $License) { return $(if (Test-Path $LicenseFile) { 'Your saved key is not valid. Enter a new key.' } else { "Paste your license key to unlock $AppName." }) }
+    if ($License.Revoked) { return 'Your key has been revoked. Enter a new key.' }
+    if ($License.Expires -lt [DateTime]::UtcNow) { return "Your $($License.Type.ToLower()) key expired on $($License.Expires.ToLocalTime().ToString('f')). Enter a new key to keep using $AppName." }
+    if ($script:LockState -in 'taken', 'unknown') { return $LockMessages[$script:LockState] }
+    $null
 }
 function Format-TimeLeft([TimeSpan]$t) {
     if ($t.TotalDays -ge 1) { '{0}d {1}h {2}m' -f $t.Days, $t.Hours, $t.Minutes } elseif ($t.TotalHours -ge 1) { '{0}h {1}m' -f $t.Hours, $t.Minutes } else { '{0}m {1}s' -f $t.Minutes, $t.Seconds }
@@ -721,6 +1036,36 @@ $Tweaks = @(
     @{ Id='seconds'; Cat='Win'; Title='Show seconds on the taskbar clock'
        Desc='Handy for timing respawns, buffs and queue pops.'
        Regs=@((Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'ShowSecondsInSystemClock' 1)) }
+    @{ Id='thispc'; Cat='Win'; Rec=$true; Title='Open File Explorer to "This PC"'
+       Desc='File Explorer starts on your drives instead of Home / Quick access, so game folders are one click away.'
+       Regs=@((Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'LaunchTo' 1)) }
+    @{ Id='hiddenfiles'; Cat='Win'; Title='Show hidden files and folders'
+       Desc='Shows AppData and other hidden folders where games keep configs, saves and logs.'
+       Regs=@((Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'Hidden' 1)) }
+    @{ Id='taskbarleft'; Cat='Win'; Title='Taskbar icons on the left (Windows 11)'
+       Desc='Puts the Start button and taskbar icons back on the left, like Windows 10.'
+       Regs=@((Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarAl' 0)) }
+    @{ Id='snapflyout'; Cat='Win'; Rec=$true; Title='No Snap layouts pop-up on the maximize button'
+       Desc='Stops the layout grid from popping up when the mouse rests on a window''s maximize button. Win+Z still opens it.'
+       Regs=@((Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'EnableSnapAssistFlyout' 0)) }
+    @{ Id='shake'; Cat='Win'; Rec=$true; Title='Turn off "shake to minimize"'
+       Desc='Stops every other window from minimizing when you drag a window quickly, which can happen during fast mouse flicks.'
+       Regs=@((Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'DisallowShaking' 1)) }
+    @{ Id='startrecs'; Cat='Win'; Title='Hide recent files and suggestions in Start'
+       Desc='Cleans up the Start menu: no recently opened files or app suggestions under "Recommended".'
+       Regs=@((Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'Start_TrackDocs' 0), (Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'Start_IrisRecommendations' 0)) }
+    @{ Id='autoplay'; Cat='Win'; Rec=$true; Title='Turn off AutoPlay for USB drives and discs'
+       Desc='No pop-up (or auto-run) every time you plug in a USB stick, phone or controller dongle. Safer, too.'
+       Regs=@((Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers' 'DisableAutoplay' 1)) }
+    @{ Id='menudelay'; Cat='Win'; Restart='Sign out'; Title='Faster menus'
+       Desc='Sub-menus open instantly instead of after 0.4 s.'
+       Regs=@((Reg 'HKCU:\Control Panel\Desktop' 'MenuShowDelay' '0' 'String')) }
+    @{ Id='taskview'; Cat='Win'; Title='Hide the Task View button'
+       Desc='Removes the Task View button from the taskbar. Win+Tab still works.'
+       Regs=@((Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'ShowTaskViewButton' 0)) }
+    @{ Id='searchbox'; Cat='Win'; Title='Hide the search box on the taskbar'
+       Desc='Frees taskbar space. Press the Windows key and type to search, as before.'
+       Regs=@((Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Search' 'SearchboxTaskbarMode' 0)) }
     @{ Id='nodrivers'; Cat='Win'; Level='Advanced'; Title='Block driver updates through Windows Update'
        Desc='Stops Windows Update from replacing your GPU driver with an older one. You then update drivers yourself (NVIDIA app / AMD Adrenalin).'
        Regs=@((Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' 'ExcludeWUDriversInQualityUpdate' 1)) }
@@ -806,17 +1151,40 @@ $Tweaks = @(
 )
 
 # ---------------------------------------------------------------- debloat (preinstalled Store apps)
-$BloatApps = [ordered]@{
-    'Microsoft.BingNews' = 'Microsoft News'; 'Microsoft.BingWeather' = 'Weather'; 'Microsoft.BingSearch' = 'Bing Search'
-    'Microsoft.GetHelp' = 'Get Help'; 'Microsoft.Getstarted' = 'Tips'; 'Microsoft.MicrosoftSolitaireCollection' = 'Solitaire Collection'
-    'Microsoft.People' = 'People'; 'Microsoft.ZuneVideo' = 'Movies & TV'; 'Microsoft.WindowsFeedbackHub' = 'Feedback Hub'
-    'Microsoft.WindowsMaps' = 'Maps'; 'Microsoft.MicrosoftOfficeHub' = 'Microsoft 365 (Office) hub'; 'Microsoft.Todos' = 'Microsoft To Do'
-    'Clipchamp.Clipchamp' = 'Clipchamp video editor'; 'MicrosoftTeams' = 'Teams (personal)'; 'MSTeams' = 'Microsoft Teams'
-    'Microsoft.PowerAutomateDesktop' = 'Power Automate'; 'Microsoft.549981C3F5F10' = 'Cortana'; 'Microsoft.MixedReality.Portal' = 'Mixed Reality Portal'
-    'Microsoft.SkypeApp' = 'Skype'; 'Microsoft.Windows.DevHome' = 'Dev Home'; 'Microsoft.OutlookForWindows' = 'Outlook (new)'
-    'Microsoft.Copilot' = 'Copilot app'; 'Microsoft.YourPhone' = 'Phone Link'; 'Microsoft.WindowsSoundRecorder' = 'Sound Recorder'
-    'MicrosoftCorporationII.QuickAssist' = 'Quick Assist'; 'Microsoft.ZuneMusic' = 'Media Player'
+# package name -> shown name. Groups decide the order on the page; names in $BloatCareful are never pre-selected.
+$BloatGroups = [ordered]@{
+    'Microsoft extras' = [ordered]@{
+        'Microsoft.BingNews' = 'Microsoft News'; 'Microsoft.BingWeather' = 'Weather'; 'Microsoft.BingSearch' = 'Bing Search'; 'Microsoft.BingFinance' = 'Money'
+        'Microsoft.BingSports' = 'Sports'; 'Microsoft.GetHelp' = 'Get Help'; 'Microsoft.Getstarted' = 'Tips'; 'Microsoft.MicrosoftSolitaireCollection' = 'Solitaire Collection'
+        'Microsoft.People' = 'People'; 'Microsoft.ZuneVideo' = 'Movies & TV'; 'Microsoft.WindowsFeedbackHub' = 'Feedback Hub'; 'Microsoft.WindowsMaps' = 'Maps'
+        'Microsoft.MicrosoftOfficeHub' = 'Microsoft 365 (Office) hub'; 'Microsoft.Todos' = 'Microsoft To Do'; 'Clipchamp.Clipchamp' = 'Clipchamp video editor'
+        'Microsoft.PowerAutomateDesktop' = 'Power Automate'; 'Microsoft.549981C3F5F10' = 'Cortana'; 'Microsoft.MixedReality.Portal' = 'Mixed Reality Portal'
+        'Microsoft.SkypeApp' = 'Skype'; 'Microsoft.Windows.DevHome' = 'Dev Home'; 'Microsoft.OutlookForWindows' = 'Outlook (new)'; 'Microsoft.Copilot' = 'Copilot app'
+        'Microsoft.YourPhone' = 'Phone Link'; 'MicrosoftWindows.CrossDevice' = 'Cross Device (phone features)'; 'Microsoft.WindowsSoundRecorder' = 'Sound Recorder'
+        'MicrosoftCorporationII.QuickAssist' = 'Quick Assist'; 'Microsoft.ZuneMusic' = 'Media Player'; 'Microsoft.Microsoft3DViewer' = '3D Viewer'; 'Microsoft.Print3D' = 'Print 3D'
+        'Microsoft.MSPaint' = 'Paint 3D'; 'Microsoft.Office.OneNote' = 'OneNote for Windows 10'; 'Microsoft.Wallet' = 'Wallet'; 'Microsoft.Messaging' = 'Messaging'
+        'Microsoft.OneConnect' = 'Mobile Plans'; 'Microsoft.WindowsAlarms' = 'Clock & Alarms'; 'Microsoft.MicrosoftStickyNotes' = 'Sticky Notes'; 'Microsoft.MicrosoftJournal' = 'Journal'
+        'MicrosoftCorporationII.MicrosoftFamily' = 'Family Safety'; 'Microsoft.MicrosoftPCManager' = 'PC Manager'; 'Microsoft.WindowsCamera' = 'Camera'; 'Microsoft.Windows.Photos' = 'Photos'
+    }
+    'Teams' = [ordered]@{ 'MicrosoftTeams' = 'Teams (personal)'; 'MSTeams' = 'Microsoft Teams' }
+    'Xbox (needed for Game Pass, Xbox sign-in and Game Bar clips)' = [ordered]@{
+        'Microsoft.GamingApp' = 'Xbox app'; 'Microsoft.XboxGamingOverlay' = 'Game Bar'; 'Microsoft.XboxGameOverlay' = 'Xbox Game Overlay'
+        'Microsoft.XboxSpeechToTextOverlay' = 'Xbox speech-to-text'; 'Microsoft.XboxIdentityProvider' = 'Xbox Identity Provider'; 'Microsoft.Xbox.TCUI' = 'Xbox TCUI'
+    }
+    'Preinstalled third-party apps' = [ordered]@{
+        'SpotifyAB.SpotifyMusic' = 'Spotify (Store)'; 'Disney.37853FC22B2CE' = 'Disney+'; '4DF9E0F8.Netflix' = 'Netflix'; 'AmazonVideo.PrimeVideo' = 'Prime Video'
+        'BytedancePte.Ltd.TikTok' = 'TikTok'; 'Facebook.Facebook' = 'Facebook'; 'Facebook.InstagramBeta' = 'Instagram'; '9E2F88E3.Twitter' = 'X (Twitter)'
+        '7EE7776C.LinkedInforWindows' = 'LinkedIn'; 'king.com.CandyCrushSaga' = 'Candy Crush Saga'; 'king.com.CandyCrushSodaSaga' = 'Candy Crush Soda Saga'
+        'king.com.BubbleWitch3Saga' = 'Bubble Witch 3'; '5A894077.McAfeeSecurity' = 'McAfee Security'; 'AdobeSystemsIncorporated.AdobePhotoshopExpress' = 'Photoshop Express'
+        'D5EA27B7.Duolingo-LearnLanguagesforFree' = 'Duolingo'; 'A278AB0D.MarchofEmpires' = 'March of Empires'; 'GAMELOFTSA.Asphalt8Airborne' = 'Asphalt 8'
+        'Amazon.com.Amazon' = 'Amazon'; 'PandoraMediaInc.29680B314EFC2' = 'Pandora'
+    }
 }
+$BloatApps = [ordered]@{}; foreach ($g in $BloatGroups.Values) { foreach ($k in $g.Keys) { $BloatApps[$k] = $g[$k] } }
+$BloatCareful = @{ 'Microsoft.WindowsCamera' = 'Needed for the webcam in most apps'; 'Microsoft.Windows.Photos' = 'Opens your pictures'; 'Microsoft.MicrosoftStickyNotes' = 'Your notes sync back if you reinstall'
+    'Microsoft.WindowsAlarms' = 'Timers and alarms'; 'Microsoft.ZuneMusic' = 'Plays music and video files'; 'MicrosoftCorporationII.QuickAssist' = 'Used for remote help'
+    'Microsoft.GamingApp' = 'Game Pass PC games'; 'Microsoft.XboxGamingOverlay' = 'Win+G clips, FPS overlay'; 'Microsoft.XboxGameOverlay' = 'Some games need it'
+    'Microsoft.XboxIdentityProvider' = 'Xbox / Microsoft account sign-in in games'; 'Microsoft.Xbox.TCUI' = 'Xbox friends and invites in games'; 'Microsoft.XboxSpeechToTextOverlay' = 'Party chat captions' }
 
 # ---------------------------------------------------------------- startup apps + game boost
 function Get-StartupItems {
@@ -1047,28 +1415,20 @@ $SysWork = {
     $sec | ConvertTo-Json -Depth 4 -Compress
 }
 # internet speed test against Cloudflare's public speed endpoints; returns JSON or "ERR: ..."
-$SpeedWork = {
+# who and where: your ISP and the Cloudflare server the test runs against
+$SpeedMetaWork = {
     try {
-        Add-Type -AssemblyName System.Net.Http
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        [Net.ServicePointManager]::DefaultConnectionLimit = 16   # .NET Framework allows only 2 per server by default
-        $base = 'https://speed.cloudflare.com'
-        $h = New-Object Net.Http.HttpClient; $h.Timeout = [TimeSpan]::FromSeconds(60)
-        $lat = foreach ($i in 0..8) { $sw = [Diagnostics.Stopwatch]::StartNew(); [void]$h.GetByteArrayAsync("$base/__down?bytes=0").Result; $sw.Elapsed.TotalMilliseconds }
-        $lat = @($lat | Select-Object -Skip 1)   # the first request includes the TLS handshake
-        $jit = 0; for ($i = 1; $i -lt $lat.Count; $i++) { $jit += [math]::Abs($lat[$i] - $lat[$i - 1]) }
-        # 4 parallel streams like browser speed tests, so one TCP connection does not cap a fast line
-        # shortcut: fixed sizes (4x10 MB down, 4x4 MB up), very slow lines may hit the 60 s timeout; upgrade to time-boxed streams if users report it
-        $go = { param($mk) $sw = [Diagnostics.Stopwatch]::StartNew(); $t = [Threading.Tasks.Task[]]@(1..4 | ForEach-Object { & $mk }); [Threading.Tasks.Task]::WaitAll($t); $t; $sw.Elapsed.TotalSeconds }
-        $dn = 10MB; $r = & $go { $h.GetByteArrayAsync("$base/__down?bytes=$dn") }
-        $down = 4 * $dn * 8 / $r[-1] / 1e6
-        $up = 4MB; $body = New-Object byte[] $up
-        $r = & $go { $h.PostAsync("$base/__up", [Net.Http.ByteArrayContent]::new($body)) }
-        foreach ($t in $r[0..3]) { [void]$t.Result.EnsureSuccessStatusCode() }
-        $upl = 4 * $up * 8 / $r[-1] / 1e6
-        $h.Dispose()
-        @{ Down = [math]::Round($down, 1); Up = [math]::Round($upl, 1); Ping = [math]::Round(($lat | Measure-Object -Minimum).Minimum); Jitter = [math]::Round($jit / ($lat.Count - 1), 1) } | ConvertTo-Json -Compress
-    } catch { "ERR: $($_.Exception.GetBaseException().Message)" }
+        $w = New-Object Net.WebClient; $w.Headers['Referer'] = 'https://speed.cloudflare.com/'; $w.Headers['User-Agent'] = 'HypeTweaks'
+        $m = $w.DownloadString('https://speed.cloudflare.com/meta') | ConvertFrom-Json
+        @{ Isp = $m.asOrganization; Server = "$($m.colo.city) ($($m.colo.iata))"; Where = "$($m.city), $($m.country)" } | ConvertTo-Json -Compress
+    } catch { '' }
+}
+$SpeedFile = Join-Path $DataDir 'speed.json'
+function Get-LagGrade([double]$Idle, [double]$Loaded) {   # bufferbloat grade: how much ping rises while the line is busy
+    $d = [math]::Max(0, $Loaded - $Idle)
+    if ($d -lt 5) { 'A+', 'No lag spikes when the line is busy. Perfect for gaming.' } elseif ($d -lt 30) { 'A', 'Barely any extra lag when the line is busy.' }
+    elseif ($d -lt 60) { 'B', 'Some extra lag when someone downloads or streams.' } elseif ($d -lt 200) { 'C', 'Noticeable lag spikes when the line is busy. Turn on SQM / QoS in your router if it has it.' }
+    else { 'D', 'Big lag spikes when the line is busy (bufferbloat). Turn on SQM / QoS in your router, or avoid downloads while gaming.' }
 }
 
 # Fixer page: one-click repairs. Title, description, tag. Runs elevated off the UI thread.
@@ -1079,7 +1439,7 @@ $Fixes = [ordered]@{
     wu       = 'Reset Windows Update', 'Fixes updates that fail, hang or keep reinstalling. Stops the update services, moves their cache aside and starts them again.', ''
     explorer = 'Restart File Explorer', 'Fixes a frozen taskbar, Start menu or desktop without restarting the PC.', ''
     icons    = 'Rebuild icon and thumbnail cache', 'Fixes blank, wrong or broken icons. The taskbar disappears for a moment while Explorer restarts.', ''
-    audio    = 'Fix no sound', 'Restarts the Windows audio services. Fixes sound that stops working until you reboot.', ''
+    audio    = 'Fix no sound', 'Restarts the Windows audio services, reloads sound drivers that crashed, and unmutes your speakers or headset if they were muted or at 0 volume.', ''
     net      = 'Renew IP address', 'Releases and renews your IP address and flushes DNS. Fixes "no internet" after sleep or a router restart. You disconnect for a few seconds.', ''
     time     = 'Sync the clock', 'Resyncs the Windows clock with the internet. A wrong clock breaks logins, game launchers and secure websites.', ''
     store    = 'Reset Microsoft Store', 'Clears the Store cache. Fixes Store apps and downloads that will not start. The Store opens when it is done.', ''
@@ -1115,8 +1475,29 @@ $FixWork = {
                 'Icon cache rebuilt. If some icons still look wrong, sign out and back in.'
             }
             'audio' {
-                Stop-Service Audiosrv -Force -ErrorAction Stop; Restart-Service AudioEndpointBuilder -Force -ErrorAction Stop; Start-Service Audiosrv -ErrorAction Stop
-                'Audio services restarted. If there is still no sound, check the output device in the taskbar sound menu.'
+                # 1. the two audio services must be set to start and be running (restarting the builder restarts Windows Audio with it)
+                $before = try { [HT.Audio]::Default() } catch { $null }
+                foreach ($n in 'AudioEndpointBuilder', 'Audiosrv') { Set-Service $n -StartupType Automatic -ErrorAction SilentlyContinue }
+                Restart-Service AudioEndpointBuilder -Force -ErrorAction SilentlyContinue
+                Start-Service Audiosrv -ErrorAction SilentlyContinue
+                $deadline = (Get-Date).AddSeconds(15)
+                while ((Get-Date) -lt $deadline -and @(Get-Service AudioEndpointBuilder, Audiosrv | Where-Object Status -ne 'Running').Count) { Start-Sleep -Milliseconds 300 }
+                $down = @(Get-Service AudioEndpointBuilder, Audiosrv | Where-Object Status -ne 'Running' | ForEach-Object DisplayName)
+                if ($down) { "Could not start: $($down -join ', '). Restart your PC; if it keeps happening, run Repair system files (SFC)." } else { 'Audio services restarted and set to start with Windows.' }
+                # 2. sound devices whose driver crashed get turned off and on again (reloads the driver)
+                $bad = @(Get-PnpDevice -Class AudioEndpoint, MEDIA -PresentOnly -ErrorAction SilentlyContinue | Where-Object Status -eq 'Error')
+                foreach ($d in $bad) { $d | Disable-PnpDevice -Confirm:$false -ErrorAction SilentlyContinue; Start-Sleep 1; $d | Enable-PnpDevice -Confirm:$false -ErrorAction SilentlyContinue }
+                if ($bad) { "Restarted $($bad.Count) sound device(s) with a driver problem: $(($bad.FriendlyName | Select-Object -Unique) -join ', ')." }
+                # 3. the default playback device: must exist, not be muted, not be at 0 volume
+                Start-Sleep 2
+                $d = try { [HT.Audio]::Default() } catch { $null }
+                if (-not $d) { 'No playback device found. Plug in your speakers or headset (or turn on Bluetooth), then pick it in the taskbar sound menu.' }
+                else {
+                    "Playing through: $($d[0])$(if ($before -and $before[0] -ne $d[0]) { " (was $($before[0]))" })."
+                    if ($d[1] -eq '1') { [void][HT.Audio]::SetMute($false); 'It was muted: unmuted.' }
+                    if ([int]$d[2] -lt 5) { [void][HT.Audio]::SetVolume(30); "Its volume was $($d[2])%: set to 30%." } else { "Volume: $($d[2])%." }
+                    'If the sound comes out of the wrong device, pick the right one in the taskbar sound menu (speaker icon > arrow).'
+                }
             }
             'net' {
                 [void](Invoke-Hidden 'ipconfig.exe' @('/release')); [void](Invoke-Hidden 'ipconfig.exe' @('/renew')); [void](Invoke-Hidden 'ipconfig.exe' @('/flushdns'))
@@ -1151,7 +1532,7 @@ $CleanWork = {
         DelivOpt = @{ Label = 'Delivery Optimization cache'; Paths = @("$W\ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache") }
         Dumps   = @{ Label = 'Crash dumps / error reports'; Paths = @("$L\CrashDumps", "$W\Minidump", "$env:ProgramData\Microsoft\Windows\WER\ReportArchive", "$env:ProgramData\Microsoft\Windows\WER\ReportQueue") }
     }
-    $total = 0
+    $total = 0; $sizes = @{}
     foreach ($k in $targets.Keys) {
         if (-not $o[$k]) { continue }
         $t = $targets[$k]
@@ -1168,7 +1549,7 @@ $CleanWork = {
         }
         if ($k -eq 'Update' -and -not $o.DryRun) { Start-Service wuauserv, bits -ErrorAction SilentlyContinue }
         if ($k -eq 'DelivOpt' -and -not $o.DryRun) { Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue }
-        $total += $freed
+        $total += $freed; $sizes[$k] = $freed
         '{0,-30} {1,10:N1} MB' -f $t.Label, ($freed / 1MB)
     }
     if ($o.Recycle) {
@@ -1177,6 +1558,7 @@ $CleanWork = {
     }
     '-' * 44
     '{0,-30} {1,10:N1} MB' -f $(if ($o.DryRun) { 'TOTAL that can be freed' } else { 'TOTAL FREED' }), ($total / 1MB)
+    '#JSON ' + (@{ Sizes = $sizes; Total = $total } | ConvertTo-Json -Compress)
 }
 
 # ---------------------------------------------------------------- UI
@@ -1184,7 +1566,7 @@ $Xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Hype Tweaks" Width="1180" Height="780" MinWidth="980" MinHeight="720"
-        WindowStartupLocation="CenterScreen" Background="#030203" Foreground="#F0E6E8"
+        WindowStartupLocation="CenterScreen" Background="#000000" Foreground="#EDEDEF"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13.5" UseLayoutRounding="True">
   <WindowChrome.WindowChrome>
     <WindowChrome CaptionHeight="48" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False"/>
@@ -1199,21 +1581,21 @@ $Xaml = @'
     <DropShadowEffect x:Key="GlowText" Color="#FF1F3D" BlurRadius="16" ShadowDepth="0" Opacity="0.6"/>
 
     <Style x:Key="H1" TargetType="TextBlock"><Setter Property="FontSize" Value="26"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="White"/><Setter Property="Effect" Value="{StaticResource GlowText}"/></Style>
-    <Style x:Key="Sub" TargetType="TextBlock"><Setter Property="FontSize" Value="13.5"/><Setter Property="Foreground" Value="#A8979A"/><Setter Property="Margin" Value="0,4,0,0"/><Setter Property="TextWrapping" Value="Wrap"/></Style>
+    <Style x:Key="Sub" TargetType="TextBlock"><Setter Property="FontSize" Value="13.5"/><Setter Property="Foreground" Value="#9A9AA2"/><Setter Property="Margin" Value="0,4,0,0"/><Setter Property="TextWrapping" Value="Wrap"/></Style>
     <Style x:Key="H2" TargetType="TextBlock"><Setter Property="FontSize" Value="11.5"/><Setter Property="FontWeight" Value="Bold"/><Setter Property="Foreground" Value="#FF4A62"/><Setter Property="Margin" Value="2,20,0,10"/><Setter Property="Effect" Value="{StaticResource GlowText}"/></Style>
-    <Style x:Key="Label" TargetType="TextBlock"><Setter Property="FontSize" Value="11.5"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="#9A6E76"/></Style>
-    <Style x:Key="Small" TargetType="TextBlock"><Setter Property="FontSize" Value="12.5"/><Setter Property="Foreground" Value="#A8979A"/><Setter Property="TextWrapping" Value="Wrap"/></Style>
+    <Style x:Key="Label" TargetType="TextBlock"><Setter Property="FontSize" Value="11.5"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="#7E7E86"/></Style>
+    <Style x:Key="Small" TargetType="TextBlock"><Setter Property="FontSize" Value="12.5"/><Setter Property="Foreground" Value="#9A9AA2"/><Setter Property="TextWrapping" Value="Wrap"/></Style>
 
     <Style x:Key="Card" TargetType="Border">
-      <Setter Property="Background"><Setter.Value><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#170A0D" Offset="0"/><GradientStop Color="#0C0708" Offset="1"/></LinearGradientBrush></Setter.Value></Setter><Setter Property="CornerRadius" Value="14"/><Setter Property="Padding" Value="20,16"/>
-      <Setter Property="BorderBrush" Value="#2E1218"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Margin" Value="0,0,0,10"/>
+      <Setter Property="Background"><Setter.Value><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#151517" Offset="0"/><GradientStop Color="#0C0C0E" Offset="1"/></LinearGradientBrush></Setter.Value></Setter><Setter Property="CornerRadius" Value="14"/><Setter Property="Padding" Value="20,16"/>
+      <Setter Property="BorderBrush" Value="#232327"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Margin" Value="0,0,0,10"/>
       <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="#FF2E4A"/><Setter Property="Effect" Value="{StaticResource Glow}"/></Trigger></Style.Triggers>
     </Style>
 
     <Style x:Key="Bar" TargetType="ProgressBar">
       <Setter Property="Height" Value="6"/><Setter Property="Maximum" Value="100"/><Setter Property="Foreground" Value="{StaticResource AccentBrush}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ProgressBar">
-        <Grid><Border x:Name="PART_Track" CornerRadius="3" Background="#2A1015"/>
+        <Grid><Border x:Name="PART_Track" CornerRadius="3" Background="#2A2A2E"/>
               <Border x:Name="PART_Indicator" CornerRadius="3" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}" Effect="{StaticResource Glow}"/></Grid>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
@@ -1258,7 +1640,7 @@ $Xaml = @'
         </Border>
         <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#161618"/><Setter Property="Foreground" Value="#E8EAF0"/></Trigger>
-          <Trigger Property="IsChecked" Value="True"><Setter TargetName="Bd" Property="Background"><Setter.Value><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#5A0F1D" Offset="0"/><GradientStop Color="#1A080C" Offset="1"/></LinearGradientBrush></Setter.Value></Setter><Setter Property="Foreground" Value="White"/><Setter TargetName="Ico" Property="Foreground" Value="#FF4A62"/><Setter TargetName="Bar" Property="Visibility" Value="Visible"/></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="Bd" Property="Background"><Setter.Value><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#26262A" Offset="0"/><GradientStop Color="#141416" Offset="1"/></LinearGradientBrush></Setter.Value></Setter><Setter Property="Foreground" Value="White"/><Setter TargetName="Ico" Property="Foreground" Value="#FF4A62"/><Setter TargetName="Bar" Property="Visibility" Value="Visible"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
@@ -1286,20 +1668,59 @@ $Xaml = @'
           <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#211317"/><Setter TargetName="Bd" Property="BorderBrush" Value="#6A2430"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#232327"/><Setter TargetName="Bd" Property="BorderBrush" Value="#FF2E4A"/></Trigger>
           <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.8"/></Trigger>
           <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Bd" Property="Opacity" Value="0.4"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="Danger" TargetType="Button" BasedOn="{StaticResource Ghost}"><Setter Property="Foreground" Value="#FF7A8F"/></Style>
+    <Style x:Key="Tile" TargetType="CheckBox">
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="Margin" Value="5"/><Setter Property="Foreground" Value="#EDEDEF"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
+        <Border x:Name="Bd" CornerRadius="14" Padding="16,14" Background="#111113" BorderBrush="#232327" BorderThickness="1.5">
+          <Grid><ContentPresenter/>
+            <Border x:Name="Tick" Width="22" Height="22" CornerRadius="11" HorizontalAlignment="Right" VerticalAlignment="Top" Background="#1E1E22" BorderBrush="#3A3A40" BorderThickness="1">
+              <TextBlock x:Name="Mark" Text="&#xE73E;" FontFamily="{StaticResource Icons}" FontSize="11" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/></Border></Grid></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#4A4A52"/></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#FF2E4A"/><Setter TargetName="Bd" Property="Background" Value="#170F11"/>
+            <Setter TargetName="Tick" Property="Background" Value="{StaticResource AccentBrush}"/><Setter TargetName="Tick" Property="BorderBrush" Value="Transparent"/><Setter TargetName="Mark" Property="Visibility" Value="Visible"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="BtnBig" TargetType="Button">
+      <Setter Property="Foreground" Value="White"/><Setter Property="FontWeight" Value="Bold"/><Setter Property="FontSize" Value="15"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="22,13"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Grid x:Name="Root" RenderTransformOrigin="0.5,0.5"><Grid.RenderTransform><ScaleTransform/></Grid.RenderTransform>
+          <Border x:Name="Bd" CornerRadius="12" Background="{StaticResource AccentBrush}"><Border.Effect><DropShadowEffect Color="#FF1F3D" BlurRadius="16" ShadowDepth="0" Opacity="0.8"/></Border.Effect>
+            <Border.Triggers><EventTrigger RoutedEvent="Loaded"><BeginStoryboard><Storyboard>
+              <DoubleAnimation Storyboard.TargetProperty="(UIElement.Effect).(DropShadowEffect.BlurRadius)" From="12" To="32" Duration="0:0:1" AutoReverse="True" RepeatBehavior="Forever"/></Storyboard></BeginStoryboard></EventTrigger></Border.Triggers></Border>
+          <Border CornerRadius="12" ClipToBounds="True"><Rectangle x:Name="Shine" Width="90" HorizontalAlignment="Left" RenderTransformOrigin="0.5,0.5">
+            <Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#00FFFFFF" Offset="0"/><GradientStop Color="#55FFFFFF" Offset="0.5"/><GradientStop Color="#00FFFFFF" Offset="1"/></LinearGradientBrush></Rectangle.Fill>
+            <Rectangle.RenderTransform><TransformGroup><SkewTransform AngleX="-20"/><TranslateTransform X="-120"/></TransformGroup></Rectangle.RenderTransform>
+            <Rectangle.Triggers><EventTrigger RoutedEvent="Loaded"><BeginStoryboard><Storyboard>
+              <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.X)" From="-120" To="520" Duration="0:0:1.6" BeginTime="0:0:0.4" RepeatBehavior="Forever"/></Storyboard></BeginStoryboard></EventTrigger></Rectangle.Triggers></Rectangle></Border>
+          <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Grid>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Trigger.EnterActions><BeginStoryboard><Storyboard>
+            <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1.04" Duration="0:0:0.15"/><DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1.04" Duration="0:0:0.15"/>
+          </Storyboard></BeginStoryboard></Trigger.EnterActions><Trigger.ExitActions><BeginStoryboard><Storyboard>
+            <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1" Duration="0:0:0.15"/><DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.15"/>
+          </Storyboard></BeginStoryboard></Trigger.ExitActions></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="Root" Property="Opacity" Value="0.85"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Root" Property="Opacity" Value="0.5"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
 
     <Style x:Key="Cap" TargetType="Button">
       <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True"/><Setter Property="Width" Value="46"/><Setter Property="Height" Value="48"/>
       <Setter Property="Foreground" Value="#A0A0A8"/><Setter Property="FontFamily" Value="{StaticResource Icons}"/><Setter Property="FontSize" Value="10"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
         <Border x:Name="Bd" Background="Transparent"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
-        <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#22121A"/></Trigger></ControlTemplate.Triggers>
+        <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#1E1E22"/></Trigger></ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="CapClose" TargetType="Button" BasedOn="{StaticResource Cap}">
@@ -1347,7 +1768,7 @@ $Xaml = @'
       <Setter Property="Cursor" Value="Hand"/><Setter Property="IsMoveToPointEnabled" Value="True"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Slider">
         <Grid Height="22" Background="Transparent">
-          <Border Height="4" CornerRadius="2" Background="#2A1015" VerticalAlignment="Center"/>
+          <Border Height="4" CornerRadius="2" Background="#2A2A2E" VerticalAlignment="Center"/>
           <Track x:Name="PART_Track">
             <Track.DecreaseRepeatButton><RepeatButton Command="Slider.DecreaseLarge" Focusable="False"><RepeatButton.Template><ControlTemplate><Border Height="4" CornerRadius="2" VerticalAlignment="Center" Background="{StaticResource AccentBrush}"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton>
             <Track.IncreaseRepeatButton><RepeatButton Command="Slider.IncreaseLarge" Focusable="False"><RepeatButton.Template><ControlTemplate><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.IncreaseRepeatButton>
@@ -1357,19 +1778,19 @@ $Xaml = @'
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="Rows" TargetType="ListBox">
-      <Setter Property="Background" Value="#0C0708"/><Setter Property="BorderBrush" Value="#2E1218"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Foreground" Value="#F0E6E8"/>
+      <Setter Property="Background" Value="#0C0C0E"/><Setter Property="BorderBrush" Value="#232327"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Foreground" Value="#EDEDEF"/>
       <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/><Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBox">
         <Border CornerRadius="12" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="4">
           <ScrollViewer Focusable="False" CanContentScroll="True" HorizontalScrollBarVisibility="Disabled"><ItemsPresenter/></ScrollViewer></Border>
       </ControlTemplate></Setter.Value></Setter>
       <Setter Property="ItemContainerStyle"><Setter.Value><Style TargetType="ListBoxItem">
-        <Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Foreground" Value="#F0E6E8"/>
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Foreground" Value="#EDEDEF"/>
         <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
           <Border x:Name="Bd" CornerRadius="8" Padding="10,5" Background="Transparent"><ContentPresenter/></Border>
           <ControlTemplate.Triggers>
-            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#1E0B10"/></Trigger>
-            <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="Background" Value="#4A0F1D"/></Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#1C1C1F"/></Trigger>
+            <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="Background" Value="#2E1A1F"/></Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate></Setter.Value></Setter>
       </Style></Setter.Value></Setter>
@@ -1378,27 +1799,27 @@ $Xaml = @'
       <Setter Property="Width" Value="8"/><Setter Property="MinWidth" Value="8"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
         <Track x:Name="PART_Track" IsDirectionReversed="True"><Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb">
-          <Border CornerRadius="4" Background="#3A1A20" Margin="1"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track>
+          <Border CornerRadius="4" Background="#3A3A40" Margin="1"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track>
       </ControlTemplate></Setter.Value></Setter>
       <Style.Triggers>
         <Trigger Property="Orientation" Value="Horizontal">
           <Setter Property="Width" Value="Auto"/><Setter Property="MinWidth" Value="0"/><Setter Property="Height" Value="8"/><Setter Property="MinHeight" Value="8"/>
           <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
             <Track x:Name="PART_Track"><Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb">
-              <Border CornerRadius="4" Background="#3A1A20" Margin="1"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track>
+              <Border CornerRadius="4" Background="#3A3A40" Margin="1"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track>
           </ControlTemplate></Setter.Value></Setter>
         </Trigger>
       </Style.Triggers>
     </Style>
   </Window.Resources>
 
-  <Grid x:Name="Root" Background="#030203">
+  <Grid x:Name="Root" Background="#000000">
     <Grid.ColumnDefinitions><ColumnDefinition Width="236"/><ColumnDefinition/></Grid.ColumnDefinitions>
     <Grid.RowDefinitions><RowDefinition Height="48"/><RowDefinition/><RowDefinition Height="34"/></Grid.RowDefinitions>
 
-    <Border Grid.ColumnSpan="2" Grid.RowSpan="3" IsHitTestVisible="False"><Border.Background><RadialGradientBrush Center="1,0" GradientOrigin="1,0" RadiusX="0.8" RadiusY="1"><GradientStop Color="#40FF1F3D" Offset="0"/><GradientStop Color="#14FF1F3D" Offset="0.45"/><GradientStop Color="#00FF1F3D" Offset="1"/></RadialGradientBrush></Border.Background></Border>
-    <Border Grid.ColumnSpan="2" Grid.RowSpan="3" IsHitTestVisible="False"><Border.Background><RadialGradientBrush Center="0.15,1" GradientOrigin="0.15,1" RadiusX="0.7" RadiusY="0.8"><GradientStop Color="#30B0001C" Offset="0"/><GradientStop Color="#00B0001C" Offset="1"/></RadialGradientBrush></Border.Background></Border>
-    <Border Grid.RowSpan="3" Background="#B0070305" BorderBrush="#3A1018" BorderThickness="0,0,1,0"/>
+    <Border Grid.ColumnSpan="2" Grid.RowSpan="3" IsHitTestVisible="False"><Border.Background><RadialGradientBrush Center="1,0" GradientOrigin="1,0" RadiusX="0.8" RadiusY="1"><GradientStop Color="#1CFF1F3D" Offset="0"/><GradientStop Color="#06FF1F3D" Offset="0.45"/><GradientStop Color="#00FF1F3D" Offset="1"/></RadialGradientBrush></Border.Background></Border>
+    <Border Grid.ColumnSpan="2" Grid.RowSpan="3" IsHitTestVisible="False"><Border.Background><RadialGradientBrush Center="0.15,1" GradientOrigin="0.15,1" RadiusX="0.7" RadiusY="0.8"><GradientStop Color="#10B0001C" Offset="0"/><GradientStop Color="#00B0001C" Offset="1"/></RadialGradientBrush></Border.Background></Border>
+    <Border Grid.RowSpan="3" Background="#F0080809" BorderBrush="#1C1C20" BorderThickness="0,0,1,0"/>
     <StackPanel Orientation="Horizontal" Margin="22,0,0,0" VerticalAlignment="Center">
       <Border Width="28" Height="28" CornerRadius="8" Background="{StaticResource AccentBrush}" Effect="{StaticResource Glow}">
         <TextBlock Text="&#xE945;" FontFamily="{StaticResource Icons}" Foreground="White" FontSize="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -1420,6 +1841,7 @@ $Xaml = @'
       <RadioButton x:Name="NavDash"  Style="{StaticResource Nav}" Tag="&#xE80F;" Content="Dashboard" IsChecked="True"/>
       <RadioButton x:Name="NavProfiles" Style="{StaticResource Nav}" Tag="&#xE8FD;" Content="Game Profiles"/>
       <RadioButton x:Name="NavMon"   Style="{StaticResource Nav}" Tag="&#xE7F4;" Content="Monitor"/>
+      <RadioButton x:Name="NavFans"  Style="{StaticResource Nav}" Tag="&#xE9CA;" Content="Fans &amp; Cooling"/>
       <RadioButton x:Name="NavPerf"  Style="{StaticResource Nav}" Tag="&#xEC4A;" Content="FPS &amp; Performance"/>
       <RadioButton x:Name="NavDisplay" Style="{StaticResource Nav}" Tag="&#xE7F8;" Content="Display"/><RadioButton x:Name="NavColor" Style="{StaticResource Nav}" Tag="&#xE790;" Content="Color &amp; Quality"/><RadioButton x:Name="NavInput" Style="{StaticResource Nav}" Tag="&#xE962;" Content="Input &amp; Latency"/>
       <RadioButton x:Name="NavNet"   Style="{StaticResource Nav}" Tag="&#xE968;" Content="Network &amp; Wi-Fi"/><RadioButton x:Name="NavPad" Style="{StaticResource Nav}" Tag="&#xE7FC;" Content="Controller"/>
@@ -1433,8 +1855,10 @@ $Xaml = @'
       <RadioButton x:Name="NavBoost" Style="{StaticResource Nav}" Tag="&#xE945;" Content="Game Boost"/>
       <RadioButton x:Name="NavDebloat" Style="{StaticResource Nav}" Tag="&#xE7B8;" Content="Debloat Apps"/>
       <RadioButton x:Name="NavBench" Style="{StaticResource Nav}" Tag="&#xE9D9;" Content="Benchmark"/>
-      <RadioButton x:Name="NavTools" Style="{StaticResource Nav}" Tag="&#xE896;" Content="Tool Downloads"/><RadioButton x:Name="NavSettings" Style="{StaticResource Nav}" Tag="&#xE713;" Content="Settings"/>
+      <RadioButton x:Name="NavTools" Style="{StaticResource Nav}" Tag="&#xE896;" Content="Tools &amp; Downloads"/><RadioButton x:Name="NavSettings" Style="{StaticResource Nav}" Tag="&#xE713;" Content="Settings"/>
     </StackPanel></ScrollViewer>
+    <Button x:Name="BtnUpdPill" Grid.Row="1" Grid.RowSpan="2" VerticalAlignment="Bottom" Margin="16,0,16,42" Style="{StaticResource BtnBig}" FontSize="13" Padding="12,9" Visibility="Collapsed">
+      <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE896;" FontFamily="{StaticResource Icons}" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock x:Name="TxtUpdPill" Text="Update available"/></StackPanel></Button>
     <TextBlock Grid.Row="1" Grid.RowSpan="2" VerticalAlignment="Bottom" Margin="26,0,0,16" Style="{StaticResource Small}" FontSize="11.5" x:Name="TxtVersion"/>
 
     <Grid Grid.Row="1" Grid.Column="1">
@@ -1443,13 +1867,13 @@ $Xaml = @'
         <StackPanel Margin="32,6,32,28">
           <TextBlock Text="Dashboard" Style="{StaticResource H1}"/>
           <TextBlock Text="Live system status, one-click optimization and health checks." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
-          <Border CornerRadius="18" Padding="28,24" Margin="0,0,0,12" BorderBrush="#4A1018" BorderThickness="1">
-            <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#4A0711" Offset="0"/><GradientStop Color="#1A0709" Offset="0.55"/><GradientStop Color="#0D0A0B" Offset="1"/></LinearGradientBrush></Border.Background>
+          <Border CornerRadius="18" Padding="28,24" Margin="0,0,0,12" BorderBrush="#2A2A2F" BorderThickness="1">
+            <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#2A0A10" Offset="0"/><GradientStop Color="#121214" Offset="0.55"/><GradientStop Color="#0B0B0C" Offset="1"/></LinearGradientBrush></Border.Background>
             <Border.Effect><DropShadowEffect Color="#FF1F3D" BlurRadius="40" ShadowDepth="0" Opacity="0.18"/></Border.Effect>
             <Grid>
               <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
               <Grid Width="136" Height="136" VerticalAlignment="Center">
-                <Ellipse Stroke="#2E1015" StrokeThickness="11" Margin="5.5"/>
+                <Ellipse Stroke="#232327" StrokeThickness="11" Margin="5.5"/>
                 <Path x:Name="RingArc" Stroke="{StaticResource AccentBrush}" StrokeThickness="11" StrokeStartLineCap="Round" StrokeEndLineCap="Round">
                   <Path.Effect><DropShadowEffect Color="#FF2E4A" BlurRadius="16" ShadowDepth="0" Opacity="0.7"/></Path.Effect>
                 </Path>
@@ -1464,9 +1888,9 @@ $Xaml = @'
                 <Grid>
                   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
                   <TextBlock x:Name="IcoSafety" Text="&#xEA18;" FontFamily="{StaticResource Icons}" Foreground="#3DDC97" Margin="0,2,8,0"/>
-                  <TextBlock x:Name="TxtSafety" Grid.Column="1" Text="Safety: checking restore points..." Foreground="#E2C5C9" FontSize="12.5" TextWrapping="Wrap"/>
+                  <TextBlock x:Name="TxtSafety" Grid.Column="1" Text="Safety: checking restore points..." Foreground="#D0D0D6" FontSize="12.5" TextWrapping="Wrap"/>
                 </Grid>
-                <TextBlock Text="Every tweak has its own Undo button and is backed up before it changes." Foreground="#A88A8F" FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                <TextBlock Text="Every tweak has its own Undo button and is backed up before it changes." Foreground="#8E8E96" FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap"/>
               </StackPanel>
               <StackPanel Grid.Column="2" VerticalAlignment="Center">
                 <Button x:Name="BtnOptimize" Style="{StaticResource Btn}" Padding="28,15" FontSize="15" Margin="0,0,0,10">
@@ -1549,7 +1973,7 @@ $Xaml = @'
             <Button x:Name="BtnRecInput" Tag="Input" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
           <Border Style="{StaticResource Card}" Margin="0,12,0,10" Padding="22,18"><Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <Border Width="56" Height="56" CornerRadius="14" Background="#2A0D14" Margin="0,0,18,0" Effect="{StaticResource Glow}"><TextBlock Text="&#xE916;" FontFamily="{StaticResource Icons}" FontSize="24" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+            <Border Width="56" Height="56" CornerRadius="14" Background="#1E1E22" Margin="0,0,18,0" Effect="{StaticResource Glow}"><TextBlock Text="&#xE916;" FontFamily="{StaticResource Icons}" FontSize="24" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
             <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,16,0">
               <TextBlock Text="TIMER RESOLUTION" Style="{StaticResource Label}"/>
               <TextBlock x:Name="TxtTimerRes" FontSize="26" FontWeight="SemiBold" Foreground="White" Effect="{StaticResource GlowText}"/>
@@ -1562,7 +1986,7 @@ $Xaml = @'
             </StackPanel>
           </Grid></Border>
           <StackPanel x:Name="ListInput"/>
-          <Border Style="{StaticResource Card}" Background="#1A0B0E" BorderBrush="#3D1A20"><TextBlock Style="{StaticResource Small}" Foreground="#E5A9B1"
+          <Border Style="{StaticResource Card}" Background="#121214" BorderBrush="#2A2A2F"><TextBlock Style="{StaticResource Small}" Foreground="#C9C9CF"
             Text="Biggest real wins for input delay: run your monitor at its highest refresh rate, cap FPS a few frames below it (or use NVIDIA Reflex / AMD Anti-Lag in game), and set your mouse polling rate to 1000 Hz or higher in its own software."/></Border>
         </StackPanel>
       </ScrollViewer>
@@ -1576,15 +2000,32 @@ $Xaml = @'
           <StackPanel x:Name="ListNet" Margin="0,12,0,0"/>
 
           <TextBlock Text="INTERNET SPEED TEST" Style="{StaticResource H2}"/>
-          <Border Style="{StaticResource Card}"><StackPanel>
+          <Border Style="{StaticResource Card}" Padding="24,20"><StackPanel>
             <Grid>
-              <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-              <StackPanel><TextBlock Text="DOWNLOAD" Style="{StaticResource Label}"/><TextBlock x:Name="TxtSpdDown" Text="--" FontSize="30" FontWeight="Bold" Effect="{StaticResource GlowText}"/><TextBlock Text="Mbps" Style="{StaticResource Small}"/></StackPanel>
-              <StackPanel Grid.Column="1"><TextBlock Text="UPLOAD" Style="{StaticResource Label}"/><TextBlock x:Name="TxtSpdUp" Text="--" FontSize="30" FontWeight="Bold" Effect="{StaticResource GlowText}"/><TextBlock Text="Mbps" Style="{StaticResource Small}"/></StackPanel>
-              <StackPanel Grid.Column="2"><TextBlock Text="PING" Style="{StaticResource Label}"/><TextBlock x:Name="TxtSpdPing" Text="--" FontSize="30" FontWeight="Bold" Effect="{StaticResource GlowText}"/><TextBlock x:Name="TxtSpdJit" Text="ms" Style="{StaticResource Small}"/></StackPanel>
-              <Button x:Name="BtnSpeed" Grid.Column="3" Content="Run speed test" Style="{StaticResource Btn}" VerticalAlignment="Center" Margin="0"/>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+              <Grid Width="230" Height="150">
+                <Path Data="M 15,125 A 100,100 0 1 1 215,125" Stroke="#232327" StrokeThickness="14" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                <Path x:Name="SpdArc" Stroke="{StaticResource AccentBrush}" StrokeThickness="14" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Effect="{StaticResource Glow}"/>
+                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,10,0,0">
+                  <TextBlock x:Name="TxtSpdLive" Text="--" FontSize="38" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center" Effect="{StaticResource GlowText}"/>
+                  <TextBlock x:Name="TxtSpdPhase" Text="Mbps" Style="{StaticResource Small}" HorizontalAlignment="Center"/></StackPanel>
+                <TextBlock Text="0" Style="{StaticResource Small}" FontSize="10" VerticalAlignment="Bottom" Margin="10,0,0,0"/>
+                <TextBlock Text="1 Gbps" Style="{StaticResource Small}" FontSize="10" VerticalAlignment="Bottom" HorizontalAlignment="Right"/>
+              </Grid>
+              <StackPanel Grid.Column="1" Margin="26,0,0,0" VerticalAlignment="Center">
+                <UniformGrid Columns="4">
+                  <StackPanel><TextBlock Text="DOWNLOAD" Style="{StaticResource Label}"/><TextBlock x:Name="TxtSpdDown" Text="--" FontSize="26" FontWeight="Bold"/><TextBlock Text="Mbps" Style="{StaticResource Small}"/></StackPanel>
+                  <StackPanel><TextBlock Text="UPLOAD" Style="{StaticResource Label}"/><TextBlock x:Name="TxtSpdUp" Text="--" FontSize="26" FontWeight="Bold"/><TextBlock Text="Mbps" Style="{StaticResource Small}"/></StackPanel>
+                  <StackPanel><TextBlock Text="PING" Style="{StaticResource Label}"/><TextBlock x:Name="TxtSpdPing" Text="--" FontSize="26" FontWeight="Bold"/><TextBlock x:Name="TxtSpdJit" Text="ms" Style="{StaticResource Small}"/></StackPanel>
+                  <StackPanel><TextBlock Text="LAG UNDER LOAD" Style="{StaticResource Label}"/><TextBlock x:Name="TxtSpdGrade" Text="--" FontSize="26" FontWeight="Bold"/><TextBlock x:Name="TxtSpdLoaded" Text="bufferbloat" Style="{StaticResource Small}"/></StackPanel>
+                </UniformGrid>
+                <TextBlock x:Name="TxtSpdSub" Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,12,0,12" Text="Tests against Cloudflare's nearest server for about 20 seconds. Close downloads and streams first for a true result."/>
+                <StackPanel Orientation="Horizontal">
+                  <Button x:Name="BtnSpeed" Style="{StaticResource BtnBig}" Width="180"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE768;" FontFamily="{StaticResource Icons}" VerticalAlignment="Center" Margin="0,0,10,0"/><TextBlock x:Name="TxtSpeedBtn" Text="Start test"/></StackPanel></Button>
+                  <TextBlock x:Name="TxtSpdServer" Style="{StaticResource Small}" VerticalAlignment="Center" Margin="16,0,0,0" TextWrapping="Wrap" MaxWidth="320"/></StackPanel>
+              </StackPanel>
             </Grid>
-            <TextBlock x:Name="TxtSpdSub" Style="{StaticResource Small}" Margin="0,10,0,0" Text="Tests against Cloudflare's nearest server and uses about 60 MB of data. Close downloads and streams first for a true result."/>
+            <Expander x:Name="SpdHistBox" Header="Previous results" Foreground="#9A9AA2" Margin="0,16,0,0"><StackPanel x:Name="SpdHist" Margin="0,8,0,0"/></Expander>
           </StackPanel></Border>
 
           <TextBlock Text="PING &amp; JITTER TEST" Style="{StaticResource H2}"/>
@@ -1641,20 +2082,6 @@ $Xaml = @'
           <TextBlock Text="Monitor" Style="{StaticResource H1}"/>
           <TextBlock Text="Live CPU, GPU, memory and temperatures over the last 2 minutes, plus driver and Windows Update checks." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
           <UniformGrid x:Name="MonGrid" Columns="3" Margin="0,0,-10,0"/>
-          <TextBlock Text="FANS &amp; COOLING" Style="{StaticResource H2}"/>
-          <Border Style="{StaticResource Card}"><Grid>
-            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <StackPanel Margin="0,0,20,0">
-              <TextBlock Text="GPU FAN" Style="{StaticResource Label}"/>
-              <TextBlock x:Name="TxtFanGpu" Text="--" FontSize="26" FontWeight="Bold" Effect="{StaticResource GlowText}"/>
-              <TextBlock Style="{StaticResource Small}" Margin="0,4,0,0" Text="CPU and case fans are run by your motherboard, and Windows has no way to set their speed on its own. For custom fan curves on every fan, use the free FanControl app or your BIOS fan settings. GPU fan curves are set in MSI Afterburner. The switch below makes Windows spin fans up before it slows your CPU."/>
-            </StackPanel>
-            <StackPanel Grid.Column="1" VerticalAlignment="Center">
-              <Button x:Name="BtnFanControl" Content="Get FanControl (all fans)" Style="{StaticResource Btn}" Margin="0,0,0,8"/>
-              <Button x:Name="BtnAfterburner" Content="Get MSI Afterburner (GPU fan)" Style="{StaticResource Ghost}" Margin="0"/>
-            </StackPanel>
-          </Grid></Border>
-          <StackPanel x:Name="ListFan"/>
           <TextBlock Text="DRIVERS &amp; UPDATES" Style="{StaticResource H2}"/>
           <Border Style="{StaticResource Card}"><StackPanel>
             <Grid>
@@ -1688,7 +2115,7 @@ $Xaml = @'
           <TextBlock Text="One click sets your Ethernet and Wi-Fi drivers, NVIDIA graphics driver and Windows game settings for how you play. Switching undoes what the last profile changed, and every change is backed up." Style="{StaticResource Sub}" Margin="0,4,0,8"/>
           <TextBlock x:Name="TxtProfHw" Style="{StaticResource Small}" Margin="0,0,0,14"/>
           <StackPanel x:Name="ProfileList"/>
-          <Border Style="{StaticResource Card}" Background="#1A0B0E" BorderBrush="#3D1A20"><TextBlock Style="{StaticResource Small}" Foreground="#E5A9B1"
+          <Border Style="{StaticResource Card}" Background="#121214" BorderBrush="#2A2A2F"><TextBlock Style="{StaticResource Small}" Foreground="#C9C9CF"
             Text="Each setting a profile uses also has its own switch on the Network, FPS &amp; Performance and Display pages, so you can fine-tune after picking a profile. Settings your PC has no hardware for (for example Wi-Fi on a desktop) are skipped."/></Border>
         </StackPanel>
       </ScrollViewer>
@@ -1698,7 +2125,7 @@ $Xaml = @'
         <StackPanel Margin="32,6,32,28">
           <TextBlock Text="Color &amp; Quality" Style="{StaticResource H1}"/>
           <TextBlock Text="Change your screen's colors and resolution and see it live. Every change goes back by itself after 15 seconds unless you click Keep, so you can never get stuck with a bad picture." Style="{StaticResource Sub}" Margin="0,4,0,14"/>
-          <Border x:Name="KeepBar" Visibility="Collapsed" CornerRadius="12" Padding="18,12" Margin="0,0,0,12" Background="#3A0F19" BorderBrush="#FF2E4A" BorderThickness="1" Effect="{StaticResource Glow}"><Grid>
+          <Border x:Name="KeepBar" Visibility="Collapsed" CornerRadius="12" Padding="18,12" Margin="0,0,0,12" Background="#24161A" BorderBrush="#FF2E4A" BorderThickness="1" Effect="{StaticResource Glow}"><Grid>
             <TextBlock x:Name="TxtKeep" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="White" Margin="0,0,200,0" TextWrapping="Wrap"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"><Button x:Name="BtnKeep" Content="Keep" Style="{StaticResource Btn}"/><Button x:Name="BtnRevert" Content="Revert" Style="{StaticResource Ghost}" Margin="0"/></StackPanel>
           </Grid></Border>
@@ -1789,7 +2216,7 @@ $Xaml = @'
           <ListBox.ItemTemplate><DataTemplate><Grid>
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="80"/><ColumnDefinition Width="80"/><ColumnDefinition Width="100"/><ColumnDefinition Width="160"/></Grid.ColumnDefinitions>
             <TextBlock Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" Margin="0,0,10,0"/>
-            <TextBlock Grid.Column="1" Text="{Binding Id}" Foreground="#A8979A" VerticalAlignment="Center"/>
+            <TextBlock Grid.Column="1" Text="{Binding Id}" Foreground="#9A9AA2" VerticalAlignment="Center"/>
             <TextBlock Grid.Column="2" Text="{Binding CpuText}" VerticalAlignment="Center"/>
             <TextBlock Grid.Column="3" Text="{Binding MemText}" VerticalAlignment="Center"/>
             <StackPanel Grid.Column="4" Orientation="Horizontal" HorizontalAlignment="Right">
@@ -1821,20 +2248,72 @@ $Xaml = @'
         </StackPanel>
       </ScrollViewer>
 
-      <!-- BENCHMARK -->
+      <!-- BENCHMARK: a cartoon race; each stage is one test -->
       <ScrollViewer x:Name="PageBench" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
         <StackPanel Margin="32,6,32,28">
           <TextBlock Text="Benchmark" Style="{StaticResource H1}"/>
-          <TextBlock Text="Run it once before you tweak (that run becomes your baseline), then again after applying tweaks and restarting, to see what actually changed. Close games and heavy apps first." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
-          <Border Style="{StaticResource Card}"><StackPanel>
-            <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
-              <Button x:Name="BtnBench" Content="Run benchmark (about 20 s)" Style="{StaticResource Btn}"/>
-              <Button x:Name="BtnBenchReset" Content="Reset baseline" Style="{StaticResource Ghost}" Margin="0"/>
-            </StackPanel>
-            <TextBox x:Name="TxtBenchOut" Style="{StaticResource Log}" Height="190"/>
-          </StackPanel></Border>
-          <Border Style="{StaticResource Card}" Background="#1A0B0E" BorderBrush="#3D1A20"><TextBlock Style="{StaticResource Small}" Foreground="#E5A9B1"
-            Text="What is measured: Wake-up latency is how late Windows wakes a thread that asked for 1 ms (games rely on this for frame pacing and input polling); lower and steadier is better. CPU score is single-core speed, which shows the effect of power plans and throttling. Ping and jitter go to 1.1.1.1. This is not an in-game FPS counter: for FPS, compare the same scene in your game's own benchmark or an overlay."/></Border>
+          <TextBlock Text="Run it once before you tweak (that run is your baseline), then again after tweaking and restarting, to see what really changed. Close games and heavy apps first." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
+          <Grid Margin="0,0,8,26">
+            <Border CornerRadius="24" Background="#FF2E4A" Margin="8,8,-8,-8"/>
+            <Border CornerRadius="24" Background="#151517" BorderBrush="#F2F2F4" BorderThickness="3" Padding="24,20"><StackPanel>
+              <Grid>
+                <StackPanel><TextBlock Text="BENCH RACE" FontFamily="Segoe UI Black" FontSize="28" Foreground="White"/>
+                  <TextBlock x:Name="TxtBenchStage" Text="Press Start. Takes about 15 seconds; keep the PC idle." Style="{StaticResource Small}" FontSize="13"/></StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                  <Button x:Name="BtnBenchReset" Content="Reset baseline" Style="{StaticResource Ghost}" Margin="0,0,10,0"/>
+                  <Button x:Name="BtnBench" Style="{StaticResource BtnBig}" Width="170"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE768;" FontFamily="{StaticResource Icons}" VerticalAlignment="Center" Margin="0,0,10,0"/><TextBlock Text="Start"/></StackPanel></Button>
+                </StackPanel>
+              </Grid>
+              <Grid x:Name="BenchTrack" Height="112" Margin="0,14,0,6" ClipToBounds="True">
+                <Border Height="42" VerticalAlignment="Bottom" CornerRadius="21" Background="#232327" BorderBrush="#3A3A40" BorderThickness="3" ClipToBounds="True">
+                  <Line X1="14" X2="3000" Y1="18" Y2="18" Stroke="#55555C" StrokeThickness="3" StrokeDashArray="4 4"/></Border>
+                <TextBlock Text="&#xE7C1;" FontFamily="{StaticResource Icons}" FontSize="34" Foreground="White" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,16,40"/>
+                <Canvas x:Name="BenchCar" Width="100" Height="58" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="8,0,0,12">
+                  <Canvas.RenderTransform><TransformGroup><TranslateTransform x:Name="BenchCarX"/><TranslateTransform x:Name="BenchCarY"/></TransformGroup></Canvas.RenderTransform>
+                  <StackPanel x:Name="BenchSpeed" Canvas.Left="-30" Canvas.Top="14" Opacity="0">
+                    <Rectangle Width="22" Height="4" RadiusX="2" RadiusY="2" Fill="White" Margin="0,0,0,5"/><Rectangle Width="14" Height="4" RadiusX="2" RadiusY="2" Fill="White" Margin="8,0,0,5"/><Rectangle Width="22" Height="4" RadiusX="2" RadiusY="2" Fill="White"/></StackPanel>
+                  <Ellipse Canvas.Left="8" Canvas.Top="50" Width="86" Height="8" Fill="#50000000"/>
+                  <Path Data="M6,38 L6,27 Q6,20 14,19 L30,17 L42,5 Q45,2 50,2 L70,2 Q75,2 78,7 L86,18 Q96,19 96,27 L96,38 Q96,42 92,42 L10,42 Q6,42 6,38 Z" Fill="#FF2E4A" Stroke="Black" StrokeThickness="3" StrokeLineJoin="Round"/>
+                  <Path Data="M45,16 L51,7 L68,7 L75,16 Z" Fill="#DDE7F2" Stroke="Black" StrokeThickness="2.5" StrokeLineJoin="Round"/>
+                  <Rectangle Canvas.Left="14" Canvas.Top="24" Width="70" Height="4" RadiusX="2" RadiusY="2" Fill="#FFFFFF" Opacity="0.75"/>
+                  <Grid Canvas.Left="14" Canvas.Top="32" Width="24" Height="24" RenderTransformOrigin="0.5,0.5"><Grid.RenderTransform><RotateTransform x:Name="WheelA"/></Grid.RenderTransform>
+                    <Ellipse Fill="#1A1A1C" Stroke="Black" StrokeThickness="3"/><Ellipse Width="11" Height="11" Fill="#C9C9CF"/><Rectangle Width="3" Height="16" Fill="#1A1A1C"/></Grid>
+                  <Grid Canvas.Left="64" Canvas.Top="32" Width="24" Height="24" RenderTransformOrigin="0.5,0.5"><Grid.RenderTransform><RotateTransform x:Name="WheelB"/></Grid.RenderTransform>
+                    <Ellipse Fill="#1A1A1C" Stroke="Black" StrokeThickness="3"/><Ellipse Width="11" Height="11" Fill="#C9C9CF"/><Rectangle Width="3" Height="16" Fill="#1A1A1C"/></Grid>
+                </Canvas>
+              </Grid>
+              <UniformGrid Columns="6" Margin="-4,0">
+              <Border x:Name="BStage0" CornerRadius="12" BorderThickness="2.5" Margin="4" Padding="6,7" Background="#151517" BorderBrush="#3A3A40"><TextBlock Text="LATENCY" HorizontalAlignment="Center" FontWeight="Bold" FontSize="12" Foreground="#7A7A82"/></Border>
+              <Border x:Name="BStage1" CornerRadius="12" BorderThickness="2.5" Margin="4" Padding="6,7" Background="#151517" BorderBrush="#3A3A40"><TextBlock Text="CPU" HorizontalAlignment="Center" FontWeight="Bold" FontSize="12" Foreground="#7A7A82"/></Border>
+              <Border x:Name="BStage2" CornerRadius="12" BorderThickness="2.5" Margin="4" Padding="6,7" Background="#151517" BorderBrush="#3A3A40"><TextBlock Text="ALL CORES" HorizontalAlignment="Center" FontWeight="Bold" FontSize="12" Foreground="#7A7A82"/></Border>
+              <Border x:Name="BStage3" CornerRadius="12" BorderThickness="2.5" Margin="4" Padding="6,7" Background="#151517" BorderBrush="#3A3A40"><TextBlock Text="MEMORY" HorizontalAlignment="Center" FontWeight="Bold" FontSize="12" Foreground="#7A7A82"/></Border>
+              <Border x:Name="BStage4" CornerRadius="12" BorderThickness="2.5" Margin="4" Padding="6,7" Background="#151517" BorderBrush="#3A3A40"><TextBlock Text="DISK" HorizontalAlignment="Center" FontWeight="Bold" FontSize="12" Foreground="#7A7A82"/></Border>
+              <Border x:Name="BStage5" CornerRadius="12" BorderThickness="2.5" Margin="4" Padding="6,7" Background="#151517" BorderBrush="#3A3A40"><TextBlock Text="NETWORK" HorizontalAlignment="Center" FontWeight="Bold" FontSize="12" Foreground="#7A7A82"/></Border>
+              </UniformGrid>
+            </StackPanel></Border>
+          </Grid>
+          <StackPanel x:Name="BenchResult" Visibility="Collapsed">
+            <Grid Margin="0,0,8,26">
+              <Border CornerRadius="24" Background="#2A2A2F" Margin="8,8,-8,-8"/>
+              <Border CornerRadius="24" Background="#151517" BorderBrush="#F2F2F4" BorderThickness="3" Padding="24,20"><Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <Grid Width="128" Height="128" RenderTransformOrigin="0.5,0.5"><Grid.RenderTransform><ScaleTransform x:Name="GradeSc"/></Grid.RenderTransform>
+                  <Ellipse Fill="Black" Margin="7,7,-7,-7"/>
+                  <Ellipse Fill="#FF2E4A" Stroke="White" StrokeThickness="4"/>
+                  <TextBlock x:Name="TxtGrade" FontFamily="Segoe UI Black" FontSize="66" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-6,0,0"/></Grid>
+                <StackPanel Grid.Column="1" Margin="28,0,0,0" VerticalAlignment="Center">
+                  <TextBlock Text="YOUR SCORE" Style="{StaticResource Label}"/>
+                  <TextBlock x:Name="TxtBenchScore" FontFamily="Segoe UI Black" FontSize="48" Foreground="White"/>
+                  <TextBlock x:Name="TxtBenchCmp" Style="{StaticResource Small}" FontSize="13" TextWrapping="Wrap"/>
+                  <TextBlock x:Name="TxtBenchTip" Style="{StaticResource Small}" Foreground="#C9C9CF" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                </StackPanel>
+              </Grid></Border>
+            </Grid>
+            <UniformGrid x:Name="BenchTiles" Columns="4" Margin="-6,0,2,12"/>
+          </StackPanel>
+          <Expander Header="Full results table" Foreground="#9A9AA2" Margin="2,0,0,12"><TextBox x:Name="TxtBenchOut" Style="{StaticResource Log}" Height="230" Margin="0,8,0,0"/></Expander>
+          <Border Style="{StaticResource Card}" Background="#121214" BorderBrush="#2A2A2F"><TextBlock Style="{StaticResource Small}" Foreground="#C9C9CF" TextWrapping="Wrap"
+            Text="What is measured: wake-up latency (how late Windows wakes a thread that asked for 1 ms; games rely on it for frame pacing), single-core and all-core CPU speed, memory copy speed, disk read and write speed (Windows' file cache is bypassed, so it is the real drive), and ping and jitter to 1.1.1.1. 1000 points per test means a fast 2025-2026 gaming PC. This is not an FPS counter: for FPS, compare the same scene in your game's own benchmark."/></Border>
         </StackPanel>
       </ScrollViewer>
 
@@ -1852,9 +2331,23 @@ $Xaml = @'
       <ScrollViewer x:Name="PageDebloat" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
         <StackPanel Margin="32,6,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,200,0"><TextBlock Text="Debloat Apps" Style="{StaticResource H1}"/>
-            <TextBlock Text="Uninstall the preinstalled apps you never use. Only apps that are installed on this PC are listed. Any of them can be reinstalled from the Microsoft Store." Style="{StaticResource Sub}"/></StackPanel>
-            <Button x:Name="BtnDebloatAll" Content="Remove all listed" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
-          <StackPanel x:Name="DebloatList" Margin="0,12,0,0"/>
+            <TextBlock Text="Pick the preinstalled apps you never use and remove them in one go. Only apps on this PC are listed; any of them can be reinstalled from the Microsoft Store." Style="{StaticResource Sub}"/></StackPanel>
+            <Button x:Name="BtnDebloatAll" Style="{StaticResource BtnBig}" Width="200" HorizontalAlignment="Right" VerticalAlignment="Center"><TextBlock x:Name="TxtDebloatBtn" Text="Remove selected"/></Button></Grid>
+          <Border Style="{StaticResource Card}" Padding="16,12" Margin="0,12,0,10"><Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="260"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Grid><TextBox x:Name="TxtBloatFind" Height="34" Padding="34,0,10,0"/>
+              <TextBlock Text="&#xE721;" FontFamily="{StaticResource Icons}" Foreground="#7A7A82" VerticalAlignment="Center" Margin="12,0,0,0" IsHitTestVisible="False"/></Grid>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="12,0,0,0">
+              <Button x:Name="BtnBloatRec" Content="Select recommended" Style="{StaticResource Ghost}" Padding="12,7"/>
+              <Button x:Name="BtnBloatNone" Content="Select none" Style="{StaticResource Ghost}" Padding="12,7"/></StackPanel>
+            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+              <TextBlock Text="Stop Windows reinstalling them" Style="{StaticResource Small}" VerticalAlignment="Center" Margin="0,0,10,0" ToolTip="Also removes the copy Windows keeps to install these apps for new user accounts and after big updates."/>
+              <ToggleButton x:Name="SwDeprov" Style="{StaticResource Switch}" IsChecked="True"/></StackPanel>
+          </Grid></Border>
+          <ProgressBar x:Name="BloatBusy" Style="{StaticResource Bar}" IsIndeterminate="True" Height="4" Margin="0,0,0,8" Visibility="Collapsed"/>
+          <StackPanel x:Name="DebloatList"/>
+          <TextBlock Text="ONEDRIVE" Style="{StaticResource H2}"/>
+          <StackPanel x:Name="OneDriveBox"/>
         </StackPanel>
       </ScrollViewer>
 
@@ -1862,23 +2355,78 @@ $Xaml = @'
       <ScrollViewer x:Name="PageClean" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
         <StackPanel Margin="32,6,32,28">
           <TextBlock Text="Cleaner" Style="{StaticResource H1}"/>
-          <TextBlock Text="Free disk space safely. Analyze first to see how much each item takes. Files in use are skipped." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
-          <Border Style="{StaticResource Card}"><StackPanel>
-            <CheckBox x:Name="ChkTemp" IsChecked="True"><StackPanel><TextBlock Text="User temp files" FontWeight="SemiBold"/><TextBlock Text="Leftover files apps did not clean up." Style="{StaticResource Small}"/></StackPanel></CheckBox>
-            <CheckBox x:Name="ChkWinTemp" IsChecked="True"><StackPanel><TextBlock Text="Windows temp files" FontWeight="SemiBold"/><TextBlock Text="System-wide temporary files." Style="{StaticResource Small}"/></StackPanel></CheckBox>
-            <CheckBox x:Name="ChkUpdate" IsChecked="True"><StackPanel><TextBlock Text="Windows Update cache" FontWeight="SemiBold"/><TextBlock Text="Update installers that are already installed. Often several GB." Style="{StaticResource Small}"/></StackPanel></CheckBox>
-            <CheckBox x:Name="ChkDumps" IsChecked="True"><StackPanel><TextBlock Text="Crash dumps and error reports" FontWeight="SemiBold"/><TextBlock Text="Debug files from old crashes." Style="{StaticResource Small}"/></StackPanel></CheckBox>
-            <CheckBox x:Name="ChkBrowser" IsChecked="True"><StackPanel><TextBlock Text="Browser caches (Chrome / Edge / Brave / Firefox)" FontWeight="SemiBold"/><TextBlock Text="Cached web files. You stay logged in; pages load a little slower the first time. Close the browser first to clean it all." Style="{StaticResource Small}"/></StackPanel></CheckBox>
-            <CheckBox x:Name="ChkDelivOpt" IsChecked="True"><StackPanel><TextBlock Text="Delivery Optimization cache" FontWeight="SemiBold"/><TextBlock Text="Update pieces Windows keeps to share with other PCs." Style="{StaticResource Small}"/></StackPanel></CheckBox>
-            <CheckBox x:Name="ChkThumb"><StackPanel><TextBlock Text="Thumbnail cache" FontWeight="SemiBold"/><TextBlock Text="Image previews in File Explorer. Rebuilt as you browse." Style="{StaticResource Small}"/></StackPanel></CheckBox>
-            <CheckBox x:Name="ChkShader"><StackPanel><TextBlock Text="GPU shader caches (DirectX / NVIDIA / AMD / Intel)" FontWeight="SemiBold"/><TextBlock Text="Fixes stutter after driver updates. Games rebuild shaders on next launch (the first minutes may stutter)." Style="{StaticResource Small}"/></StackPanel></CheckBox>
-            <CheckBox x:Name="ChkRecycle"><StackPanel><TextBlock Text="Empty Recycle Bin" FontWeight="SemiBold"/><TextBlock Text="Permanently deletes everything in the Recycle Bin." Style="{StaticResource Small}"/></StackPanel></CheckBox>
-            <StackPanel Orientation="Horizontal" Margin="0,14,0,12">
-              <Button x:Name="BtnScan" Content="Analyze" Style="{StaticResource Ghost}"/>
-              <Button x:Name="BtnClean" Content="Clean selected" Style="{StaticResource Btn}"/>
+          <TextBlock Text="Free disk space safely. Analyze shows how much each item takes; files in use are skipped." Style="{StaticResource Sub}" Margin="0,4,0,16"/>
+          <Border Style="{StaticResource Card}" Padding="26,22"><Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Grid Width="130" Height="130">
+              <Ellipse Stroke="#232327" StrokeThickness="12" Margin="6"/>
+              <Path x:Name="DiskArc" Stroke="{StaticResource AccentBrush}" StrokeThickness="12" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Effect="{StaticResource Glow}"/>
+              <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                <TextBlock x:Name="TxtDiskPct" FontSize="24" FontWeight="Bold" HorizontalAlignment="Center"/>
+                <TextBlock Text="USED" Style="{StaticResource Label}" HorizontalAlignment="Center"/></StackPanel>
+            </Grid>
+            <StackPanel Grid.Column="1" Margin="26,0,20,0" VerticalAlignment="Center">
+              <TextBlock x:Name="TxtDiskInfo" Style="{StaticResource Small}" FontSize="13"/>
+              <TextBlock x:Name="TxtCleanHead" Text="READY TO FREE" Style="{StaticResource Label}" Margin="0,14,0,0"/>
+              <TextBlock x:Name="TxtCleanTotal" Text="Click Analyze" FontSize="34" FontWeight="Bold" Foreground="White" Effect="{StaticResource GlowText}"/>
+              <TextBlock x:Name="TxtCleanSub" Style="{StaticResource Small}" Text="Pick what to clean below. Nothing is deleted until you click Clean."/>
             </StackPanel>
-            <TextBox x:Name="TxtCleanOut" Style="{StaticResource Log}" Height="170"/>
-          </StackPanel></Border>
+            <StackPanel Grid.Column="2" VerticalAlignment="Center" Width="170">
+              <Button x:Name="BtnClean" Style="{StaticResource BtnBig}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE74D;" FontFamily="{StaticResource Icons}" VerticalAlignment="Center" Margin="0,0,10,0"/><TextBlock Text="Clean now"/></StackPanel></Button>
+              <Button x:Name="BtnScan" Content="Analyze" Style="{StaticResource Ghost}" Margin="0,10,0,0" Padding="16,10"/>
+              <ProgressBar x:Name="CleanBusy" Style="{StaticResource Bar}" IsIndeterminate="True" Height="4" Margin="0,12,0,0" Visibility="Hidden"/>
+            </StackPanel>
+          </Grid></Border>
+          <Grid Margin="0,6,0,6"><TextBlock Text="WHAT TO CLEAN" Style="{StaticResource H2}" Margin="2,8,0,0"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"><Button x:Name="BtnCleanAll" Content="Select all" Style="{StaticResource Ghost}" Padding="10,5" FontSize="12"/><Button x:Name="BtnCleanSafe" Content="Recommended only" Style="{StaticResource Ghost}" Padding="10,5" FontSize="12" Margin="0"/></StackPanel></Grid>
+          <UniformGrid Columns="3" Margin="-5,0,-5,6">
+            <CheckBox x:Name="ChkTemp" Style="{StaticResource Tile}" IsChecked="True"><StackPanel Margin="0,0,24,0">
+              <Border Width="38" Height="38" CornerRadius="10" Background="#1E1E22" HorizontalAlignment="Left"><TextBlock Text="&#xE8B7;" FontFamily="{StaticResource Icons}" FontSize="17" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+              <TextBlock Text="User temp files" FontWeight="SemiBold" Margin="0,10,0,0"/>
+              <TextBlock Text="Leftovers apps did not clean up." Style="{StaticResource Small}" FontSize="11.5" Margin="0,3,0,0" Height="32"/>
+              <TextBlock x:Name="SzTemp" Text="--" FontSize="19" FontWeight="Bold" Margin="0,8,0,0"/></StackPanel></CheckBox>
+            <CheckBox x:Name="ChkWinTemp" Style="{StaticResource Tile}" IsChecked="True"><StackPanel Margin="0,0,24,0">
+              <Border Width="38" Height="38" CornerRadius="10" Background="#1E1E22" HorizontalAlignment="Left"><TextBlock Text="&#xE7B8;" FontFamily="{StaticResource Icons}" FontSize="17" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+              <TextBlock Text="Windows temp files" FontWeight="SemiBold" Margin="0,10,0,0"/>
+              <TextBlock Text="System-wide temporary files." Style="{StaticResource Small}" FontSize="11.5" Margin="0,3,0,0" Height="32"/>
+              <TextBlock x:Name="SzWinTemp" Text="--" FontSize="19" FontWeight="Bold" Margin="0,8,0,0"/></StackPanel></CheckBox>
+            <CheckBox x:Name="ChkUpdate" Style="{StaticResource Tile}" IsChecked="True"><StackPanel Margin="0,0,24,0">
+              <Border Width="38" Height="38" CornerRadius="10" Background="#1E1E22" HorizontalAlignment="Left"><TextBlock Text="&#xE895;" FontFamily="{StaticResource Icons}" FontSize="17" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+              <TextBlock Text="Windows Update cache" FontWeight="SemiBold" Margin="0,10,0,0"/>
+              <TextBlock Text="Installers of updates already installed. Often several GB." Style="{StaticResource Small}" FontSize="11.5" Margin="0,3,0,0" Height="32"/>
+              <TextBlock x:Name="SzUpdate" Text="--" FontSize="19" FontWeight="Bold" Margin="0,8,0,0"/></StackPanel></CheckBox>
+            <CheckBox x:Name="ChkBrowser" Style="{StaticResource Tile}" IsChecked="True"><StackPanel Margin="0,0,24,0">
+              <Border Width="38" Height="38" CornerRadius="10" Background="#1E1E22" HorizontalAlignment="Left"><TextBlock Text="&#xE774;" FontFamily="{StaticResource Icons}" FontSize="17" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+              <TextBlock Text="Browser caches" FontWeight="SemiBold" Margin="0,10,0,0"/>
+              <TextBlock Text="Chrome, Edge, Brave, Firefox. You stay logged in." Style="{StaticResource Small}" FontSize="11.5" Margin="0,3,0,0" Height="32"/>
+              <TextBlock x:Name="SzBrowser" Text="--" FontSize="19" FontWeight="Bold" Margin="0,8,0,0"/></StackPanel></CheckBox>
+            <CheckBox x:Name="ChkDumps" Style="{StaticResource Tile}" IsChecked="True"><StackPanel Margin="0,0,24,0">
+              <Border Width="38" Height="38" CornerRadius="10" Background="#1E1E22" HorizontalAlignment="Left"><TextBlock Text="&#xE7BA;" FontFamily="{StaticResource Icons}" FontSize="17" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+              <TextBlock Text="Crash dumps &amp; reports" FontWeight="SemiBold" Margin="0,10,0,0"/>
+              <TextBlock Text="Debug files from old crashes." Style="{StaticResource Small}" FontSize="11.5" Margin="0,3,0,0" Height="32"/>
+              <TextBlock x:Name="SzDumps" Text="--" FontSize="19" FontWeight="Bold" Margin="0,8,0,0"/></StackPanel></CheckBox>
+            <CheckBox x:Name="ChkDelivOpt" Style="{StaticResource Tile}" IsChecked="True"><StackPanel Margin="0,0,24,0">
+              <Border Width="38" Height="38" CornerRadius="10" Background="#1E1E22" HorizontalAlignment="Left"><TextBlock Text="&#xE8CE;" FontFamily="{StaticResource Icons}" FontSize="17" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+              <TextBlock Text="Delivery Optimization" FontWeight="SemiBold" Margin="0,10,0,0"/>
+              <TextBlock Text="Update pieces Windows shares with other PCs." Style="{StaticResource Small}" FontSize="11.5" Margin="0,3,0,0" Height="32"/>
+              <TextBlock x:Name="SzDelivOpt" Text="--" FontSize="19" FontWeight="Bold" Margin="0,8,0,0"/></StackPanel></CheckBox>
+            <CheckBox x:Name="ChkShader" Style="{StaticResource Tile}"><StackPanel Margin="0,0,24,0">
+              <Border Width="38" Height="38" CornerRadius="10" Background="#1E1E22" HorizontalAlignment="Left"><TextBlock Text="&#xE7F4;" FontFamily="{StaticResource Icons}" FontSize="17" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+              <TextBlock Text="GPU shader caches" FontWeight="SemiBold" Margin="0,10,0,0"/>
+              <TextBlock Text="Fixes stutter after driver updates. Games rebuild them." Style="{StaticResource Small}" FontSize="11.5" Margin="0,3,0,0" Height="32"/>
+              <TextBlock x:Name="SzShader" Text="--" FontSize="19" FontWeight="Bold" Margin="0,8,0,0"/></StackPanel></CheckBox>
+            <CheckBox x:Name="ChkThumb" Style="{StaticResource Tile}"><StackPanel Margin="0,0,24,0">
+              <Border Width="38" Height="38" CornerRadius="10" Background="#1E1E22" HorizontalAlignment="Left"><TextBlock Text="&#xEB9F;" FontFamily="{StaticResource Icons}" FontSize="17" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+              <TextBlock Text="Thumbnail cache" FontWeight="SemiBold" Margin="0,10,0,0"/>
+              <TextBlock Text="Image previews in File Explorer. Rebuilt as you browse." Style="{StaticResource Small}" FontSize="11.5" Margin="0,3,0,0" Height="32"/>
+              <TextBlock x:Name="SzThumb" Text="--" FontSize="19" FontWeight="Bold" Margin="0,8,0,0"/></StackPanel></CheckBox>
+            <CheckBox x:Name="ChkRecycle" Style="{StaticResource Tile}"><StackPanel Margin="0,0,24,0">
+              <Border Width="38" Height="38" CornerRadius="10" Background="#1E1E22" HorizontalAlignment="Left"><TextBlock Text="&#xE74D;" FontFamily="{StaticResource Icons}" FontSize="17" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+              <TextBlock Text="Recycle Bin" FontWeight="SemiBold" Margin="0,10,0,0"/>
+              <TextBlock Text="Permanently deletes what is in the Recycle Bin." Style="{StaticResource Small}" FontSize="11.5" Margin="0,3,0,0" Height="32"/>
+              <TextBlock x:Name="SzRecycle" Text="--" FontSize="19" FontWeight="Bold" Margin="0,8,0,0"/></StackPanel></CheckBox>
+          </UniformGrid>
+          <Expander x:Name="CleanDetails" Header="Details" Foreground="#9A9AA2" Margin="2,4,0,10"><TextBox x:Name="TxtCleanOut" Style="{StaticResource Log}" Height="150" Margin="0,8,0,0"/></Expander>
           <Border Style="{StaticResource Card}"><Grid>
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <StackPanel Margin="0,0,20,0">
@@ -1910,15 +2458,18 @@ $Xaml = @'
             <Button x:Name="BtnRecDisplay" Tag="Display" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
           <Border Style="{StaticResource Card}" Margin="0,12,0,10" Padding="22,18"><Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <Border Width="56" Height="56" CornerRadius="14" Background="#2A0D14" Margin="0,0,18,0"><TextBlock Text="&#xE7F8;" FontFamily="{StaticResource Icons}" FontSize="24" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+            <Border Width="56" Height="56" CornerRadius="14" Background="#1E1E22" Margin="0,0,18,0"><TextBlock Text="&#xE7F8;" FontFamily="{StaticResource Icons}" FontSize="24" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
             <StackPanel Grid.Column="1" VerticalAlignment="Center">
               <TextBlock x:Name="TxtMonHz" FontSize="26" FontWeight="SemiBold" Foreground="White"/>
               <TextBlock x:Name="TxtMonSub" Style="{StaticResource Small}" Margin="0,2,0,0"/>
             </StackPanel>
             <Button x:Name="BtnDispAdv" Grid.Column="2" Content="Advanced display settings" Style="{StaticResource Ghost}" VerticalAlignment="Center" Margin="0"/>
           </Grid></Border>
+          <TextBlock Text="YOUR MONITORS" Style="{StaticResource H2}" Margin="0,8,0,10"/>
+          <StackPanel x:Name="MonList"/>
+          <TextBlock Text="SETTINGS" Style="{StaticResource H2}" Margin="0,8,0,10"/>
           <StackPanel x:Name="ListDisplay"/>
-          <Border Style="{StaticResource Card}" Background="#1A0B0E" BorderBrush="#3D1A20"><TextBlock Style="{StaticResource Small}" Foreground="#E5A9B1"
+          <Border Style="{StaticResource Card}" Background="#121214" BorderBrush="#2A2A2F"><TextBlock Style="{StaticResource Small}" Foreground="#C9C9CF"
             Text="Also worth doing in your GPU's own app: turn on G-SYNC / FreeSync, cap FPS 3 below your refresh rate, and use NVIDIA Reflex or AMD Anti-Lag in games that have it."/></Border>
         </StackPanel>
       </ScrollViewer>
@@ -1956,13 +2507,26 @@ $Xaml = @'
               <Grid Margin="0,8,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="28"/><ColumnDefinition/></Grid.ColumnDefinitions>
                 <TextBlock Text="RT" Style="{StaticResource Label}" Margin="0"/><ProgressBar x:Name="BarRT" Grid.Column="1" Style="{StaticResource Bar}" Maximum="255" VerticalAlignment="Center"/></Grid>
               <WrapPanel x:Name="PadButtons" Margin="0,12,0,0"/>
-              <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
-                <Button x:Name="BtnRumble" Content="Test vibration" Style="{StaticResource Ghost}"/>
-                <Button x:Name="BtnPoll" Content="Measure polling rate" Style="{StaticResource Ghost}" Margin="0"/>
-              </StackPanel>
-              <TextBlock x:Name="TxtPoll" Style="{StaticResource Small}" Margin="0,8,0,0" Text="Polling rate: move both sticks in circles while it measures (3 s)."/>
+              <Button x:Name="BtnRumble" Content="Test vibration" Style="{StaticResource Ghost}" HorizontalAlignment="Left" Margin="0,10,0,0"/>
             </StackPanel>
           </Grid></Border>
+          <Border Style="{StaticResource Card}" Padding="22,18"><StackPanel>
+            <Grid><TextBlock Text="POLLING RATE" Style="{StaticResource Label}" VerticalAlignment="Center"/>
+              <TextBlock x:Name="TxtPollLink" Style="{StaticResource Small}" HorizontalAlignment="Right"/></Grid>
+            <Grid Margin="0,6,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="170"/><ColumnDefinition/></Grid.ColumnDefinitions>
+              <StackPanel><TextBlock x:Name="TxtPollHz" Text="-- Hz" FontSize="34" FontWeight="Bold" Foreground="White" Effect="{StaticResource GlowText}"/>
+                <TextBlock x:Name="TxtPollMs" Style="{StaticResource Small}" Text="move the sticks to measure"/></StackPanel>
+              <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                <ProgressBar x:Name="BarPoll" Style="{StaticResource Bar}" Maximum="3" Height="10"/>
+                <Grid Margin="0,4,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <TextBlock Text="125" Style="{StaticResource Small}" FontSize="10.5"/><TextBlock Grid.Column="1" Text="250" Style="{StaticResource Small}" FontSize="10.5"/>
+                  <TextBlock Grid.Column="2" Text="500" Style="{StaticResource Small}" FontSize="10.5"/><TextBlock Grid.Column="3" Text="1000 Hz" Style="{StaticResource Small}" FontSize="10.5"/></Grid>
+              </StackPanel></Grid>
+            <TextBlock x:Name="TxtPoll" Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,10,0,10" Text="How many times per second your controller reports to games. Higher means less input delay (1000 Hz = 1 ms, 125 Hz = 8 ms). Press Measure and move both sticks in circles."/>
+            <WrapPanel>
+              <Button x:Name="BtnPoll" Content="Measure (5 s)" Style="{StaticResource Btn}" Margin="0,0,8,0"/>
+              <Button x:Name="BtnPollOc" Content="Raise polling rate..." Style="{StaticResource Ghost}" Margin="0"/></WrapPanel>
+          </StackPanel></Border>
           <Border Style="{StaticResource Card}" Padding="22,18"><StackPanel>
             <Grid><TextBlock Text="CONTROLLER" Style="{StaticResource Label}" VerticalAlignment="Center"/>
               <StackPanel x:Name="PadSlots" Orientation="Horizontal" HorizontalAlignment="Right"/></Grid>
@@ -1984,9 +2548,9 @@ $Xaml = @'
             </WrapPanel>
           </StackPanel></Border>
           <StackPanel x:Name="ListPad"/>
-          <Border Style="{StaticResource Card}" Background="#1A0B0E" BorderBrush="#3D1A20"><Grid>
+          <Border Style="{StaticResource Card}" Background="#121214" BorderBrush="#2A2A2F"><Grid>
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <TextBlock Style="{StaticResource Small}" Foreground="#E5A9B1" Margin="0,0,16,0" VerticalAlignment="Center"
+            <TextBlock Style="{StaticResource Small}" Foreground="#C9C9CF" Margin="0,0,16,0" VerticalAlignment="Center"
               Text="Wired beats Bluetooth for latency. If a stick shows more than about 5% while you are not touching it, that is drift: raise that stick's deadzone in the game. Remapping and firmware updates for Xbox controllers are in the Xbox Accessories app."/>
             <Button x:Name="BtnXboxApp" Grid.Column="1" Content="Xbox Accessories" Style="{StaticResource Ghost}" VerticalAlignment="Center" Margin="0"/>
           </Grid></Border>
@@ -2015,11 +2579,64 @@ $Xaml = @'
       </ScrollViewer>
 
       <!-- TOOL DOWNLOADS -->
+      <!-- FANS -->
+      <ScrollViewer x:Name="PageFans" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,6,32,28">
+          <TextBlock Text="Fans &amp; Cooling" Style="{StaticResource H1}"/>
+          <TextBlock x:Name="TxtFanPc" Style="{StaticResource Sub}" Margin="0,4,0,16"/>
+          <UniformGrid Columns="3" Margin="-5,0,-5,6">
+            <Border Style="{StaticResource Card}" Margin="5,0,5,10"><StackPanel><TextBlock Text="CPU TEMPERATURE" Style="{StaticResource Label}"/>
+              <TextBlock x:Name="TxtFanCpuT" Text="--" FontSize="30" FontWeight="Bold" Effect="{StaticResource GlowText}"/><TextBlock Text="ACPI thermal zone (approximate)" Style="{StaticResource Small}"/></StackPanel></Border>
+            <Border Style="{StaticResource Card}" Margin="5,0,5,10"><StackPanel><TextBlock Text="GPU TEMPERATURE" Style="{StaticResource Label}"/>
+              <TextBlock x:Name="TxtFanGpuT" Text="--" FontSize="30" FontWeight="Bold" Effect="{StaticResource GlowText}"/><TextBlock Text="NVIDIA sensor" Style="{StaticResource Small}"/></StackPanel></Border>
+            <Border Style="{StaticResource Card}" Margin="5,0,5,10"><StackPanel><TextBlock Text="GPU FAN" Style="{StaticResource Label}"/>
+              <TextBlock x:Name="TxtFanGpu" Text="--" FontSize="30" FontWeight="Bold" Effect="{StaticResource GlowText}"/><TextBlock x:Name="TxtFanGpuSub" Text="speed set by the GPU driver" Style="{StaticResource Small}"/></StackPanel></Border>
+          </UniformGrid>
+          <TextBlock Text="COOLING PROFILE" Style="{StaticResource H2}" Margin="0,4,0,10"/>
+          <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Margin="2,0,0,10" Text="Works on every PC: changes how hard Windows lets the CPU boost, which decides most of the heat and fan noise. Applies to your current power plan, plugged in and on battery."/>
+          <UniformGrid Columns="3" Margin="-5,0,-5,6">
+            <CheckBox x:Name="FanSilent" Style="{StaticResource Tile}"><StackPanel Margin="0,0,24,0">
+              <TextBlock Text="&#xE708;" FontFamily="{StaticResource Icons}" FontSize="20" Foreground="#FF4A62"/>
+              <TextBlock Text="Silent" FontSize="16" FontWeight="SemiBold" Margin="0,8,0,0"/>
+              <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="CPU capped at 80% and slows down before fans speed up. Quietest and coolest; for browsing and videos."/></StackPanel></CheckBox>
+            <CheckBox x:Name="FanCool" Style="{StaticResource Tile}"><StackPanel Margin="0,0,24,0">
+              <TextBlock Text="&#xE9CA;" FontFamily="{StaticResource Icons}" FontSize="20" Foreground="#FF4A62"/>
+              <TextBlock Text="Cool &amp; quiet" FontSize="16" FontWeight="SemiBold" Margin="0,8,0,0"/>
+              <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="Turbo boost off. Often 10-20 degrees cooler and much quieter for a small FPS loss. Great for hot laptops."/></StackPanel></CheckBox>
+            <CheckBox x:Name="FanPerf" Style="{StaticResource Tile}"><StackPanel Margin="0,0,24,0">
+              <TextBlock Text="&#xE945;" FontFamily="{StaticResource Icons}" FontSize="20" Foreground="#FF4A62"/>
+              <TextBlock Text="Performance" FontSize="16" FontWeight="SemiBold" Margin="0,8,0,0"/>
+              <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="Full boost, fans speed up first. Best for gaming. This is the Windows default."/></StackPanel></CheckBox>
+          </UniformGrid>
+          <TextBlock Text="FAN SPEED CONTROL" Style="{StaticResource H2}" Margin="0,8,0,10"/>
+          <Border Style="{StaticResource Card}" Padding="22,18"><StackPanel>
+            <TextBlock x:Name="TxtFanHow" TextWrapping="Wrap" Foreground="#C9C9CF"/>
+            <WrapPanel x:Name="FanApps" Margin="0,14,0,0"/>
+          </StackPanel></Border>
+          <StackPanel x:Name="ListFan"/>
+        </StackPanel>
+      </ScrollViewer>
+
       <ScrollViewer x:Name="PageTools" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
         <StackPanel Margin="32,6,32,28">
-          <TextBlock Text="Tool Downloads" Style="{StaticResource H1}"/>
-          <TextBlock Text="Trusted free tools for monitoring, testing and fixing your PC. Each button opens the official download page in your browser. Nothing is downloaded automatically." Style="{StaticResource Sub}" Margin="0,4,0,14"/>
+          <TextBlock Text="Tools &amp; Downloads" Style="{StaticResource H1}"/>
+          <TextBlock Text="Trusted tools and everyday apps, installed in one click from their official sources with winget (Windows' own package manager). Nothing installs until you click." Style="{StaticResource Sub}" Margin="0,4,0,16"/>
+          <Border Style="{StaticResource Card}" Padding="24,20" BorderBrush="#FF2E4A"><Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Border Width="64" Height="64" CornerRadius="16" Background="#1E1E22" Margin="0,0,20,0"><TextBlock Text="&#xE756;" FontFamily="{StaticResource Icons}" FontSize="28" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+              <TextBlock Text="FEATURED" Style="{StaticResource Label}"/>
+              <TextBlock Text="Chris Titus Tech WinUtil" FontSize="20" FontWeight="SemiBold" Foreground="White"/>
+              <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="The popular all-in-one Windows utility: install many apps at once, more tweaks, Windows Update settings and fixes. Opens in its own window; it is made by Chris Titus Tech, not Hype Tweaks."/></StackPanel>
+            <StackPanel Grid.Column="2" Margin="20,0,0,0" VerticalAlignment="Center" Width="170">
+              <Button x:Name="BtnWinUtil" Style="{StaticResource BtnBig}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE768;" FontFamily="{StaticResource Icons}" VerticalAlignment="Center" Margin="0,0,10,0"/><TextBlock Text="Launch"/></StackPanel></Button>
+              <Button x:Name="BtnWinUtilWeb" Content="About it" Style="{StaticResource Ghost}" Margin="0,8,0,0"/></StackPanel>
+          </Grid></Border>
+          <TextBlock Text="PC TOOLS" Style="{StaticResource H2}"/>
           <UniformGrid x:Name="ToolGrid" Columns="2" Margin="-5,0,-5,0"/>
+          <Grid Margin="0,10,0,4"><TextBlock Text="DOWNLOADS" Style="{StaticResource H2}" Margin="0"/>
+            <TextBlock x:Name="TxtDlState" Style="{StaticResource Small}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
+          <StackPanel x:Name="DlList"/>
         </StackPanel>
       </ScrollViewer>
 
@@ -2027,7 +2644,63 @@ $Xaml = @'
       <ScrollViewer x:Name="PageSettings" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
         <StackPanel Margin="32,6,32,28">
           <TextBlock Text="Settings" Style="{StaticResource H1}"/>
-          <TextBlock Text="Your license and how long it has left." Style="{StaticResource Sub}" Margin="0,4,0,0"/>
+          <TextBlock Text="Updates, startup, saved configs, backups and your license." Style="{StaticResource Sub}" Margin="0,4,0,0"/>
+
+          <TextBlock Text="UPDATES" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}" Padding="24,20"><Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Border Width="64" Height="64" CornerRadius="16" Background="#1E1E22" VerticalAlignment="Top" Margin="0,0,20,0">
+              <TextBlock x:Name="UpdStateIcon" Text="&#xE895;" FontFamily="{StaticResource Icons}" FontSize="28" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+            <StackPanel Grid.Column="1">
+              <TextBlock x:Name="TxtUpdVer" FontSize="22" FontWeight="SemiBold" Foreground="White"/>
+              <TextBlock x:Name="TxtAppUpd" Style="{StaticResource Small}" Margin="0,4,0,12"/>
+              <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBlock Text="Check for updates when Hype Tweaks opens" VerticalAlignment="Center"/>
+                <ToggleButton x:Name="SwAutoUpd" Grid.Column="1" Style="{StaticResource Switch}"/></Grid>
+            </StackPanel>
+            <StackPanel Grid.Column="2" Margin="20,0,0,0">
+              <Button x:Name="BtnAppUpdCheck" Content="Check for updates" Style="{StaticResource Btn}" Margin="0,0,0,8"/>
+              <Button x:Name="BtnChangelog" Content="All releases" Style="{StaticResource Ghost}" Margin="0"/>
+            </StackPanel>
+          </Grid></Border>
+
+          <TextBlock Text="GENERAL" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <Grid Margin="0,2,0,12"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <StackPanel><TextBlock Text="Start with Windows" FontWeight="SemiBold"/><TextBlock x:Name="TxtStartWin" Text="Opens Hype Tweaks minimized when you sign in, so timer resolution, colors and game boosts are active right away." Style="{StaticResource Small}"/></StackPanel>
+              <ToggleButton x:Name="SwStartWin" Grid.Column="1" Style="{StaticResource Switch}" VerticalAlignment="Center"/></Grid>
+            <Grid Margin="0,0,0,12"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <StackPanel><TextBlock Text="Daily restore point" FontWeight="SemiBold"/><TextBlock Text="Makes a Windows restore point once a day when the app opens (takes a few seconds in the background)." Style="{StaticResource Small}"/></StackPanel>
+              <ToggleButton x:Name="SwRestore" Grid.Column="1" Style="{StaticResource Switch}" VerticalAlignment="Center"/></Grid>
+            <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <StackPanel><TextBlock Text="Ask before applying a whole section" FontWeight="SemiBold"/><TextBlock Text="Shows what will change before Apply recommended and Optimize Now run." Style="{StaticResource Small}"/></StackPanel>
+              <ToggleButton x:Name="SwConfirm" Grid.Column="1" Style="{StaticResource Switch}" VerticalAlignment="Center"/></Grid>
+          </StackPanel></Border>
+
+          <Grid><TextBlock Text="CONFIGS" Style="{StaticResource H2}"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,0,8">
+              <Button x:Name="BtnCfgImport" Content="Import file" Style="{StaticResource Ghost}" Padding="12,6"/>
+              <Button x:Name="BtnCfgSave" Content="Save current setup" Style="{StaticResource Btn}" Padding="12,6" Margin="0"/></StackPanel></Grid>
+          <TextBlock Text="A config is a snapshot of which tweaks are on. Save one before experimenting, keep one per game, or share the file with a friend." Style="{StaticResource Small}" Margin="2,0,0,10"/>
+          <StackPanel x:Name="CfgList"/>
+
+          <TextBlock Text="DATA &amp; BACKUPS" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <TextBlock x:Name="TxtDataInfo" Style="{StaticResource Small}" Margin="0,0,0,12"/>
+            <WrapPanel>
+              <Button x:Name="BtnOpenData" Content="Open data folder" Style="{StaticResource Ghost}" Margin="0,0,8,8"/>
+              <Button x:Name="BtnUndoAll" Content="Undo every tweak" Style="{StaticResource Danger}" Margin="0,0,8,8"/>
+              <Button x:Name="BtnResetApp" Content="Reset app settings" Style="{StaticResource Danger}" Margin="0,0,8,8"/>
+            </WrapPanel>
+          </StackPanel></Border>
+
+          <TextBlock Text="ABOUT" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel><TextBlock x:Name="TxtAbout" FontWeight="SemiBold"/><TextBlock Text="Every change is backed up and can be undone. Made for gamers who want a faster, quieter Windows." Style="{StaticResource Small}"/></StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+              <Button x:Name="BtnGitHub" Content="GitHub" Style="{StaticResource Ghost}"/>
+              <Button x:Name="BtnReport" Content="Report a problem" Style="{StaticResource Ghost}" Margin="0"/></StackPanel>
+          </Grid></Border>
           <TextBlock Text="LICENSE" Style="{StaticResource H2}"/>
           <Border Style="{StaticResource Card}" Padding="24,20"><Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -2037,7 +2710,8 @@ $Xaml = @'
             <StackPanel Grid.Column="1">
               <Border x:Name="LicBadge" CornerRadius="6" Padding="9,2" HorizontalAlignment="Left"><TextBlock x:Name="LicType" FontSize="11" FontWeight="Bold"/></Border>
               <TextBlock x:Name="LicLeft" FontSize="32" FontWeight="SemiBold" Foreground="White" Margin="0,6,0,0"/>
-              <TextBlock x:Name="LicUntil" Style="{StaticResource Small}" Margin="0,2,0,14"/>
+              <TextBlock x:Name="LicUntil" Style="{StaticResource Small}" Margin="0,2,0,4"/>
+              <TextBlock x:Name="LicPc" Style="{StaticResource Small}" Margin="0,0,0,14" FontFamily="Cascadia Mono, Consolas" FontSize="11.5"/>
               <ProgressBar x:Name="LicBar" Style="{StaticResource Bar}"/>
             </StackPanel>
             <Button x:Name="BtnChangeKey" Grid.Column="2" Content="Change key" Style="{StaticResource Ghost}" VerticalAlignment="Top" Margin="20,0,0,0"/>
@@ -2066,9 +2740,39 @@ $Xaml = @'
       </ScrollViewer>
     </Grid>
 
-    <Border Grid.Row="2" Grid.Column="1" BorderBrush="#2E1218" BorderThickness="0,1,0,0">
+    <Border Grid.Row="2" Grid.Column="1" BorderBrush="#232327" BorderThickness="0,1,0,0">
       <TextBlock x:Name="TxtStatus" Margin="32,0" VerticalAlignment="Center" Foreground="#85858D" FontSize="12" Text="Ready." TextTrimming="CharacterEllipsis"/>
     </Border>
+
+    <Grid x:Name="UpdOverlay" Grid.ColumnSpan="2" Grid.RowSpan="3" Visibility="Collapsed" Background="#C0000000">
+      <Border x:Name="UpdCard" Width="470" HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="22" BorderBrush="#FF2E4A" BorderThickness="1" Padding="32,28" RenderTransformOrigin="0.5,0.5" Opacity="0">
+        <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#1C0C10" Offset="0"/><GradientStop Color="#101012" Offset="0.55"/></LinearGradientBrush></Border.Background>
+        <Border.RenderTransform><TransformGroup><ScaleTransform x:Name="UpdScale" ScaleX="0.8" ScaleY="0.8"/><TranslateTransform x:Name="UpdShift" Y="30"/></TransformGroup></Border.RenderTransform>
+        <Border.Effect><DropShadowEffect Color="#FF1F3D" BlurRadius="70" ShadowDepth="0" Opacity="0.5"/></Border.Effect>
+        <StackPanel>
+          <Grid Width="104" Height="104" HorizontalAlignment="Center">
+            <Ellipse Stroke="#FF2E4A" StrokeThickness="2.5" StrokeDashArray="3 4" RenderTransformOrigin="0.5,0.5" Opacity="0.8"><Ellipse.RenderTransform><RotateTransform x:Name="UpdRot"/></Ellipse.RenderTransform></Ellipse>
+            <Border x:Name="UpdIcon" Width="74" Height="74" CornerRadius="37" Background="{StaticResource AccentBrush}" Effect="{StaticResource Glow}" RenderTransformOrigin="0.5,0.5">
+              <Border.RenderTransform><ScaleTransform x:Name="UpdIconSc" ScaleX="0" ScaleY="0"/></Border.RenderTransform>
+              <TextBlock Text="&#xE896;" FontFamily="{StaticResource Icons}" FontSize="32" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+          </Grid>
+          <TextBlock Text="UPDATE AVAILABLE" HorizontalAlignment="Center" Margin="0,18,0,0" FontSize="11.5" FontWeight="Bold" Foreground="#FF4A62" Effect="{StaticResource GlowText}"/>
+          <TextBlock x:Name="UpdTitle" HorizontalAlignment="Center" FontSize="28" FontWeight="Bold" Foreground="White" Margin="0,4,0,0"/>
+          <TextBlock x:Name="UpdFrom" HorizontalAlignment="Center" Style="{StaticResource Small}" Margin="0,2,0,0"/>
+          <Border Background="#0A0A0B" BorderBrush="#232327" BorderThickness="1" CornerRadius="12" Padding="16,12" Margin="0,18,0,0">
+            <StackPanel><TextBlock Text="WHAT'S NEW" Style="{StaticResource Label}" Margin="0,0,0,6"/>
+              <ScrollViewer MaxHeight="150" VerticalScrollBarVisibility="Auto"><TextBlock x:Name="UpdNotes" Style="{StaticResource Small}" Foreground="#C9C9CF" LineHeight="19"/></ScrollViewer></StackPanel>
+          </Border>
+          <StackPanel x:Name="UpdProgBox" Visibility="Collapsed" Margin="0,18,0,0">
+            <ProgressBar x:Name="UpdProg" Style="{StaticResource Bar}" Height="8"/>
+            <TextBlock x:Name="UpdProgTxt" Style="{StaticResource Small}" HorizontalAlignment="Center" Margin="0,8,0,0"/>
+          </StackPanel>
+          <Button x:Name="BtnUpdNow" Style="{StaticResource BtnBig}" Margin="0,22,0,0">
+            <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE896;" FontFamily="{StaticResource Icons}" VerticalAlignment="Center" Margin="0,0,10,0"/><TextBlock x:Name="TxtUpdNow" Text="Update now"/></StackPanel></Button>
+          <Button x:Name="BtnUpdLater" Content="Later" Style="{StaticResource Ghost}" Margin="0,10,0,0" Padding="16,10"/>
+        </StackPanel>
+      </Border>
+    </Grid>
   </Grid>
 </Window>
 '@
@@ -2080,6 +2784,76 @@ $Window.Dispatcher.Add_UnhandledException({
     $e.Handled = $true   # one failing button or timer must not close the app
     try { Set-Status "Something went wrong: $($e.Exception.Message)" $true } catch { }
 })
+# ---------------------------------------------------------------- popups: dark card that pops in (replaces the plain Windows boxes)
+# Show-Dialog 'Title' 'Text' @('Revoke', 'Cancel') 'danger'  -> the button clicked ($null for Esc / X). First button is the main one.
+# -InputText 'default' adds a text box; its text is in $DialogInput afterwards. Kinds: info, question, warn, danger, success.
+function Show-Dialog([string]$Title, [string]$Text, [string[]]$Buttons = @('OK'), [string]$Kind = 'info', [string]$InputText = $null, [switch]$Secret) {
+    $k = @{ info = 'E946', '#9A9AA2'; question = 'E9CE', '#7C9CFF'; warn = 'E7BA', '#FFB648'; danger = 'E74D', '#FF2E4A'; success = 'E73E', '#3DDC97' }[$Kind]
+    if (-not $k) { $k = 'E946', '#9A9AA2' }
+    $esc = { param($t) [Security.SecurityElement]::Escape(("$t" -replace '[\x00-\x08\x0B\x0C\x0E-\x1F]')) }
+    $btnXaml = for ($i = $Buttons.Count - 1; $i -ge 0; $i--) {
+        $main = $i -eq 0; $bg = if ($main) { if ($Kind -eq 'danger') { '#E0223D' } else { '#FF2E4A' } } else { '#1C1C20' }
+        "<Button x:Name='B$i' Content='$(& $esc $Buttons[$i])' Margin='8,0,0,0' Padding='18,9' Foreground='$(if ($main) { 'White' } else { '#DDE1EA' })' Cursor='Hand' FontWeight='SemiBold' Tag='$bg'>
+          <Button.Template><ControlTemplate TargetType='Button'><Border x:Name='Bd' Background='$bg' CornerRadius='9' Padding='{TemplateBinding Padding}' BorderBrush='$(if ($main) { 'Transparent' } else { '#2E2E33' })' BorderThickness='1'><ContentPresenter HorizontalAlignment='Center'/></Border>
+          <ControlTemplate.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter TargetName='Bd' Property='Effect'><Setter.Value><DropShadowEffect Color='$(if ($main) { $bg } else { '#000000' })' BlurRadius='18' ShadowDepth='0' Opacity='0.7'/></Setter.Value></Setter></Trigger>
+          <Trigger Property='IsPressed' Value='True'><Setter TargetName='Bd' Property='Opacity' Value='0.8'/></Trigger></ControlTemplate.Triggers></ControlTemplate></Button.Template></Button>" }
+    $box = if ($null -ne $InputText) { "<Border Background='#0B0B0D' BorderBrush='#2E2E33' BorderThickness='1' CornerRadius='9' Margin='0,16,0,0' Padding='10,0'>$(if ($Secret) { "<PasswordBox x:Name='Inp' Height='38' Background='Transparent' BorderThickness='0' Foreground='White' CaretBrush='White' VerticalContentAlignment='Center'/>" } else { "<TextBox x:Name='Inp' Height='38' Background='Transparent' BorderThickness='0' Foreground='White' CaretBrush='White' VerticalContentAlignment='Center' Text='$(& $esc $InputText)'/>" })</Border>" } else { '' }
+    $x = @"
+<Window xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'
+  WindowStyle='None' AllowsTransparency='True' Background='#99000000' ShowInTaskbar='False' ResizeMode='NoResize' FontFamily='Segoe UI Variable Text, Segoe UI' FontSize='13.5'>
+ <Border x:Name='Card' Width='470' HorizontalAlignment='Center' VerticalAlignment='Center' Background='#121214' CornerRadius='16' BorderBrush='$($k[1])' BorderThickness='1' Padding='26,24' Opacity='0' RenderTransformOrigin='0.5,0.5'>
+  <Border.RenderTransform><ScaleTransform x:Name='Sc' ScaleX='0.86' ScaleY='0.86'/></Border.RenderTransform>
+  <Border.Effect><DropShadowEffect Color='$($k[1])' BlurRadius='40' ShadowDepth='0' Opacity='0.35'/></Border.Effect>
+  <StackPanel>
+   <StackPanel Orientation='Horizontal'>
+    <Border x:Name='Ico' Width='40' Height='40' CornerRadius='20' Background='#22$($k[1].Substring(1))' RenderTransformOrigin='0.5,0.5'><Border.RenderTransform><ScaleTransform x:Name='IcoSc' ScaleX='0' ScaleY='0'/></Border.RenderTransform>
+     <TextBlock Text='&#x$($k[0]);' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='18' Foreground='$($k[1])' HorizontalAlignment='Center' VerticalAlignment='Center'/></Border>
+    <TextBlock Text='$(& $esc $Title)' FontSize='18' FontWeight='SemiBold' Foreground='White' VerticalAlignment='Center' Margin='14,0,0,0' TextWrapping='Wrap' MaxWidth='360'/>
+   </StackPanel>
+   <TextBlock Text='$(& $esc $Text)' Foreground='#B4B4BC' TextWrapping='Wrap' Margin='0,14,0,0' LineHeight='20'/>
+   $box
+   <StackPanel Orientation='Horizontal' HorizontalAlignment='Right' Margin='0,22,0,0'>$($btnXaml -join '')</StackPanel>
+  </StackPanel>
+ </Border>
+</Window>
+"@
+    $d = [Windows.Markup.XamlReader]::Parse($x)
+    $own = if ($Window -and $Window.IsVisible) { $Window }
+    if ($own) { $d.Owner = $own; $d.WindowStartupLocation = 'Manual'; $d.Left = $own.Left; $d.Top = $own.Top; $d.Width = $own.ActualWidth; $d.Height = $own.ActualHeight }
+    else { $d.WindowStartupLocation = 'CenterScreen'; $d.Width = 560; $d.SizeToContent = 'Height'; $d.Background = 'Transparent' }
+    $script:DialogResultText = $null
+    for ($i = 0; $i -lt $Buttons.Count; $i++) {
+        $b = $d.FindName("B$i"); $b.Tag = $Buttons[$i]
+        $b.Add_Click({ $script:DialogResultText = $this.Tag; $inp = $this.Tag; $w = [Windows.Window]::GetWindow($this); $box = $w.FindName('Inp')
+            if ($box) { $script:DialogInput = if ($box -is [Windows.Controls.PasswordBox]) { $box.Password } else { $box.Text } }
+            $w.Close() })
+    }
+    $d.Add_KeyDown({ if ($_.Key -eq 'Escape') { $this.Close() } elseif ($_.Key -eq 'Return') { $this.FindName('B0').RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Button]::ClickEvent))) } })
+    $d.Add_MouseLeftButtonDown({ if ($_.OriginalSource -eq $this) { $this.Close() } })   # click outside the card = cancel
+    $d.Add_Loaded({
+        $card = $this.FindName('Card'); $ease = New-Object Windows.Media.Animation.BackEase -Property @{ EasingMode = 'EaseOut'; Amplitude = 0.45 }
+        $grow = New-Object Windows.Media.Animation.DoubleAnimation 1, ([TimeSpan]::FromMilliseconds(320)); $grow.EasingFunction = $ease
+        $this.FindName('Sc').BeginAnimation([Windows.Media.ScaleTransform]::ScaleXProperty, $grow); $this.FindName('Sc').BeginAnimation([Windows.Media.ScaleTransform]::ScaleYProperty, $grow)
+        $card.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Object Windows.Media.Animation.DoubleAnimation 1, ([TimeSpan]::FromMilliseconds(180))))
+        $pop = New-Object Windows.Media.Animation.DoubleAnimation 1, ([TimeSpan]::FromMilliseconds(520)); $pop.BeginTime = [TimeSpan]::FromMilliseconds(120)
+        $pop.EasingFunction = New-Object Windows.Media.Animation.ElasticEase -Property @{ EasingMode = 'EaseOut'; Oscillations = 1; Springiness = 4 }
+        $this.FindName('IcoSc').BeginAnimation([Windows.Media.ScaleTransform]::ScaleXProperty, $pop); $this.FindName('IcoSc').BeginAnimation([Windows.Media.ScaleTransform]::ScaleYProperty, $pop)
+        $box = $this.FindName('Inp'); if ($box) { [void]$box.Focus() } else { [void]$this.FindName('B0').Focus() }
+    })
+    [void]$d.ShowDialog()
+    $script:DialogResultText
+}
+
+
+# ---------------------------------------------------------------- app settings (Settings page switches)
+$SettingsFile = Join-Path $DataDir 'settings.json'
+$AppSettings = @{ AutoUpdate = $true; Restore = $true; Confirm = $false }
+if (Test-Path $SettingsFile) { try { (Get-Content $SettingsFile -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $AppSettings[$_.Name] = $_.Value } } catch { } }
+function Set-AppSetting([string]$Name, $Value) {
+    $AppSettings[$Name] = $Value
+    New-Item $DataDir -ItemType Directory -Force | Out-Null; $AppSettings | ConvertTo-Json | Set-Content $SettingsFile
+}
+
 $ui = @{}
 foreach ($node in $xml.SelectNodes('//*[@*[local-name()="Name"]]')) {
     $n = ($node.Attributes | Where-Object LocalName -eq 'Name' | Select-Object -First 1).Value
@@ -2097,8 +2871,8 @@ function New-Card([string]$Title, [string]$Desc, [string[]]$Tags, $Control) {
         "<Border Background='$($c[0])' CornerRadius='6' Padding='7,1' Margin='8,0,0,0' VerticalAlignment='Center'><TextBlock Text='$(ConvertTo-XmlText $_)' FontSize='10.5' FontWeight='SemiBold' Foreground='$($c[1])'/></Border>"
     }) -join ''
     $x = @"
-<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Background='#120809' CornerRadius='12' Padding='20,15' Margin='0,0,0,10' BorderThickness='1'>
- <Border.Style><Style TargetType='Border'><Setter Property='BorderBrush' Value='#2E1218'/><Style.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter Property='BorderBrush' Value='#FF2E4A'/><Setter Property='Effect'><Setter.Value><DropShadowEffect Color='#FF1F3D' BlurRadius='22' ShadowDepth='0' Opacity='0.7'/></Setter.Value></Setter></Trigger></Style.Triggers></Style></Border.Style>
+<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Background='#111113' CornerRadius='12' Padding='20,15' Margin='0,0,0,10' BorderThickness='1'>
+ <Border.Style><Style TargetType='Border'><Setter Property='BorderBrush' Value='#232327'/><Style.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter Property='BorderBrush' Value='#FF2E4A'/><Setter Property='Effect'><Setter.Value><DropShadowEffect Color='#FF1F3D' BlurRadius='22' ShadowDepth='0' Opacity='0.7'/></Setter.Value></Setter></Trigger></Style.Triggers></Style></Border.Style>
  <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width='Auto'/></Grid.ColumnDefinitions>
   <Border x:Name='Strip' Grid.ColumnSpan='2' Width='3' CornerRadius='2' HorizontalAlignment='Left' Margin='-20,0,0,0' Background='#FF2E4A' Visibility='Hidden'><Border.Effect><DropShadowEffect Color='#FF1F3D' BlurRadius='12' ShadowDepth='0'/></Border.Effect></Border>
   <StackPanel Margin='0,0,20,0' VerticalAlignment='Center'>
@@ -2123,7 +2897,7 @@ function Set-Status([string]$Msg, [bool]$IsError = $false) {
     $ui.TxtStatus.Foreground = if ($IsError) { '#FF7A8F' } else { '#9A9AA2' }
 }
 function Set-Busy([bool]$On, [string]$Msg) {
-    foreach ($b in 'BtnOptimize', 'BtnRestore', 'BtnClean', 'BtnScan', 'BtnPing', 'BtnDnsBench') { $ui[$b].IsEnabled = -not $On }
+    foreach ($b in 'BtnOptimize', 'BtnRestore', 'BtnPing', 'BtnDnsBench') { $ui[$b].IsEnabled = -not $On }
     if ($Msg) { Set-Status $Msg }
     $Window.Cursor = if ($On) { [Windows.Input.Cursors]::AppStarting } else { $null }
 }
@@ -2250,9 +3024,14 @@ function Show-AutoClean {
 # benchmark: results are kept so the first run stays the "before" baseline
 $BenchFile = Join-Path $DataDir 'bench.json'
 $BenchWork = {
-    $lat = [HT.Native]::SleepLatency(300) | Sort-Object
-    $cpu = (1..5 | ForEach-Object { [HT.Native]::CpuScore(300) } | Sort-Object)[2]   # median of 5
-    $p = New-Object Net.NetworkInformation.Ping; $pings = @()
+    param($Prog)   # synchronized hashtable; .Stage tells the UI which test is running
+    $step = { param($n) if ($Prog) { $Prog.Stage = $n } }
+    & $step 0; $lat = [HT.Native]::SleepLatency(300) | Sort-Object
+    & $step 1; $cpu = (1..5 | ForEach-Object { [HT.Native]::CpuScore(300) } | Sort-Object)[2]   # median of 5
+    & $step 2; $cpuN = [HT.Native]::CpuMulti(1500)
+    & $step 3; $mem = [HT.Native]::MemBandwidth(1000); [GC]::Collect()
+    & $step 4; $disk = [HT.Native]::DiskSpeed((Join-Path $env:TEMP "hypetweaks-disk-$PID.bin"), 256)
+    & $step 5; $p = New-Object Net.NetworkInformation.Ping; $pings = @()
     for ($i = 0; $i -lt 20; $i++) { try { $r = $p.Send('1.1.1.1', 1000); if ($r.Status -eq 'Success') { $pings += [int]$r.RoundtripTime } } catch { }; Start-Sleep -Milliseconds 100 }
     $j = 0; for ($i = 1; $i -lt $pings.Count; $i++) { $j += [math]::Abs($pings[$i] - $pings[$i - 1]) }
     [pscustomobject]@{
@@ -2262,7 +3041,12 @@ $BenchWork = {
         Cpu = [math]::Round($cpu, 1)
         Ping = $(if ($pings) { [math]::Round(($pings | Measure-Object -Average).Average, 1) } else { $null })
         Jitter = $(if ($pings.Count -gt 1) { [math]::Round($j / ($pings.Count - 1), 1) } else { $null })
+        CpuN = [math]::Round($cpuN)
+        Mem = [math]::Round($mem, 1)
+        DiskR = $(if ($disk[1] -gt 0) { [math]::Round($disk[1]) } else { $null })
+        DiskW = $(if ($disk[0] -gt 0) { [math]::Round($disk[0]) } else { $null })
     } | ConvertTo-Json -Compress
+    & $step 6
 }
 function Read-Bench { if (Test-Path $BenchFile) { @(Get-Content $BenchFile -Raw | ConvertFrom-Json | ForEach-Object { $_ }) } else { @() } }   # ForEach unrolls: PS 5.1 returns a JSON array as one object
 function Format-Bench($Runs) {
@@ -2270,7 +3054,9 @@ function Format-Bench($Runs) {
     $b = $Runs[0]; $l = $Runs[-1]
     $rows = @(
         @('Wake-up latency (avg)', 'LatAvg', 'ms', $false), @('Wake-up latency (worst 1%)', 'LatP99', 'ms', $false),
-        @('CPU score (single core)', 'Cpu', '', $true), @('Ping to 1.1.1.1', 'Ping', 'ms', $false), @('Network jitter', 'Jitter', 'ms', $false))
+        @('CPU score (single core)', 'Cpu', '', $true), @('CPU score (all cores)', 'CpuN', '', $true), @('Memory speed', 'Mem', 'GB/s', $true),
+        @('Disk read', 'DiskR', 'MB/s', $true), @('Disk write', 'DiskW', 'MB/s', $true),
+        @('Ping to 1.1.1.1', 'Ping', 'ms', $false), @('Network jitter', 'Jitter', 'ms', $false))
     $out = @('{0,-28}{1,14}{2,14}{3,12}' -f '', 'Baseline', 'Latest', 'Change')
     $out += '{0,-28}{1,14}{2,14}' -f '', $b.Date.Split(' ')[0], $l.Date.Split(' ')[0]
     $out += '-' * 68
@@ -2281,12 +3067,102 @@ function Format-Bench($Runs) {
             $better = if ($r[3]) { $pct -gt 0 } else { $pct -lt 0 }
             $chg = '{0:+0;-0;0}% {1}' -f $pct, $(if ([math]::Abs($pct) -lt 3) { '~' } elseif ($better) { 'better' } else { 'worse' })
         }
-        $out += '{0,-28}{1,14}{2,14}{3,12}' -f $r[0], "$bv $($r[2])", "$lv $($r[2])", $chg
+        $out += '{0,-28}{1,14}{2,14}{3,12}' -f $r[0], $(if ($null -ne $bv) { "$bv $($r[2])" } else { '-' }), $(if ($null -ne $lv) { "$lv $($r[2])" } else { '-' }), $chg
     }
     $out += ''
     $out += "$($Runs.Count) run(s) recorded. Changes under 3% are within normal run-to-run noise."
     $out -join "`r`n"
 }
+
+# Points per test: 1000 = a fast 2025-2026 gaming PC (Ref); capped at 1500. Sqrt softens the huge spread of disks and pings.
+$BenchParts = @(
+    @{ K = 'LatAvg'; L = 'Wake-up latency'; U = 'ms'; Up = $false; Ref = 1.1; D = 2; Tip = 'Turn on Timer resolution (Performance page) and the Hype Tweaks power plan.' }
+    @{ K = 'Cpu'; L = 'Single core'; U = 'pts'; Up = $true; Ref = 80; D = 1; Tip = 'Use the Hype Tweaks power plan and check the CPU is not running hot (Fans page).' }
+    @{ K = 'CpuN'; L = 'All cores'; U = 'pts'; Up = $true; Ref = 500; D = 0; Tip = 'Close background apps (Task Manager) and use the Hype Tweaks power plan.' }
+    @{ K = 'Mem'; L = 'Memory'; U = 'GB/s'; Up = $true; Ref = 60; D = 1; Tip = 'Turn on XMP / EXPO in the BIOS so your RAM runs at its rated speed.' }
+    @{ K = 'DiskR'; L = 'Disk read'; U = 'MB/s'; Up = $true; Ref = 5000; D = 0; Sqrt = $true; Tip = 'Keep games on an NVMe SSD and leave 15% of it free (Cleaner).' }
+    @{ K = 'DiskW'; L = 'Disk write'; U = 'MB/s'; Up = $true; Ref = 4000; D = 0; Sqrt = $true; Tip = 'Keep games on an NVMe SSD and leave 15% of it free (Cleaner).' }
+    @{ K = 'Ping'; L = 'Ping'; U = 'ms'; Up = $false; Ref = 15; D = 0; Sqrt = $true; Tip = 'Use a cable instead of Wi-Fi and try the Network tweaks.' }
+    @{ K = 'Jitter'; L = 'Jitter'; U = 'ms'; Up = $false; Ref = 2; D = 1; Sqrt = $true; Tip = 'Use a cable instead of Wi-Fi and stop downloads while playing.' })
+function Get-BenchPoints($Run, $P) {
+    $v = $Run.($P.K); if ($null -eq $v -or ($P.Up -and $v -le 0)) { return $null }
+    $x = if ($P.Up) { $v / $P.Ref } else { $P.Ref / [math]::Max([double]$v, $P.Ref / 2.25) }
+    if ($P.Sqrt) { $x = [math]::Sqrt($x) }
+    [int][math]::Min(1500, 1000 * $x)
+}
+function Get-BenchTotal($Run, $Keys) {   # average over the tests both runs have, so old runs (fewer tests) still compare fairly
+    $pts = @($BenchParts | Where-Object { -not $Keys -or $_.K -in $Keys } | ForEach-Object { Get-BenchPoints $Run $_ } | Where-Object { $null -ne $_ })
+    if ($pts) { [int]($pts | Measure-Object -Average).Average }
+}
+function Get-BenchGrade([int]$S) { if ($S -ge 950) { 'S' } elseif ($S -ge 800) { 'A' } elseif ($S -ge 600) { 'B' } elseif ($S -ge 400) { 'C' } else { 'D' } }
+function Show-Bench($Runs, [switch]$Animate) {
+    $ui.TxtBenchOut.Text = Format-Bench $Runs
+    $ui.BenchTiles.Children.Clear()
+    if (-not $Runs) { $ui.BenchResult.Visibility = 'Collapsed'; return }
+    $b = $Runs[0]; $l = $Runs[-1]; $total = Get-BenchTotal $l
+    $ui.BenchResult.Visibility = 'Visible'; $ui.TxtBenchScore.Text = "$total"; $ui.TxtGrade.Text = Get-BenchGrade $total
+    $common = @($BenchParts | Where-Object { $null -ne (Get-BenchPoints $b $_) -and $null -ne (Get-BenchPoints $l $_) } | ForEach-Object { $_.K })
+    $ui.TxtBenchCmp.Text = if ($Runs.Count -lt 2) { "Baseline saved ($($l.Date)). Tweak, restart, then race again to compare." } else {
+        $bt = Get-BenchTotal $b $common; $lt = Get-BenchTotal $l $common; $d = $lt - $bt
+        "$(if ($d -gt 0) { "+$d points" } elseif ($d -lt 0) { "$d points" } else { 'Same score' }) compared with your baseline ($($b.Date)). Ran $($Runs.Count) times." }
+    $weak = $BenchParts | Where-Object { $null -ne (Get-BenchPoints $l $_) } | Sort-Object { Get-BenchPoints $l $_ } | Select-Object -First 1
+    $ui.TxtBenchTip.Text = if ($weak -and (Get-BenchPoints $l $weak) -lt 800) { "Weakest spot: $($weak.L.ToLower()). $($weak.Tip)" } else { 'No weak spots. Nice machine.' }
+    foreach ($p in $BenchParts) {
+        $pts = Get-BenchPoints $l $p; if ($null -eq $pts) { continue }
+        $v = [math]::Round([double]$l.($p.K), $p.D); $chg = ''; $chgColor = '#9A9AA2'
+        $bp = Get-BenchPoints $b $p
+        if ($Runs.Count -gt 1 -and $null -ne $bp -and $bp -gt 0) {
+            $pct = 100 * ($pts - $bp) / $bp
+            $chg = if ([math]::Abs($pct) -lt 3) { 'about the same' } else { '{0:+0;-0}% vs baseline' -f $pct }
+            $chgColor = if ([math]::Abs($pct) -lt 3) { '#9A9AA2' } elseif ($pct -gt 0) { '#3DDC97' } else { '#FF4A62' }
+        }
+        $w = [math]::Round(100 * [math]::Min($pts, 1500) / 1500)
+        $ui.BenchTiles.Children.Add([Windows.Markup.XamlReader]::Parse(@"
+<Grid Margin="6" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+  <Border CornerRadius="16" Background="#2A2A2F" Margin="5,5,-5,-5"/>
+  <Border CornerRadius="16" Background="#151517" BorderBrush="#3A3A40" BorderThickness="2.5" Padding="14,12"><StackPanel>
+    <TextBlock Text="$(ConvertTo-XmlText $p.L.ToUpper())" Foreground="#9A9AA2" FontSize="11" FontWeight="Bold"/>
+    <TextBlock FontFamily="Segoe UI Black" FontSize="22" Foreground="White"><Run Text="$v"/><Run Text=" $($p.U)" FontSize="12" Foreground="#9A9AA2"/></TextBlock>
+    <Grid Height="10" Margin="0,8,0,4"><Grid.ColumnDefinitions><ColumnDefinition Width="$w*"/><ColumnDefinition Width="$(100 - $w)*"/></Grid.ColumnDefinitions>
+      <Border Grid.ColumnSpan="2" CornerRadius="5" Background="#232327"/><Border CornerRadius="5" Background="#FF2E4A"/></Grid>
+    <TextBlock Foreground="#C9C9CF" FontSize="11.5"><Run Text="$pts pts" FontWeight="Bold"/><Run Text="$(if ($chg) { "  $([char]0xB7)  " })"/><Run Text="$chg" Foreground="$chgColor"/></TextBlock>
+  </StackPanel></Border>
+</Grid>
+"@)) | Out-Null
+    }
+    if ($Animate) {
+        $e = New-Object Windows.Media.Animation.ElasticEase -Property @{ Oscillations = 2; Springiness = 3 }
+        $a = New-Object Windows.Media.Animation.DoubleAnimation 0, 1, ([TimeSpan]::FromMilliseconds(900)); $a.EasingFunction = $e
+        $ui.GradeSc.BeginAnimation([Windows.Media.ScaleTransform]::ScaleXProperty, $a); $ui.GradeSc.BeginAnimation([Windows.Media.ScaleTransform]::ScaleYProperty, $a)
+    }
+}
+$BenchStages = 'latency', 'single-core speed', 'all cores', 'memory', 'disk', 'network'
+$script:BenchProg = [hashtable]::Synchronized(@{ Stage = -1 }); $script:BenchShown = -1
+function Set-BenchStage([int]$N) {
+    if ($N -eq $script:BenchShown) { return }; $script:BenchShown = $N
+    for ($i = 0; $i -lt 6; $i++) {
+        $c = $ui["BStage$i"]
+        $look = if ($N -lt 0) { '#151517', '#3A3A40', '#7A7A82' } elseif ($i -lt $N) { '#FF2E4A', '#FFFFFF', '#FFFFFF' } elseif ($i -eq $N) { '#26262A', '#FF2E4A', '#FF4A62' } else { '#151517', '#3A3A40', '#7A7A82' }
+        $c.Background = $look[0]; $c.BorderBrush = $look[1]; $c.Child.Foreground = $look[2]
+    }
+    $x = if ($N -lt 0) { 0 } else { [math]::Max(0, $ui.BenchTrack.ActualWidth - 170) * $N / 6 }
+    $a = New-Object Windows.Media.Animation.DoubleAnimation $x, ([TimeSpan]::FromMilliseconds($(if ($N -lt 0) { 1 } else { 800 })))
+    $a.EasingFunction = New-Object Windows.Media.Animation.BackEase -Property @{ Amplitude = 0.4; EasingMode = 'EaseOut' }
+    $ui.BenchCarX.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $a)
+    if ($N -ge 0 -and $N -lt 6) { $ui.TxtBenchStage.Text = "Stage $($N + 1) of 6: testing $($BenchStages[$N])..." }
+}
+function Set-CarDriving([bool]$On) {
+    $props = @(@($ui.WheelA, [Windows.Media.RotateTransform]::AngleProperty, 0, 360, 450, $false), @($ui.WheelB, [Windows.Media.RotateTransform]::AngleProperty, 0, 360, 450, $false),
+               @($ui.BenchCarY, [Windows.Media.TranslateTransform]::YProperty, 0, -3, 140, $true), @($ui.BenchSpeed, [Windows.UIElement]::OpacityProperty, 0.2, 0.9, 200, $true))
+    foreach ($p in $props) {
+        if (-not $On) { $p[0].BeginAnimation($p[1], $null); continue }
+        $a = New-Object Windows.Media.Animation.DoubleAnimation $p[2], $p[3], ([TimeSpan]::FromMilliseconds($p[4]))
+        $a.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever; $a.AutoReverse = $p[5]
+        $p[0].BeginAnimation($p[1], $a)
+    }
+}
+$BenchTimer = New-Object Windows.Threading.DispatcherTimer; $BenchTimer.Interval = [TimeSpan]::FromMilliseconds(120)
+$BenchTimer.Add_Tick({ Set-BenchStage $script:BenchProg.Stage })
 
 function Get-PlanName { $m = [regex]::Match((powercfg /getactivescheme | Out-String), '\((.+)\)'); if ($m.Success) { $m.Groups[1].Value } else { 'Unknown' } }
 function Update-Score {
@@ -2322,7 +3198,7 @@ function Invoke-TweakSet($Set) {
     if ($restart) { $msg += ' Restart your PC to finish applying them.' }
     if ($fail) {
         Set-Status "$msg $($fail.Count) failed." $true
-        [void][Windows.MessageBox]::Show(($fail -join "`n`n"), $AppName, 'OK', 'Warning')
+        [void](Show-Dialog $AppName ($fail -join "`n`n") @('OK') 'warn')
     } else { Set-Status $msg }
 }
 
@@ -2353,10 +3229,10 @@ function Invoke-Profile([string]$Name) {
     $label = if ($Name -eq 'Default') { 'Windows default' } else { $Profiles[$Name].Title }
     $q = "Switch to the $label profile?`n`n$($set.Count) setting(s) will be turned on and $($off.Count) put back to how they were." +
          "`n`nYour network connection drops for a few seconds while adapter settings change."
-    if ([Windows.MessageBox]::Show($q, $AppName, 'YesNo', 'Question') -ne 'Yes') { return }
+    if ((Show-Dialog $AppName $q @('Yes', 'No') 'question') -ne 'Yes') { return }
     $fail = @(); foreach ($t in $off) { try { Undo-Tweak $t } catch { $fail += "$($t.Title): $($_.Exception.Message)" } }
     Invoke-TweakSet $set
-    if ($fail) { [void][Windows.MessageBox]::Show(($fail -join "`n`n"), $AppName, 'OK', 'Warning') }
+    if ($fail) { [void](Show-Dialog $AppName ($fail -join "`n`n") @('OK') 'warn') }
     New-Item $DataDir -ItemType Directory -Force | Out-Null; Set-Content $ProfileFile $Name
     Show-Profiles
 }
@@ -2444,7 +3320,7 @@ $VramTotal = (Get-ItemProperty 'HKLM:\SYSTEM\ControlSet001\Control\Class\{4d36e9
 $Mon = [ordered]@{}
 function New-MonTile($Key, $Label) {
     $x = @"
-<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Background='#120809' CornerRadius='12' Padding='18,14,18,12' Margin='0,0,10,10' BorderBrush='#2E1218' BorderThickness='1'>
+<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Background='#111113' CornerRadius='12' Padding='18,14,18,12' Margin='0,0,10,10' BorderBrush='#232327' BorderThickness='1'>
  <StackPanel>
   <Grid><Grid.ColumnDefinitions><ColumnDefinition Width='Auto'/><ColumnDefinition/></Grid.ColumnDefinitions>
         <TextBlock Text='$Label' FontSize='11.5' FontWeight='SemiBold' Foreground='#77777F'/>
@@ -2496,7 +3372,9 @@ function Update-Sensors([double]$Cpu, [double]$RamPct, [string]$RamText) {
         $pct = if ($VramTotal) { 100 * $vr / $VramTotal } else { $null }
         Push-Mon 'Vram' $pct ('{0:N1} GB' -f ($vr / 1GB)) $(if ($VramTotal) { 'of {0:N0} GB dedicated' -f ($VramTotal / 1GB) } else { 'dedicated in use' })
     } else { Push-Mon 'Vram' $null 'n/a' '' }
-    $ui.TxtFanGpu.Text = if ($null -ne $Sensors.GpuFan) { "$($Sensors.GpuFan)%$(if ($Sensors.GpuFan -eq 0) { '  (fans stop when the GPU is cool)' })" } else { 'n/a (shown for NVIDIA GPUs)' }
+    $ui.TxtFanCpuT.Text = if ($null -ne $ct) { "{0:N0}$Deg" -f $ct } else { 'n/a' }; $ui.TxtFanGpuT.Text = if ($null -ne $gt) { "{0:N0}$Deg" -f $gt } else { 'n/a' }
+    $ui.TxtFanGpu.Text = if ($null -ne $Sensors.GpuFan) { "$($Sensors.GpuFan)%" } else { 'n/a' }
+    $ui.TxtFanGpuSub.Text = if ($null -eq $Sensors.GpuFan) { 'shown for NVIDIA GPUs' } elseif ($Sensors.GpuFan -eq 0) { 'stopped: the GPU is cool enough' } else { 'speed set by the GPU driver' }
 }
 
 # ---------------------------------------------------------------- drivers & updates
@@ -2527,9 +3405,9 @@ function Start-UpdateCheck {
 function Show-RestoreResult([string]$Out) {
     if ($Out -like 'OK|*') {
         $script:LastRestore = Get-Date
-        $ui.TxtSafety.Text = "Safety: restore point created $($Out.Substring(3))"; $ui.TxtSafety.Foreground = '#E2C5C9'
+        $ui.TxtSafety.Text = "Safety: restore point created $($Out.Substring(3))"; $ui.TxtSafety.Foreground = '#D0D0D6'
     } elseif ($Out -like 'RECENT|*') {
-        $ui.TxtSafety.Text = "Safety: restore point from $($Out.Substring(7)) is ready"; $ui.TxtSafety.Foreground = '#E2C5C9'
+        $ui.TxtSafety.Text = "Safety: restore point from $($Out.Substring(7)) is ready"; $ui.TxtSafety.Foreground = '#D0D0D6'
     } else {
         $ui.TxtSafety.Text = 'Safety: could not create a restore point (System Protection may be off). Tweak backups and Undo still work.'
         $ui.TxtSafety.Foreground = '#FFB648'; $ui.IcoSafety.Foreground = '#FFB648'
@@ -2542,9 +3420,10 @@ $PingHist = New-Object System.Collections.Generic.List[int]
 $LiveTimer = New-Object Windows.Threading.DispatcherTimer
 $LiveTimer.Interval = [TimeSpan]::FromMilliseconds(1500)
 $LiveTimer.Add_Tick({
-    if ($License.Expires -lt [DateTime]::UtcNow) {   # key ran out while the app was open
+    $why = Get-LicenseProblem   # ran out, revoked or moved to another PC while the app was open
+    if ($why) {
         $LiveTimer.Stop()
-        if (Request-License "Your $($License.Type.ToLower()) key has expired. Enter a new key to keep using $AppName.") { $LiveTimer.Start() } else { $Window.Close() }
+        if (Request-License $why) { $LiveTimer.Start() } else { $Window.Close() }
         return
     }
     if ($ui.PageSettings.IsVisible) { Show-License }
@@ -2608,27 +3487,80 @@ function Get-BloatInstalled {
         if ($p) { [pscustomobject]@{ Name = $n; Friendly = $BloatApps[$n]; Full = $p.PackageFullName } }
     }
 }
-function Remove-Bloat($Items) {
+# removes in the background (each app can take seconds); returns the names that failed
+$BloatWork = {
+    param($o)
     $fail = @()
-    $Window.Cursor = [Windows.Input.Cursors]::Wait
-    foreach ($i in $Items) { try { Remove-AppxPackage -Package $i.Full -ErrorAction Stop } catch { $fail += $i.Friendly } }
-    $Window.Cursor = $null
-    if ($fail) { Set-Status "Could not remove: $($fail -join ', ')" $true } else { Set-Status "Removed $(@($Items).Count) app(s)." }
-    Show-Debloat
+    $prov = if ($o.Deprov) { @(Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue) }
+    foreach ($i in $o.Items) {
+        try { Remove-AppxPackage -Package $i.Full -ErrorAction Stop } catch { $fail += $i.Friendly }
+        foreach ($p in @($prov | Where-Object DisplayName -eq $i.Name)) { try { Remove-AppxProvisionedPackage -Online -PackageName $p.PackageName -ErrorAction Stop | Out-Null } catch { } }
+    }
+    $fail -join ', '
+}
+function Remove-Bloat($Items) {
+    $Items = @($Items); if (-not $Items) { return }
+    $ui.BloatBusy.Visibility = 'Visible'; $ui.BtnDebloatAll.IsEnabled = $false; Set-Status "Removing $($Items.Count) app(s)..."
+    $script:BloatCount = $Items.Count
+    Invoke-Bg $BloatWork @{ Items = @($Items | ForEach-Object { @{ Name = $_.Name; Full = $_.Full; Friendly = $_.Friendly } }); Deprov = [bool]$ui.SwDeprov.IsChecked } {
+        param($out)
+        $ui.BloatBusy.Visibility = 'Collapsed'
+        if ($out) { Set-Status "Could not remove: $out" $true } else { Set-Status "Removed $($script:BloatCount) app(s)." }
+        Show-Debloat
+    }
+}
+function Update-BloatButton {
+    $n = @($script:BloatBoxes | Where-Object IsChecked).Count
+    $ui.TxtDebloatBtn.Text = if ($n) { "Remove selected ($n)" } else { 'Remove selected' }; $ui.BtnDebloatAll.IsEnabled = $n -gt 0
 }
 function Show-Debloat {
-    $ui.DebloatList.Children.Clear()
+    $ui.DebloatList.Children.Clear(); $script:BloatBoxes = @()
     $script:BloatFound = @(Get-BloatInstalled)
-    $ui.BtnDebloatAll.IsEnabled = [bool]$script:BloatFound
-    if (-not $script:BloatFound) { [void]$ui.DebloatList.Children.Add((New-Card 'All clean' 'None of the known bloat apps are installed.' @() $null)); return }
-    foreach ($a in $script:BloatFound) {
-        $btn = New-Object Windows.Controls.Button
-        $btn.Content = 'Uninstall'; $btn.Style = $Window.FindResource('Danger'); $btn.Margin = 0; $btn.Tag = $a
-        $btn.Add_Click({
-            if ([Windows.MessageBox]::Show("Uninstall $($this.Tag.Friendly)?", $AppName, 'YesNo', 'Question') -eq 'Yes') { Remove-Bloat @($this.Tag) }
-        })
-        [void]$ui.DebloatList.Children.Add((New-Card $a.Friendly $a.Name @() $btn))
+    if (-not $script:BloatFound) { [void]$ui.DebloatList.Children.Add((New-Card 'All clean' 'None of the known bloat apps are installed.' @() $null)) }
+    foreach ($g in $BloatGroups.Keys) {
+        $apps = @($script:BloatFound | Where-Object { $BloatGroups[$g].Contains($_.Name) }); if (-not $apps) { continue }
+        $h = New-Object Windows.Controls.TextBlock; $h.Text = "$($g.ToUpper())  $([char]0xB7)  $($apps.Count)"; $h.Style = $Window.FindResource('Label'); $h.Margin = '2,10,0,4'
+        [void]$ui.DebloatList.Children.Add($h)
+        $grid = New-Object Windows.Controls.Primitives.UniformGrid; $grid.Columns = 3; $grid.Margin = '-5,0,-5,4'
+        foreach ($a in $apps) {
+            $why = $BloatCareful[$a.Name]
+            $cb = [Windows.Markup.XamlReader]::Parse(@"
+<CheckBox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"><StackPanel Margin="0,0,24,0">
+  <TextBlock Text="$(ConvertTo-XmlText $a.Friendly)" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+  <TextBlock Text="$(ConvertTo-XmlText $(if ($why) { "Careful: $why" } else { $a.Name }))" FontSize="11" Foreground="$(if ($why) { '#FFB648' } else { '#7A7A82' })" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+</StackPanel></CheckBox>
+"@)
+            $cb.Style = $Window.FindResource('Tile'); $cb.Padding = 0; $cb.Tag = $a; $cb.ToolTip = $a.Name
+            $cb.Add_Checked({ Update-BloatButton }); $cb.Add_Unchecked({ Update-BloatButton })
+            $script:BloatBoxes += $cb; [void]$grid.Children.Add($cb)
+        }
+        [void]$ui.DebloatList.Children.Add($grid)
     }
+    Update-BloatButton; Find-Bloat; Show-OneDrive
+}
+function Find-Bloat {   # search: hide tiles that do not match
+    $q = $ui.TxtBloatFind.Text.Trim()
+    foreach ($cb in $script:BloatBoxes) { $cb.Visibility = if (-not $q -or $cb.Tag.Friendly -like "*$q*" -or $cb.Tag.Name -like "*$q*") { 'Visible' } else { 'Collapsed' } }
+}
+function Get-OneDrivePath { foreach ($p in "$env:LOCALAPPDATA\Microsoft\OneDrive\OneDrive.exe", "$env:ProgramFiles\Microsoft OneDrive\OneDrive.exe", "${env:ProgramFiles(x86)}\Microsoft OneDrive\OneDrive.exe") { if (Test-Path $p) { return $p } } }
+function Show-OneDrive {
+    $ui.OneDriveBox.Children.Clear()
+    if (-not (Get-OneDrivePath)) { [void]$ui.OneDriveBox.Children.Add((New-Card 'OneDrive is not installed' 'Nothing to remove.' @() $null)); return }
+    $btn = New-Object Windows.Controls.Button; $btn.Content = 'Uninstall OneDrive'; $btn.Style = $Window.FindResource('Danger'); $btn.Margin = 0
+    $btn.Add_Click({
+        if ((Show-Dialog 'Uninstall OneDrive?' "OneDrive stops syncing and is removed. Files already on this PC stay in your OneDrive folder; files that were only in the cloud stay online at onedrive.com.`n`nYou can reinstall it any time from microsoft.com/onedrive." @('Uninstall', 'Cancel') 'warn') -ne 'Uninstall') { return }
+        $this.IsEnabled = $false; Set-Status 'Uninstalling OneDrive...'
+        Invoke-Bg {
+            Get-Process OneDrive -ErrorAction SilentlyContinue | Stop-Process -Force
+            $setup = @("$env:SystemRoot\System32\OneDriveSetup.exe", "$env:SystemRoot\SysWOW64\OneDriveSetup.exe") + @(Get-ChildItem "$env:LOCALAPPDATA\Microsoft\OneDrive\*\OneDriveSetup.exe", "$env:ProgramFiles\Microsoft OneDrive\*\OneDriveSetup.exe" -ErrorAction SilentlyContinue | ForEach-Object FullName)
+            $s = $setup | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if ($s) { Start-Process $s '/uninstall' -Wait } else { & winget.exe uninstall --id Microsoft.OneDrive -e --silent --accept-source-agreements --disable-interactivity | Out-Null }
+            Start-Sleep 2
+            $left = @("$env:LOCALAPPDATA\Microsoft\OneDrive\OneDrive.exe", "$env:ProgramFiles\Microsoft OneDrive\OneDrive.exe") | Where-Object { Test-Path $_ }
+            if ($left) { 'still there' } else { 'ok' }
+        } $null { param($out) if ($out -eq 'ok') { Set-Status 'OneDrive uninstalled. Your files are still in your OneDrive folder.' } else { Set-Status 'OneDrive could not be fully removed. Try again after a restart.' $true }; Show-OneDrive }
+    })
+    [void]$ui.OneDriveBox.Children.Add((New-Card 'Remove OneDrive' 'Stops OneDrive syncing and starting with Windows, and uninstalls it. Your files stay on this PC.' @() $btn))
 }
 function Add-BoostFromUi([int]$Prio) {
     try { Add-Boost $ui.TxtExe.Text.Trim() $Prio; Set-Status "$($ui.TxtExe.Text.Trim()) will now start with $($PrioNames[$Prio]) priority. Restart the game if it is running."; $ui.TxtExe.Text = ''; Show-Boost }
@@ -2673,7 +3605,79 @@ function Get-CurrentDns { @((Get-DnsClientServerAddress -AddressFamily IPv4 -Int
 function Show-Dns { $d = Get-CurrentDns; $ui.TxtDnsCurrent.Text = 'Current DNS: ' + $(if ($d) { $d -join ', ' } else { 'not connected' }) }
 
 # ---------------------------------------------------------------- display page
+# EDID: the data block every monitor sends, with its real model, maker, serial, size and native mode
+function Read-Edid([byte[]]$E) {
+    if (-not $E -or $E.Length -lt 128 -or $E[0] -ne 0 -or $E[1] -ne 255) { return $null }
+    $id = ([int]$E[8] -shl 8) -bor $E[9]
+    $maker = -join (10, 5, 0 | ForEach-Object { [char](64 + (($id -shr $_) -band 31)) })
+    $r = @{ Maker = $maker; Year = 1990 + $E[17]; Week = $E[16]; Name = $null; Serial = $null }
+    foreach ($o in 54, 72, 90, 108) {   # four 18-byte descriptors: a timing, or a text block (0xFC name, 0xFF serial)
+        if ($E[$o] -eq 0 -and $E[$o + 1] -eq 0) {
+            $txt = ([Text.Encoding]::ASCII.GetString($E, $o + 5, 13) -replace '[\x00-\x1F]', ' ').Trim()
+            if ($E[$o + 3] -eq 0xFC) { $r.Name = $txt } elseif ($E[$o + 3] -eq 0xFF) { $r.Serial = $txt }
+        } elseif ($o -eq 54) {
+            $r.W = $E[56] + (($E[58] -band 0xF0) -shl 4); $r.H = $E[59] + (($E[61] -band 0xF0) -shl 4)
+            $mmW = $E[66] + (($E[68] -band 0xF0) -shl 4); $mmH = $E[67] + (($E[68] -band 0x0F) -shl 8)
+            if (-not $mmW) { $mmW = 10 * $E[21]; $mmH = 10 * $E[22] }
+            if ($mmW) { $r.Inch = [math]::Round([math]::Sqrt($mmW * $mmW + $mmH * $mmH) / 25.4, 1); $r.Cm = "$([math]::Round($mmW / 10)) x $([math]::Round($mmH / 10)) cm" }
+        }
+    }
+    $r
+}
+$PnpMakers = @{ GSM = 'LG'; LGD = 'LG Display'; SAM = 'Samsung'; SEC = 'Samsung'; SDC = 'Samsung Display'; DEL = 'Dell'; AUS = 'ASUS'; ACR = 'Acer'; ACI = 'ASUS'; BNQ = 'BenQ'; AOC = 'AOC'; MSI = 'MSI'
+    GBT = 'Gigabyte'; HPN = 'HP'; HWP = 'HP'; LEN = 'Lenovo'; VSC = 'ViewSonic'; PHL = 'Philips'; SNY = 'Sony'; AUO = 'AU Optronics'; BOE = 'BOE'; CMN = 'Innolux'; SHP = 'Sharp'; IVM = 'iiyama'
+    NEC = 'NEC'; HKC = 'HKC'; KTC = 'KTC'; XMI = 'Xiaomi'; MEI = 'Panasonic'; TCL = 'TCL'; HSI = 'Hisense'; APP = 'Apple'; ALI = 'Alienware'; AMR = 'Samsung'; PNX = 'Pixio'; CRO = 'Corsair'; ZOW = 'BenQ ZOWIE' }
+$DcTech = @{ '-1' = 'Other'; '0' = 'VGA'; '4' = 'DVI'; '5' = 'HDMI'; '6' = 'Built-in (LVDS)'; '10' = 'DisplayPort'; '11' = 'Built-in (eDP)'; '15' = 'Wireless (Miracast)'; '16' = 'USB / dock'; '17' = 'Virtual'; '-2147483648' = 'Built-in' }
+function Get-MonitorInfo {
+    foreach ($m in [HT.Native]::Monitors()) {
+        $inst = if ($m[1] -match '^\\\\\?\\(.+?)#\{') { $Matches[1] -replace '#', '\' }
+        $edid = if ($inst) { Read-Edid (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Enum\$inst\Device Parameters" -Name EDID -ErrorAction SilentlyContinue).EDID }
+        [pscustomobject]@{
+            Gdi = $m[0]; Name = $(if ($edid.Name) { $edid.Name } elseif ($m[2]) { $m[2] } else { 'Generic monitor' })
+            Maker = $(if ($edid) { $(if ($PnpMakers[$edid.Maker]) { $PnpMakers[$edid.Maker] } else { $edid.Maker }) })
+            Link = $(if ($DcTech[$m[3]]) { $DcTech[$m[3]] } else { 'Other' }); Hz = [double]$m[4]; MaxHz = [int]$m[10]
+            Hdr = $(if ($m[5] -ne '1') { 'not supported' } elseif ($m[6] -eq '1') { 'on' } else { 'off' }); Bits = [int]$m[7]
+            W = [int]$m[8]; H = [int]$m[9]; Main = $m[11] -eq '0' -and $m[12] -eq '0'
+            NativeW = $edid.W; NativeH = $edid.H; Inch = $edid.Inch; Cm = $edid.Cm; Serial = $edid.Serial
+            Year = $(if ($edid -and $edid.Year -gt 1995) { $edid.Year }); Week = $(if ($edid.Week -ge 1 -and $edid.Week -le 53) { $edid.Week })
+        }
+    }
+}
+function Show-Monitors {
+    $ui.MonList.Children.Clear()
+    $mons = @(Get-MonitorInfo | Sort-Object { -not $_.Main })
+    if (-not $mons) { $t = New-Object Windows.Controls.TextBlock; $t.Text = 'No monitor information available.'; $t.Style = $Window.FindResource('Small'); [void]$ui.MonList.Children.Add($t); return }
+    foreach ($m in $mons) {
+        $cells = @(
+            ,@('RESOLUTION', "$($m.W) x $($m.H)", $(if ($m.NativeW -and ($m.NativeW -ne $m.W -or $m.NativeH -ne $m.H)) { "Native is $($m.NativeW) x $($m.NativeH)" } else { 'Native resolution' }), [bool]($m.NativeW -and $m.NativeW -ne $m.W))
+            ,@('REFRESH RATE', "$([math]::Round($m.Hz)) Hz", $(if ($m.MaxHz -gt [math]::Round($m.Hz)) { "Can do $($m.MaxHz) Hz" } else { 'Highest available' }), ($m.MaxHz -gt [math]::Round($m.Hz)))
+            ,@('SIZE', $(if ($m.Inch) { "$($m.Inch)`"" } else { '-' }), $(if ($m.Cm) { $m.Cm } else { 'Not reported' }), $false)
+            ,@('CONNECTION', $m.Link, $(if ($m.Link -eq 'HDMI' -and $m.MaxHz -ge 144) { 'DisplayPort is often better for high Hz' } else { ' ' }), $false)
+            ,@('COLOR', $(if ($m.Bits) { "$($m.Bits)-bit" } else { '-' }), "HDR $($m.Hdr)", $false)
+            ,@('MADE', $(if ($m.Year) { "$($m.Year)" } else { '-' }), "$(if ($m.Week) { "week $($m.Week)  " })$(if ($m.Serial) { "S/N $($m.Serial)" })".Trim() + ' ', $false))
+        $cx = ($cells | ForEach-Object { @"
+<Border Margin="5" CornerRadius="12" Background="#151517" Padding="12,10"><StackPanel>
+  <TextBlock Text="$($_[0])" Foreground="#7A7A82" FontSize="10.5" FontWeight="Bold"/>
+  <TextBlock Text="$(ConvertTo-XmlText $_[1])" Foreground="White" FontSize="17" FontWeight="SemiBold" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+  <TextBlock Text="$(ConvertTo-XmlText $_[2])" Foreground="$(if ($_[3]) { '#FFB648' } else { '#9A9AA2' })" FontSize="11.5" TextTrimming="CharacterEllipsis"/></StackPanel></Border>
+"@ }) -join ''
+        [void]$ui.MonList.Children.Add([Windows.Markup.XamlReader]::Parse(@"
+<Border Margin="0,0,0,10" CornerRadius="16" Background="#111113" BorderBrush="$(if ($m.Main) { '#FF2E4A' } else { '#232327' })" BorderThickness="1.5" Padding="18,16" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+  <StackPanel>
+    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+      <TextBlock Text="&#xE7F4;" FontFamily="Segoe MDL2 Assets" FontSize="20" Foreground="#FF4A62" VerticalAlignment="Center" Margin="0,0,12,0"/>
+      <TextBlock Text="$(ConvertTo-XmlText $m.Name)" FontSize="18" FontWeight="SemiBold" Foreground="White" VerticalAlignment="Center"/>
+      <TextBlock Text="$(ConvertTo-XmlText $(if ($m.Maker) { "  $([char]0xB7)  $($m.Maker)" }))" Foreground="#9A9AA2" VerticalAlignment="Center"/>
+      $(if ($m.Main) { '<Border CornerRadius="8" Background="#2A1015" Padding="8,2" Margin="12,0,0,0" VerticalAlignment="Center"><TextBlock Text="MAIN" Foreground="#FF4A62" FontSize="11" FontWeight="Bold"/></Border>' })
+    </StackPanel>
+    <UniformGrid Columns="6" Margin="-5,0">$cx</UniformGrid>
+  </StackPanel>
+</Border>
+"@))
+    }
+}
 function Show-Display {
+    Show-Monitors
     $h = [HT.Native]::DisplayHz()
     $ui.TxtMonHz.Text = if ($h[0]) { "$($h[0]) Hz" } else { 'Unknown refresh rate' }
     $ui.TxtMonSub.Text = if (-not $h[1]) { 'Could not read your main monitor.' }
@@ -2748,8 +3752,9 @@ foreach ($i in -1..3) {
 }
 Show-PadSlots
 function Show-PadBattery {
-    if ($PadIdx -lt 0) { $ui.TxtPadBattery.Text = 'Battery: no controller connected.'; return }
+    if ($PadIdx -lt 0) { $ui.TxtPadBattery.Text = 'Battery: no controller connected.'; $ui.TxtPollLink.Text = 'no controller'; return }
     $b = [HT.Native]::PadBattery($PadIdx)
+    $ui.TxtPollLink.Text = switch ($b[0]) { 1 { 'USB cable' } { $_ -in 2, 3 } { 'wireless' } default { '' } }
     $ui.TxtPadBattery.Text = switch ($b[0]) {
         1 { 'Battery: wired, no battery needed.' }
         { $_ -in 2, 3 } { "Battery: $(@('empty - charge now', 'low', 'medium', 'full')[$b[1]]) ($(if ($b[0] -eq 2) { 'AA batteries' } else { 'rechargeable' }))" }
@@ -2759,13 +3764,34 @@ function Show-PadBattery {
 $ui.BtnJoyCpl.Add_Click({ Start-Process 'joy.cpl' })
 $ui.BtnBtSettings.Add_Click({ Start-Process 'ms-settings:bluetooth' })
 $ui.BtnSteamInput.Add_Click({ Start-Process 'https://ryochan7.github.io/ds4windows-site/' })
+# polling: 10 half-second rounds; the UI shows each round live and keeps the best (rounds where the sticks rested read low)
+function Show-PollHz([int]$Hz) {
+    $ui.TxtPollHz.Text = "$Hz Hz"; $ui.TxtPollMs.Text = if ($Hz -gt 0) { '{0:0.#} ms between reports' -f (1000 / $Hz) } else { 'no movement seen' }
+    $ui.BarPoll.Value = if ($Hz -gt 0) { [math]::Max(0, [math]::Log($Hz / 125, 2)) } else { 0 }   # 125 / 250 / 500 / 1000 evenly spaced
+}
+$PollTimer = New-Object Windows.Threading.DispatcherTimer; $PollTimer.Interval = [TimeSpan]::FromMilliseconds(100)
+$PollTimer.Add_Tick({ if ($script:PollLive.Now -gt 0) { Show-PollHz $script:PollLive.Now } })
 $ui.BtnPoll.Add_Click({
     if ($PadIdx -lt 0) { Set-Status 'No controller connected.' $true; return }
-    $ui.BtnPoll.IsEnabled = $false; $ui.TxtPoll.Text = 'Measuring... keep moving both sticks in circles.'
-    Invoke-Bg { param($i) [HT.Native]::PollRate($i, 3000) } $PadIdx { param($out)
-        $ui.BtnPoll.IsEnabled = $true
-        $ui.TxtPoll.Text = if ([int]"0$out" -gt 0) { "Polling rate: about $out Hz while moving (input reports per second your games see)." } else { 'No movement seen. Move both sticks in circles while it measures.' }
+    $ui.BtnPoll.IsEnabled = $false; $ui.BtnPoll.Content = 'Move the sticks!'
+    $script:PollLive = [hashtable]::Synchronized(@{ I = $PadIdx; Now = 0; Best = 0 }); $PollTimer.Start()
+    Invoke-Bg { param($o) for ($k = 0; $k -lt 10; $k++) { $r = [HT.Native]::PollRate($o.I, 500); $o.Now = $r; if ($r -gt $o.Best) { $o.Best = $r } }; $o.Best } $script:PollLive { param($out)
+        $PollTimer.Stop(); $ui.BtnPoll.IsEnabled = $true; $ui.BtnPoll.Content = 'Measure (5 s)'
+        $hz = [int]"0$out"; Show-PollHz $hz
+        $wired = ([HT.Native]::PadBattery($PadIdx))[0] -eq 1
+        $ui.TxtPoll.Text = if ($hz -le 0) { 'No movement seen. Press Measure again and keep moving both sticks in circles the whole time.' }
+            elseif ($hz -ge 900) { 'Excellent: about 1 ms between reports. Nothing to gain here.' }
+            elseif ($hz -ge 450) { 'Very good. Going higher only matters for competitive play.' }
+            elseif ($wired) { 'This is typical for a wired Xbox-style controller (usually 125-250 Hz). "Raise polling rate" explains how to push it to 500-1000 Hz.' }
+            else { 'Typical for a wireless controller. Plugging it in with a USB cable usually lowers delay; wireless rates cannot be changed.' }
     }
+})
+$ui.BtnPollOc.Add_Click({
+    $wired = $PadIdx -ge 0 -and ([HT.Native]::PadBattery($PadIdx))[0] -eq 1
+    $msg = "Windows has no setting for this: the controller's USB connection asks for a fixed rate. The free tool hidusbf (by LordOfMice) adds a small filter driver that overrides it, so a wired controller can run at 500 or 1000 Hz.`n`n" +
+           "1. Plug the controller in with a USB cable (wireless cannot be changed).`n2. Download hidusbf and run Setup.exe as administrator.`n3. Tick 'Show only HID', select your controller, pick 1000 Hz, click 'Install service' then 'Restart'.`n4. Come back here and press Measure to check.`n`n" +
+           "It is safe to undo (pick 'Uninstall service'), but some anti-cheat systems dislike unsigned drivers: if a game complains, remove it.$(if ($PadIdx -ge 0 -and -not $wired) { "`n`nYour controller seems to be wireless right now." })"
+    if ((Show-Dialog 'Raise the polling rate' $msg @('Open hidusbf page', 'Close') 'info') -eq 'Open hidusbf page') { Start-Process explorer.exe 'https://github.com/LordOfMice/hidusbf' }
 })
 $ui.BtnXboxApp.Add_Click({ Start-Process 'ms-windows-store://pdp/?productid=9NBLGGH30XJ3' })
 
@@ -2813,7 +3839,7 @@ function Update-AppFilter {
     foreach ($c in $ui.AppList.Children) { $c.Visibility = if (-not $q -or $c.Tag -like "*$q*") { 'Visible' } else { 'Collapsed' } }
 }
 function Uninstall-App($a) {
-    if ([Windows.MessageBox]::Show("Uninstall $($a.Name)?`n`nIts own uninstaller opens next. Uninstalling cannot be undone from $AppName.", $AppName, 'YesNo', 'Question') -ne 'Yes') { return }
+    if ((Show-Dialog $AppName "Uninstall $($a.Name)?`n`nIts own uninstaller opens next. Uninstalling cannot be undone from $AppName." @('Yes', 'No') 'question') -ne 'Yes') { return }
     Set-Status "Uninstalling $($a.Name): finish in its own window."
     Invoke-Bg { param($c) (Start-Process cmd.exe -ArgumentList "/c ""$c""" -WindowStyle Hidden -PassThru -Wait).ExitCode } ($a.Uninstall -replace '(?i)(msiexec(\.exe)?"?\s+)/I', '$1/X') {
         param($out) Update-AppList; Set-Status "Uninstaller closed (code $out). The list is refreshed." }
@@ -2850,27 +3876,118 @@ function Start-AppUpgrade([string]$WingetArgs, [string]$What) {
 function Show-Apps { if (-not $script:AppsLoaded) { $script:AppsLoaded = $true; Update-AppList; Start-AppUpdateCheck } }
 $ui.BtnAppsCheck.Add_Click({ Start-AppUpdateCheck })
 $ui.BtnUpdateAll.Add_Click({
-    if ([Windows.MessageBox]::Show("Update all $($AppUpdates.Count) apps now? Close them first; some installers open their own window.", $AppName, 'YesNo', 'Question') -eq 'Yes') { Start-AppUpgrade 'upgrade --all' 'all apps' }
+    if ((Show-Dialog $AppName "Update all $($AppUpdates.Count) apps now? Close them first; some installers open their own window." @('Yes', 'No') 'question') -eq 'Yes') { Start-AppUpgrade 'upgrade --all' 'all apps' }
 })
 $ui.TxtAppSearch.Add_TextChanged({ Update-AppFilter })
 
 # ---------------------------------------------------------------- tool downloads (links only: the browser opens the official page)
-$ToolLinks = @(
-    ,@('HWiNFO64', 'Every temperature, clock, voltage and fan sensor in your PC. The best way to spot thermal throttling.', 'https://www.hwinfo.com/download/')
-    ,@('CPU-Z', 'Shows your exact CPU, motherboard and RAM, including whether XMP / EXPO memory speed is on.', 'https://www.cpuid.com/softwares/cpu-z.html')
-    ,@('GPU-Z', 'Graphics card details, clocks and sensors. Confirms PCIe link speed and Resizable BAR.', 'https://www.techpowerup.com/gpuz/')
-    ,@('OCCT', 'Stability and stress tests for CPU, GPU, RAM and power supply. Use it after overclocking or to hunt crashes.', 'https://www.ocbase.com/download')
-    ,@('MSI Afterburner', 'GPU overclocking, fan curves and the in-game FPS / frame-time overlay. Works with any brand of GPU.', 'https://www.msi.com/Landing/afterburner/graphics-cards')
-    ,@('CrystalDiskInfo', 'Health (S.M.A.R.T.) and temperature of your SSDs and hard drives. Warns you before a drive fails.', 'https://crystalmark.info/en/software/crystaldiskinfo/')
-    ,@('DDU', 'Display Driver Uninstaller: completely removes GPU drivers before a clean reinstall. Fixes most driver problems. Run it in Safe Mode.', 'https://www.wagnardsoft.com/display-driver-uninstaller-DDU-')
-    ,@('Autoruns', 'Microsoft Sysinternals tool showing everything that starts with Windows, far beyond Task Manager.', 'https://learn.microsoft.com/en-us/sysinternals/downloads/autoruns')
+$ToolLinks = @(   # name, what it is for, official page, winget id
+    ,@('HWiNFO64', 'Every temperature, clock, voltage and fan sensor in your PC. The best way to spot thermal throttling.', 'https://www.hwinfo.com/download/', 'REALiX.HWiNFO')
+    ,@('CPU-Z', 'Shows your exact CPU, motherboard and RAM, including whether XMP / EXPO memory speed is on.', 'https://www.cpuid.com/softwares/cpu-z.html', 'CPUID.CPU-Z')
+    ,@('GPU-Z', 'Graphics card details, clocks and sensors. Confirms PCIe link speed and Resizable BAR.', 'https://www.techpowerup.com/gpuz/', 'TechPowerUp.GPU-Z')
+    ,@('OCCT', 'Stability and stress tests for CPU, GPU, RAM and power supply. Use it after overclocking or to hunt crashes.', 'https://www.ocbase.com/download', 'OCBase.OCCT.Personal')
+    ,@('MSI Afterburner', 'GPU overclocking, fan curves and the in-game FPS / frame-time overlay. Works with any brand of GPU.', 'https://www.msi.com/Landing/afterburner/graphics-cards', 'Guru3D.Afterburner')
+    ,@('FanControl', 'Custom fan curves for case and CPU fans on most motherboards, tied to any temperature (CPU, GPU, ...). Free and open source.', 'https://getfancontrol.com/', 'Rem0o.FanControl')
+    ,@('CrystalDiskInfo', 'Health (S.M.A.R.T.) and temperature of your SSDs and hard drives. Warns you before a drive fails.', 'https://crystalmark.info/en/software/crystaldiskinfo/', 'CrystalDewWorld.CrystalDiskInfo')
+    ,@('CrystalDiskMark', 'Measures how fast your drives really are. Check that your NVMe runs at its rated speed.', 'https://crystalmark.info/en/software/crystaldiskmark/', 'CrystalDewWorld.CrystalDiskMark')
+    ,@('DDU', 'Display Driver Uninstaller: completely removes GPU drivers before a clean reinstall. Fixes most driver problems. Run it in Safe Mode.', 'https://www.wagnardsoft.com/display-driver-uninstaller-DDU-', 'Wagnardsoft.DisplayDriverUninstaller')
+    ,@('NVCleanstall', 'Installs NVIDIA drivers without the extras (telemetry, unused parts). Lighter driver, same performance.', 'https://www.techpowerup.com/nvcleanstall/', 'TechPowerUp.NVCleanstall')
+    ,@('Autoruns', 'Microsoft Sysinternals tool showing everything that starts with Windows, far beyond Task Manager.', 'https://learn.microsoft.com/en-us/sysinternals/downloads/autoruns', 'Microsoft.Sysinternals.Autoruns')
+    ,@('Process Explorer', 'Microsoft''s much more detailed Task Manager: see exactly what each process loads and uses.', 'https://learn.microsoft.com/en-us/sysinternals/downloads/process-explorer', 'Microsoft.Sysinternals.ProcessExplorer')
+    ,@('Bulk Crap Uninstaller', 'Removes many programs at once, including their leftover files and registry entries.', 'https://www.bcuninstaller.com/', 'Klocman.BulkCrapUninstaller')
+    ,@('Everything', 'Finds any file on your PC instantly as you type. Far faster than Windows search.', 'https://www.voidtools.com/', 'voidtools.Everything')
+    ,@('PowerToys', 'Microsoft''s power-user extras: window layouts, color picker, keyboard remapping, quick launcher and more.', 'https://learn.microsoft.com/en-us/windows/powertoys/', 'Microsoft.PowerToys')
+    ,@('ShareX', 'Screenshots and screen recording with instant upload, annotations and GIFs.', 'https://getsharex.com/', 'ShareX.ShareX')
 )
+# winget install queue: one install at a time (winget cannot run two at once), each button shows its own progress
+$script:DlQueue = New-Object Collections.Queue; $script:DlBusy = $false; $script:DlHave = @{}
+function Set-DlButton($Btn, [string]$State) {
+    $Btn.Content = @{ Install = 'Install'; Queued = 'Queued'; Installing = 'Installing...'; Installed = "$([char]0x2713) Installed"; Retry = 'Retry' }[$State]
+    $Btn.IsEnabled = $State -in 'Install', 'Retry'; $Btn.Opacity = if ($State -eq 'Installed') { 0.7 } else { 1 }
+}
+function Start-AppInstall($Btn) {
+    if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) { Set-Status 'winget is missing: install "App Installer" from the Microsoft Store first.' $true; return }
+    Set-DlButton $Btn 'Queued'; $script:DlQueue.Enqueue($Btn); Step-AppInstall
+}
+function Step-AppInstall {
+    if ($script:DlBusy -or -not $script:DlQueue.Count) { return }
+    $b = $script:DlQueue.Dequeue(); $script:DlBusy = $true; $script:DlJob = $b; Set-DlButton $b 'Installing'
+    $id = $b.Tag.Id; Set-Status "Installing $($b.Tag.Name)... ($($script:DlQueue.Count) more in the queue)"
+    Invoke-Bg $WingetWork "install --id $id -e --source $($b.Tag.Src) --accept-package-agreements --accept-source-agreements --disable-interactivity --silent" {
+        param($out)
+        $b = $script:DlJob; $script:DlBusy = $false
+        $ok = $out -match '^EXIT (0|-1978335189|-1978335135)' -or $out -match 'Successfully installed|already installed'   # 0x8A15002B / 0x8A150061: nothing newer, already there
+        if ($ok) { Set-DlButton $b 'Installed'; $script:DlHave[$b.Tag.Id] = $true; Set-Status "$($b.Tag.Name) installed." }
+        else { Set-DlButton $b 'Retry'; Set-Status "Could not install $($b.Tag.Name): $(@($out -split "`n" | Where-Object { $_ -match '\w' -and $_ -notmatch '^EXIT' })[-1])" $true }
+        Step-AppInstall
+    }
+}
+function New-DlButton($Name, $Id, $Src = 'winget') {
+    $b = New-Object Windows.Controls.Button; $b.Style = $Window.FindResource('Btn'); $b.Margin = 0; $b.MinWidth = 100
+    $b.Tag = @{ Name = $Name; Id = $Id; Src = $Src }; Set-DlButton $b $(if ($script:DlHave[$Id]) { 'Installed' } else { 'Install' })
+    $b.Add_Click({ Start-AppInstall $this }); $script:DlButtons += $b; $b
+}
+$script:DlButtons = @()
 foreach ($t in $ToolLinks) {
-    $btn = New-Object Windows.Controls.Button; $btn.Content = 'Open download page'; $btn.Style = $Window.FindResource('Ghost'); $btn.Margin = 0; $btn.Tag = $t[2]; $btn.ToolTip = $t[2]
-    $btn.Add_Click({ Start-Process explorer.exe $this.Tag })   # via Explorer so the browser opens as you, not as administrator
-    $card = New-Card $t[0] $t[1] @() $btn; $card.Margin = New-Object Windows.Thickness 5, 0, 5, 10
+    $web = New-Object Windows.Controls.Button; $web.Content = 'Website'; $web.Style = $Window.FindResource('Ghost'); $web.Margin = New-Object Windows.Thickness 0, 0, 8, 0; $web.Tag = $t[2]; $web.ToolTip = $t[2]
+    $web.Add_Click({ Start-Process explorer.exe $this.Tag })   # via Explorer so the browser opens as you, not as administrator
+    $row = New-Object Windows.Controls.StackPanel; $row.Orientation = 'Horizontal'; [void]$row.Children.Add($web); [void]$row.Children.Add((New-DlButton $t[0] $t[3]))
+    $card = New-Card $t[0] $t[1] @() $row; $card.Margin = New-Object Windows.Thickness 5, 0, 5, 10
     [void]$ui.ToolGrid.Children.Add($card)
 }
+$Downloads = [ordered]@{   # category -> name, winget id, logo color, logo letters[, source]
+    'Gaming' = @(@('Steam', 'Valve.Steam', '#1B2838', 'S'), @('Epic Games', 'EpicGames.EpicGamesLauncher', '#2A2A2A', 'E'), @('Battle.net', 'Blizzard.BattleNet', '#148EFF', 'B'),
+                 @('EA app', 'ElectronicArts.EADesktop', '#FF4747', 'EA'), @('Ubisoft Connect', 'Ubisoft.Connect', '#0070FF', 'U'), @('GOG Galaxy', 'GOG.Galaxy', '#86328A', 'G'),
+                 @('Xbox app', 'Microsoft.XboxApp', '#107C10', 'X'), @('Playnite', 'Playnite.Playnite', '#5A3FD6', 'P'))
+    'Chat & social' = @(@('Discord', 'Discord.Discord', '#5865F2', 'D'), @('Telegram', 'Telegram.TelegramDesktop', '#2AABEE', 'T'), @('WhatsApp', 'WhatsApp.WhatsApp', '#25D366', 'W'), @('Zoom', 'Zoom.Zoom', '#2D8CFF', 'Z'))
+    'Browsers' = @(@('Google Chrome', 'Google.Chrome', '#4285F4', 'C'), @('Firefox', 'Mozilla.Firefox', '#FF7139', 'F'), @('Brave', 'Brave.Brave', '#FB542B', 'B'), @('Opera GX', 'Opera.OperaGX', '#FA1E4E', 'GX'))
+    'Media & recording' = @(@('Spotify', '9NCBCSZSJRSB', '#1DB954', 'S', 'msstore'), @('VLC', 'VideoLAN.VLC', '#FF8800', 'V'), @('OBS Studio', 'OBSProject.OBSStudio', '#302E31', 'O'), @('Medal', 'Medal.TV', '#FFB800', 'M'))
+    'Drivers & runtimes' = @(@('NVIDIA App', 'Nvidia.NVIDIAApp', '#76B900', 'N'), @('AMD Software', 'AMD.AMDSoftwareCloudEdition', '#ED1C24', 'A'), @('Visual C++ runtimes', 'Microsoft.VCRedist.2015+.x64', '#68217A', 'C++'),
+                             @('DirectX runtime', 'Microsoft.DirectX', '#2F2F2F', 'DX'), @('.NET 8 Desktop', 'Microsoft.DotNet.DesktopRuntime.8', '#512BD4', '.N'))
+    'Mice, keyboards & RGB' = @(@('Logitech G HUB', 'Logitech.GHUB', '#00B8FC', 'G'), @('Razer Synapse', 'Razer.Synapse4', '#44D62C', 'R'), @('SteelSeries GG', 'SteelSeries.GG', '#FF5200', 'SS'), @('Corsair iCUE', 'Corsair.iCUE.5', '#ECE81A', 'iC'))
+    'Utilities' = @(@('7-Zip', '7zip.7zip', '#3A3A3A', '7z'), @('Notepad++', 'Notepad++.Notepad++', '#90E59A', 'N+'), @('VS Code', 'Microsoft.VisualStudioCode', '#007ACC', '<>'), @('Parsec', 'Parsec.Parsec', '#7A5CFF', 'P'))
+}
+function Show-Downloads {
+    $ui.DlList.Children.Clear()
+    foreach ($cat in $Downloads.Keys) {
+        $h = New-Object Windows.Controls.TextBlock; $h.Text = $cat.ToUpper(); $h.Style = $Window.FindResource('Label'); $h.Margin = New-Object Windows.Thickness 2, 12, 0, 6
+        [void]$ui.DlList.Children.Add($h)
+        $g = New-Object Windows.Controls.Primitives.UniformGrid; $g.Columns = 4; $g.Margin = New-Object Windows.Thickness -5, 0, -5, 0
+        foreach ($a in $Downloads[$cat]) {
+            $tile = [Windows.Markup.XamlReader]::Parse(@"
+<Border Margin="5" CornerRadius="14" Background="#111113" BorderBrush="#232327" BorderThickness="1.5" Padding="14,12" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+  <StackPanel><StackPanel Orientation="Horizontal">
+    <Border Width="38" Height="38" CornerRadius="10" Background="$($a[2])"><TextBlock Text="$(ConvertTo-XmlText $a[3])" Foreground="White" FontWeight="Bold" FontSize="14" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+    <TextBlock Text="$(ConvertTo-XmlText $a[0])" FontWeight="SemiBold" Foreground="#EDEDEF" VerticalAlignment="Center" Margin="10,0,0,0" TextTrimming="CharacterEllipsis" MaxWidth="120"/></StackPanel>
+    <ContentControl Margin="0,10,0,0"/></StackPanel>
+</Border>
+"@)
+            $tile.Child.Children[1].Content = New-DlButton $a[0] $a[1] $(if ($a.Count -gt 4) { $a[4] } else { 'winget' })
+            [void]$g.Children.Add($tile)
+        }
+        [void]$ui.DlList.Children.Add($g)
+    }
+}
+# which ones are installed: winget export lists every installed app winget knows (takes ~15 s, so once per session, in the background)
+function Update-DlInstalled {
+    if ($script:DlChecked -or -not (Get-Command winget.exe -ErrorAction SilentlyContinue)) { return }
+    $script:DlChecked = $true; $ui.TxtDlState.Text = 'Checking what is already installed...'
+    $script:DlExport = Join-Path $env:TEMP "hypetweaks-apps-$PID.json"
+    Invoke-Bg $WingetWork "export -o `"$script:DlExport`" --accept-source-agreements --disable-interactivity" {
+        param($out)
+        try { foreach ($src in (Get-Content $script:DlExport -Raw -ErrorAction Stop | ConvertFrom-Json).Sources) { foreach ($pk in $src.Packages) { $script:DlHave[$pk.PackageIdentifier] = $true } } } catch { }
+        Remove-Item $script:DlExport -ErrorAction SilentlyContinue
+        foreach ($b in $script:DlButtons) { if ($script:DlHave[$b.Tag.Id] -and $b.IsEnabled) { Set-DlButton $b 'Installed' } }
+        $ui.TxtDlState.Text = "$(@($script:DlButtons | Where-Object { $script:DlHave[$_.Tag.Id] }).Count) of $($script:DlButtons.Count) already installed"
+    }
+}
+Show-Downloads
+$ui.BtnWinUtil.Add_Click({
+    if ((Show-Dialog 'Launch Chris Titus Tech WinUtil?' "This downloads and runs the latest WinUtil script from christitus.com in a new PowerShell window, as administrator. It is a separate, third-party tool: changes you make there are not tracked by Hype Tweaks' undo." @('Launch', 'Cancel') 'info') -ne 'Launch') { return }
+    Start-Process powershell.exe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://christitus.com/win | iex'
+    Set-Status 'WinUtil is starting in its own window (it can take a few seconds to appear).'
+})
+$ui.BtnWinUtilWeb.Add_Click({ Start-Process explorer.exe 'https://github.com/ChrisTitusTech/winutil' })
 
 # ---------------------------------------------------------------- license window + settings page
 # Separate window, shown before the app opens; borrows the app's styles, hence DynamicResource.
@@ -2878,8 +3995,8 @@ $KeyXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Hype Tweaks" Width="580" SizeToContent="Height" WindowStartupLocation="CenterScreen" WindowStyle="None" AllowsTransparency="True"
         Background="Transparent" ResizeMode="NoResize" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13.5" Foreground="#E8EAF0" UseLayoutRounding="True">
- <Border x:Name="Frame" Margin="28" CornerRadius="20" BorderBrush="#4A1018" BorderThickness="1" Padding="32,26,32,28">
-  <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#3A0710" Offset="0"/><GradientStop Color="#140809" Offset="0.5"/><GradientStop Color="#0B0B0C" Offset="1"/></LinearGradientBrush></Border.Background>
+ <Border x:Name="Frame" Margin="28" CornerRadius="20" BorderBrush="#2A2A2F" BorderThickness="1" Padding="32,26,32,28">
+  <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#1C1C1F" Offset="0"/><GradientStop Color="#111113" Offset="0.5"/><GradientStop Color="#0B0B0C" Offset="1"/></LinearGradientBrush></Border.Background>
   <Border.Effect><DropShadowEffect Color="#FF1F3D" BlurRadius="36" ShadowDepth="0" Opacity="0.35"/></Border.Effect>
   <StackPanel>
    <StackPanel Orientation="Horizontal">
@@ -2893,7 +4010,7 @@ $KeyXaml = @'
    <Grid Margin="0,20,0,0">
     <TextBox x:Name="TxtKey" Height="46" Padding="20,0,6,0" FontFamily="Cascadia Mono, Consolas" FontSize="12.5"/>
     <TextBlock Text="&#xE8D7;" FontFamily="{DynamicResource Icons}" Foreground="#77777F" FontSize="15" Margin="15,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
-    <TextBlock x:Name="TxtKeyHint" Text="HT-XXXXXXXXXXXXXXXX..." FontFamily="Cascadia Mono, Consolas" FontSize="12.5" Foreground="#4A4A52" Margin="42,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+    <TextBlock x:Name="TxtKeyHint" Text="hypetweaks-000000-000000-000000-000000" FontFamily="Cascadia Mono, Consolas" FontSize="12.5" Foreground="#4A4A52" Margin="42,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
    </Grid>
    <UniformGrid Columns="4" Margin="-5,16,-5,0">{TIERS}</UniformGrid>
    <Border CornerRadius="10" Padding="14,11" Margin="0,16,0,0" Background="#0E0E10" BorderBrush="#1F1F23" BorderThickness="1">
@@ -2921,7 +4038,14 @@ function New-KeyWindow([string]$Note, [string]$CancelText) {
     foreach ($n in $kx.SelectNodes('//*[@*[local-name()="Name"]]')) { $KeyUi[$n.Attributes['x:Name'].Value] = $KeyWin.FindName($n.Attributes['x:Name'].Value) }
     $KeyUi.TxtNote.Text = $Note
     $KeyUi.TxtKey.Add_TextChanged({ Update-KeyWindow })
-    $KeyUi.BtnActivate.Add_Click({ $KeyWin.DialogResult = $true })
+    $KeyUi.BtnActivate.Add_Click({
+        $l = Test-LicenseKey $KeyUi.TxtKey.Text; if (-not $l) { return }
+        $KeyUi.TxtState.Text = 'Activating on this PC...'; $KeyUi.StateIcon.Text = [char]0xE895; $KeyUi.StateIcon.Foreground = '#9A9AA2'
+        $KeyWin.Dispatcher.Invoke([Action] {}, 'Render')   # show "Activating" before the network call
+        $st = Invoke-LockCheck $l
+        if ($st -eq 'ok') { $KeyWin.DialogResult = $true; return }
+        $KeyUi.StateIcon.Text = [char]0xE783; $KeyUi.StateIcon.Foreground = '#FF7A8F'; $KeyUi.TxtState.Text = $LockMessages[$st]
+    })
     $KeyUi.Frame.Add_MouseLeftButtonDown({ $KeyWin.DragMove() })
     $KeyWin.Add_ContentRendered({ [void]$KeyUi.TxtKey.Focus() })
     Update-KeyWindow
@@ -2939,7 +4063,8 @@ function Update-KeyWindow {
         $tile.Effect      = if ($on) { New-Object Windows.Media.Effects.DropShadowEffect -Property @{ Color = [Windows.Media.ColorConverter]::ConvertFromString($c); BlurRadius = 26; ShadowDepth = 0; Opacity = 0.75 } }
     }
     $ok = $l -and $l.Expires -gt [DateTime]::UtcNow
-    $s = if (-not $txt.Trim()) { 'E946', '#8A8A92', 'Paste the key you received. Keys start with HT-' }
+    $s = if (-not $txt.Trim()) { 'E946', '#8A8A92', "Paste the key you received. Keys start with hypetweaks-  $([char]0xB7)  This PC: $(Format-PcId (Get-PcId))" }
+         elseif (-not $l -and "$(ConvertTo-LicenseText $txt)".StartsWith('hypetweaks-')) { 'E783', '#FF7A8F', 'This key was not found. Check every digit, and make sure you are online (new keys need the internet once).' }
          elseif (-not $l)  { 'E783', '#FF7A8F', 'This key is not valid. Check that you copied all of it.' }
          elseif ($l.Revoked) { 'E711', '#FF7A8F', 'This key has been revoked.' }
          elseif (-not $ok) { 'E916', '#FFB648', "This $($l.Type.ToLower()) key expired on $($l.Expires.ToLocalTime().ToString('f'))." }
@@ -2953,7 +4078,7 @@ function Request-License([string]$Note, [string]$CancelText = 'Quit') {
     $w = New-KeyWindow $Note $CancelText
     if ($Window.IsVisible) { $w.Owner = $Window; $w.WindowStartupLocation = 'CenterOwner' }
     if (-not $w.ShowDialog()) { return $false }
-    $key = $KeyUi.TxtKey.Text -replace '\s'
+    $key = ConvertTo-LicenseText $KeyUi.TxtKey.Text
     New-Item $DataDir -ItemType Directory -Force | Out-Null; Set-Content $LicenseFile $key
     $script:License = Test-LicenseKey $key
     Show-License
@@ -2961,6 +4086,8 @@ function Request-License([string]$Note, [string]$CancelText = 'Quit') {
 }
 function Show-License {
     $t = $Tiers[$License.Type]; $c = $t[0]
+    $kt = Format-LicenseKey $License.Canon; if ($kt.Length -gt 24) { $kt = $kt.Substring(0, 17) + '...' + $kt.Substring($kt.Length - 6) }
+    $ui.LicPc.Text = "Key $kt  $([char]0xB7)  locked to this PC ($(Format-PcId (Get-PcId)))"
     $ui.LicIcon.Text = [char][Convert]::ToInt32($t[1], 16); $ui.LicIcon.Foreground = $c
     $ui.LicIconBox.Background = '#26' + $c.Substring(1); $ui.LicBadge.Background = '#26' + $c.Substring(1)
     $ui.LicType.Text = "$($License.Type.ToUpper()) KEY"; $ui.LicType.Foreground = $c; $ui.LicBar.Foreground = $c
@@ -2970,6 +4097,28 @@ function Show-License {
     $ui.LicUntil.Text = if (@($Policy.events)[-1].kind -eq 'pause') { 'Time is paused: your key is not counting down right now.' } else { "Expires $($License.Expires.ToLocalTime().ToString('f'))" }
     $ui.LicBar.Value  = [math]::Min(100, 100 * $left.TotalSeconds / $t[3].TotalSeconds)
 }
+
+# ---------------------------------------------------------------- license re-check while open: new policy (revokes, time changes) and the PC lock
+$OnlineWork = {
+    param($o)
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $p = try { (Invoke-RestMethod "https://api.github.com/gists/$($o.Gist)" -TimeoutSec 10 -Headers @{ 'User-Agent' = 'HypeTweaks' }).files.'hypetweaks-licenses.json'.content } catch { '' }
+    $l = if ($o.Key) { & ([scriptblock]::Create($o.LockWork)) $o } else { '' }
+    @{ P = "$p"; L = "$l" } | ConvertTo-Json -Compress
+}
+function Update-LicenseOnline {
+    if (-not $License -or $SelfTest -or $ScreenshotDir) { return }
+    Invoke-Bg $OnlineWork @{ Gist = $PolicyGist; Url = $LockUrl; Key = $(if ($LockOn) { $License.Canon });  Pc = Get-PcId; LockWork = $LockWork.ToString() } {
+        param($out)
+        $r = try { $out | ConvertFrom-Json -ErrorAction Stop } catch { return }
+        $new = if ($r.P) { Read-Policy $r.P }
+        if ($new -and $new.serial -ge [int]$Policy.serial) { $script:Policy = $new; Set-Content $PolicyFile $r.P }
+        $script:License = Test-LicenseKey $License.Canon   # picks up revokes and time changes
+        if ($License -and $r.L) { [void](Save-LockReply $r.L $License) }   # offline: the saved proof keeps working
+    }
+}
+$LicenseTimer = New-Object Windows.Threading.DispatcherTimer; $LicenseTimer.Interval = [TimeSpan]::FromMinutes(15)
+$LicenseTimer.Add_Tick({ Update-LicenseOnline })
 
 # ---------------------------------------------------------------- task manager
 $Tasks = New-Object HT.TaskList
@@ -2998,7 +4147,7 @@ $ui.TaskList.AddHandler([Windows.Controls.Primitives.ButtonBase]::ClickEvent, [W
     $ids = @(if ($one) { $b.Tag.Id } else { Get-Process -Name $name -ErrorAction SilentlyContinue | ForEach-Object Id }) | Where-Object { $_ -ne $PID }
     if (-not $ids) { Set-Status $(if ($one -and $b.Tag.Id -eq $PID) { 'That is Hype Tweaks itself. Close it with the X instead.' } else { "$name has already closed." }); $Tasks.Refresh(); return }
     $q = if ($one) { "End $name (PID $($ids[0]))?" } else { "End all $($ids.Count) processes named ${name}?" }
-    if ([Windows.MessageBox]::Show("$q`n`nAnything unsaved in it is lost.", $AppName, 'YesNo', 'Warning') -ne 'Yes') { return }
+    if ((Show-Dialog $AppName "$q`n`nAnything unsaved in it is lost." @('Yes', 'No') 'warn') -ne 'Yes') { return }
     $fail = 0; foreach ($id in $ids) { try { Stop-Process -Id $id -Force -ErrorAction Stop } catch { $fail++ } }
     Start-Sleep -Milliseconds 300; $Tasks.Refresh()
     if ($fail) { Set-Status "Ended $($ids.Count - $fail) of $($ids.Count). Windows protects the rest (often antivirus or anti-cheat)." $true }
@@ -3044,20 +4193,61 @@ function Set-ScreenColor($c) {
         Set-Status 'Windows refused this color change. With HDR on, Windows ignores these sliders (turn HDR off to use them). Otherwise the range limit is now lifted: restart your PC once.' $true
     }
 }
+# Kept colors stay on until changed: a small helper starts at sign-in (no admin) and puts them back whenever Windows,
+# a game or a driver reset resets them. It stops by itself when color.json is gone (colors back to default).
+$ColorTask = 'Hype Tweaks Color'
+$ColorPause = Join-Path $DataDir 'color.pause'   # touched while the app previews a change, so the helper does not fight it
+$ColorKeeperFile = Join-Path $DataDir 'color-keeper.ps1'
+function Get-ColorKeeperScript {
+    $q = { param($p) "'" + $p.Replace("'", "''") + "'" }
+    "Add-Type -Namespace HT -Name Native -MemberDefinition @'`n$NativeSrc`n'@`n" + @"
+`$f = $(& $q $ColorFile); `$pause = $(& $q $ColorPause); `$i = 0
+while (Test-Path `$f) {
+    `$p = Get-Item `$pause -ErrorAction SilentlyContinue
+    if (-not `$p -or `$p.LastWriteTime -lt (Get-Date).AddSeconds(-30)) {
+        try {
+            `$c = Get-Content `$f -Raw | ConvertFrom-Json
+            `$g = `$c.Bright / 100, `$c.Contrast / 100, `$c.Gamma / 100, `$c.Temp / 100
+            if (-not [HT.Native]::GammaIs(`$g[0], `$g[1], `$g[2], `$g[3])) { [void][HT.Native]::SetGamma(`$g[0], `$g[1], `$g[2], `$g[3]) }
+            if (`$i % 6 -eq 0) { `$v = [HT.Native]::GetVibrance(); if (`$v -ge 0 -and `$v -ne [int]`$c.Vib) { [void][HT.Native]::SetVibrance([int]`$c.Vib) } }
+        } catch { }
+    }
+    `$i++; Start-Sleep -Seconds 5
+}
+"@
+}
+function Update-ColorKeeper {
+    if (Test-ColorDefault $script:ColorKept) { Unregister-ScheduledTask -TaskName $ColorTask -Confirm:$false -ErrorAction SilentlyContinue; return }
+    try {
+        Set-Content $ColorKeeperFile (Get-ColorKeeperScript) -Encoding UTF8
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $a  = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$ColorKeeperFile`""
+        $pr = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited   # screen colors need no admin rights
+        $st = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -Hidden
+        Register-ScheduledTask -TaskName $ColorTask -Action $a -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $me) -Principal $pr -Settings $st -Description 'Keeps the screen colors set in Hype Tweaks' -Force -ErrorAction Stop | Out-Null
+        Start-ScheduledTask -TaskName $ColorTask -ErrorAction SilentlyContinue
+    } catch { Set-Status "Colors are kept while $AppName is open, but they could not be made permanent: $($_.Exception.Message)" $true }
+}
+function Reset-ScreenColor {
+    $script:ColorKept = $ColorDefault.Clone(); Remove-Item $ColorFile -ErrorAction SilentlyContinue
+    Set-ScreenColor $ColorDefault; Update-ColorKeeper
+}
+
 # the Keep / Revert bar: one pending change at a time; nothing confirmed in 15 s goes back by itself
 $KeepTimer = New-Object Windows.Threading.DispatcherTimer; $KeepTimer.Interval = [TimeSpan]::FromSeconds(1)
 function Update-KeepBar { $ui.TxtKeep.Text = "Keep this $(if ($script:Keep.Kind -eq 'mode') { 'resolution' } else { 'color setting' })? Going back in $($script:KeepLeft) s." }
 function Start-Keep([string]$Kind, [scriptblock]$Revert, [scriptblock]$Save) {
     if ($script:Keep -and $script:Keep.Kind -ne $Kind) { & $script:Keep.Save; $script:Keep = $null }   # a different change still waiting is kept
     if (-not $script:Keep) { $script:Keep = @{ Kind = $Kind; Revert = $Revert; Save = $Save } }
+    if ($Kind -eq 'color') { try { New-Item $DataDir -ItemType Directory -Force | Out-Null; Set-Content $ColorPause '' } catch { } }
     $script:KeepLeft = 15; Update-KeepBar; $ui.KeepBar.Visibility = 'Visible'; $KeepTimer.Start()
 }
 function Stop-Keep([bool]$Keep) {
     if (-not $script:Keep) { return }
-    $k = $script:Keep; $script:Keep = $null; $KeepTimer.Stop(); $ui.KeepBar.Visibility = 'Collapsed'
-    if ($Keep) { & $k.Save; Set-Status 'Kept.' } else { & $k.Revert; Set-Status 'Changed back.' }
+    $k = $script:Keep; $script:Keep = $null; $KeepTimer.Stop(); $ui.KeepBar.Visibility = 'Collapsed'; Remove-Item $ColorPause -ErrorAction SilentlyContinue
+    if ($Keep) { Set-Status 'Kept.'; & $k.Save } else { & $k.Revert; Set-Status 'Changed back.' }
 }
-$KeepTimer.Add_Tick({ $script:KeepLeft--; if ($script:KeepLeft -le 0) { Stop-Keep $false } else { Update-KeepBar } })
+$KeepTimer.Add_Tick({ $script:KeepLeft--; if ($script:KeepLeft -le 0) { Stop-Keep $false } else { Update-KeepBar; if ($script:Keep.Kind -eq 'color') { try { Set-Content $ColorPause '' } catch { } } } })
 $ui.BtnKeep.Add_Click({ Stop-Keep $true })
 $ui.BtnRevert.Add_Click({ Stop-Keep $false })
 $ColorRevert = { Set-ColorUi $script:ColorKept; Set-ScreenColor $script:ColorKept }
@@ -3065,6 +4255,8 @@ $ColorSave = {
     $script:ColorKept = Get-ColorUi
     New-Item $DataDir -ItemType Directory -Force | Out-Null
     if (Test-ColorDefault $script:ColorKept) { Remove-Item $ColorFile -ErrorAction SilentlyContinue } else { $script:ColorKept | ConvertTo-Json | Set-Content $ColorFile }
+    Update-ColorKeeper
+    Set-Status $(if (Test-ColorDefault $script:ColorKept) { 'Colors back to default.' } else { 'Kept. These colors now stay on, even after a restart or a game, until you change them here.' })
 }
 foreach ($n in $ColorSliders.Values) {
     $ui[$n].Add_ValueChanged({ if ($script:ColorLoading) { return }; Update-ColorLabels; Set-ScreenColor (Get-ColorUi); Start-Keep 'color' $ColorRevert $ColorSave })
@@ -3077,8 +4269,8 @@ foreach ($k in $ColorPresets.Keys) {
 function Show-Color {
     if (-not $script:Keep) { Set-ColorUi $script:ColorKept }
     $ui.SlVib.IsEnabled = $NvOk
-    $ui.TxtColorNote.Text = if ($NvOk) { 'Vibrance uses your NVIDIA driver (same as NVIDIA Control Panel). The other sliders work on any GPU. Settings you keep come back each time Hype Tweaks starts.' }
-        else { 'Digital vibrance needs an NVIDIA GPU (AMD: use Saturation in AMD Software). The other sliders work on any GPU. Settings you keep come back each time Hype Tweaks starts.' }
+    $ui.TxtColorNote.Text = if ($NvOk) { 'Vibrance uses your NVIDIA driver (same as NVIDIA Control Panel). The other sliders work on any GPU. Colors you keep stay on until you change them here, even after a restart.' }
+        else { 'Digital vibrance needs an NVIDIA GPU (AMD: use Saturation in AMD Software). The other sliders work on any GPU. Colors you keep stay on until you change them here, even after a restart.' }
     $cur = [HT.Native]::CurrentMode(); $ui.TxtModeCur.Text = "$($cur[0]) x $($cur[1]) @ $($cur[2]) Hz"
     $modes = @([HT.Native]::ListModes()); $ui.ModeList.ItemsSource = $modes
     $ui.ModeList.SelectedItem = "$($cur[0]) x $($cur[1]) @ $($cur[2]) Hz"; if ($ui.ModeList.SelectedItem) { $ui.ModeList.ScrollIntoView($ui.ModeList.SelectedItem) }
@@ -3126,14 +4318,77 @@ $ui.NavDash.Add_Click({ if ($ui.PageSys.IsVisible) { $ui.PageSys.Visibility = 'C
 $ui.BtnSysCopy.Add_Click({ if ($script:SysText) { [Windows.Clipboard]::SetText($script:SysText); Set-Status 'System details copied. Paste them anywhere (Discord, a support ticket...).' } })
 
 # ---------------------------------------------------------------- fans
-$ui.BtnFanControl.Add_Click({ Start-Process 'https://getfancontrol.com/' })
-$ui.BtnAfterburner.Add_Click({ Start-Process 'https://www.msi.com/Landing/afterburner/graphics-cards' })
+# ---------------------------------------------------------------- fans page
+# profiles: processor max state (100 = full boost, 99 = no turbo) and system cooling policy (1 = fans first, 0 = slow the CPU first)
+$FanProfiles = [ordered]@{ FanSilent = @(80, 0); FanCool = @(99, 1); FanPerf = @(100, 1) }
+function Get-PowerIndex($Sub, $Setting) {   # the AC value of a setting in the active plan; the last two 8-digit hex values are AC then DC
+    $h = [regex]::Matches((powercfg /q SCHEME_CURRENT $Sub $Setting | Out-String), '0x[0-9a-fA-F]{8}')
+    if ($h.Count -ge 2) { [Convert]::ToInt32($h[$h.Count - 2].Value, 16) }
+}
+function Set-FanProfile($Name) {
+    $v = $FanProfiles[$Name]
+    foreach ($m in '/setacvalueindex', '/setdcvalueindex') { powercfg $m SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX $v[0]; powercfg $m SCHEME_CURRENT SUB_PROCESSOR SYSCOOLPOL $v[1] }
+    powercfg /setactive SCHEME_CURRENT
+    Show-FanProfile; Set-Status "Cooling profile: $(@{ FanSilent = 'Silent'; FanCool = 'Cool & quiet'; FanPerf = 'Performance' }[$Name])."
+}
+function Show-FanProfile {
+    $max = Get-PowerIndex SUB_PROCESSOR PROCTHROTTLEMAX; $pol = Get-PowerIndex SUB_PROCESSOR SYSCOOLPOL
+    $script:FanSetting = $true
+    foreach ($k in $FanProfiles.Keys) { $ui[$k].IsChecked = $FanProfiles[$k][0] -eq $max -and ($null -eq $pol -or $FanProfiles[$k][1] -eq $pol) }   # desktops often hide the cooling policy
+    $script:FanSetting = $false
+}
+foreach ($k in $FanProfiles.Keys) {
+    $ui[$k].Tag = $k
+    $ui[$k].Add_Click({ if ($script:FanSetting) { return }; Set-FanProfile $this.Tag })
+}
+$FanVendors = [ordered]@{   # maker pattern -> fan app, and where to get it (msstore id, winget id or official page)
+    'ASUS'               = 'Armoury Crate', 'url', 'https://rog.asus.com/armoury-crate/'
+    'MSI|Micro-Star'     = 'MSI Center', 'msstore', '9NVMNJCR03XV'
+    'Gigabyte|AORUS'     = 'Gigabyte Control Center', 'url', 'https://www.gigabyte.com/Support'
+    'Lenovo'             = 'Lenovo Vantage / Legion Space', 'msstore', '9WZDNCRFJ4MV'
+    'HP|Hewlett'         = 'OMEN Gaming Hub', 'msstore', '9NQDW009T0T5'
+    'Alienware|Dell'     = 'Alienware Command Center / Dell Power Manager', 'url', 'https://www.dell.com/support/home'
+    'Acer'               = 'NitroSense / PredatorSense', 'url', 'https://www.acer.com/support'
+    'Razer'              = 'Razer Synapse', 'winget', 'Razer.Synapse4'
+}
+function Show-Fans {
+    if (-not $script:FanPc) {
+        $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue; $bb = Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue
+        $laptop = $cs.PCSystemType -eq 2 -or [bool](Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue)
+        $who = "$($cs.Manufacturer) $($bb.Manufacturer)"
+        $script:FanPc = @{ Laptop = $laptop; Maker = $(if ($laptop) { $cs.Manufacturer } else { $bb.Manufacturer }); Model = $(if ($laptop) { $cs.Model } else { $bb.Product })
+                           Vendor = $FanVendors.Keys | Where-Object { $who -match $_ } | Select-Object -First 1 }
+    }
+    $pc = $script:FanPc
+    $ui.TxtFanPc.Text = "$(if ($pc.Laptop) { 'Laptop' } else { 'Desktop' }): $($pc.Maker) $($pc.Model)".Trim()
+    $ui.TxtFanHow.Text = if ($pc.Laptop) {
+        "Laptop fans are run by the laptop's own controller chip, so only the maker's app can change them (fan modes like Silent / Performance / Turbo). $(if ($pc.Vendor) { "For your $($pc.Maker), that is $($FanVendors[$pc.Vendor][0])." } else { 'Look for the fan or performance app from your laptop maker.' }) Tools like FanControl usually cannot reach laptop fans; the cooling profiles above work on any laptop." }
+    else {
+        "Your CPU and case fans are run by your motherboard$(if ($pc.Maker) { " ($($pc.Maker))" }). Windows itself has no fan speed setting. Two ways to set fan curves: FanControl (free, works with most desktop boards, curves tied to CPU or GPU temperature), or the fan settings in your BIOS (often called Q-Fan or Smart Fan). GPU fans: MSI Afterburner." }
+    $ui.FanApps.Children.Clear()
+    $add = { param($el) $el.Margin = New-Object Windows.Thickness 0, 0, 8, 8; [void]$ui.FanApps.Children.Add($el) }
+    if ($pc.Vendor) {
+        $v = $FanVendors[$pc.Vendor]
+        if ($v[1] -eq 'url') { $b = New-Object Windows.Controls.Button; $b.Content = "Get $($v[0])"; $b.Style = $Window.FindResource('Btn'); $b.Tag = $v[2]; $b.Add_Click({ Start-Process explorer.exe $this.Tag }); & $add $b }
+        else { $b = New-DlButton $v[0] $v[2] $v[1]; $b.Content = "Install $($v[0])"; & $add $b }
+    }
+    if (-not $pc.Laptop) { $b = New-DlButton 'FanControl' 'Rem0o.FanControl'; if ($b.IsEnabled) { $b.Content = 'Install FanControl' }; & $add $b }
+    $b = New-DlButton 'MSI Afterburner' 'Guru3D.Afterburner'; if ($b.IsEnabled) { $b.Content = 'Install MSI Afterburner (GPU fan)' }; $b.Style = $Window.FindResource('Ghost'); & $add $b
+    $b = New-Object Windows.Controls.Button; $b.Content = 'Restart into BIOS'; $b.Style = $Window.FindResource('Ghost')
+    $b.Add_Click({
+        if ((Show-Dialog 'Restart into BIOS?' 'Your PC restarts right away and opens the BIOS / UEFI settings, where the fan curves live (look for Q-Fan, Smart Fan or Hardware Monitor). Save your work first.' @('Restart now', 'Cancel') 'warn') -ne 'Restart now') { return }
+        $o = shutdown.exe /r /fw /t 0 2>&1 | Out-String
+        if ($LASTEXITCODE) { Set-Status "This PC cannot restart straight into the BIOS (older BIOS mode). Restart and press Del or F2 while it starts. $o".Trim() $true }
+    })
+    & $add $b
+    Show-FanProfile
+}
 
 # ---------------------------------------------------------------- events
 $ui.BtnChangeKey.Add_Click({ [void](Request-License 'Enter a new key. If you cancel, your current key stays active.' 'Cancel') })
 $Pages = @{ NavDash = 'PageDash'; NavPerf = 'PagePerf'; NavInput = 'PageInput'; NavNet = 'PageNet'; NavPriv = 'PagePriv'; NavWin = 'PageWin'
             NavClean = 'PageClean'; NavStart = 'PageStart'; NavBoost = 'PageBoost'; NavDebloat = 'PageDebloat'; NavBench = 'PageBench'; NavMon = 'PageMon'; NavSettings = 'PageSettings'
-            NavDisplay = 'PageDisplay'; NavPad = 'PagePad'; NavApps = 'PageApps'; NavTools = 'PageTools'; NavFixer = 'PageFixer'
+            NavDisplay = 'PageDisplay'; NavPad = 'PagePad'; NavApps = 'PageApps'; NavTools = 'PageTools'; NavFans = 'PageFans'; NavFixer = 'PageFixer'
             NavProfiles = 'PageProfiles'; NavColor = 'PageColor'; NavTasks = 'PageTasks' }
 foreach ($n in $Pages.Keys) {
     $ui[$n].Add_Checked({
@@ -3144,7 +4399,7 @@ foreach ($n in $Pages.Keys) {
         $page.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Object Windows.Media.Animation.DoubleAnimation(0.0, 1.0, (New-Object Windows.Duration([TimeSpan]::FromMilliseconds(200))))))
         switch ($this.Name) {
             'NavStart' { Show-Startup } 'NavBoost' { Show-Boost } 'NavNet' { Show-Dns } 'NavDebloat' { Show-Debloat }
-            'NavClean' { Show-AutoClean } 'NavBench' { $ui.TxtBenchOut.Text = Format-Bench (Read-Bench) } 'NavSettings' { Show-License } 'NavDisplay' { Show-Display } 'NavPad' { $PadTimer.Start() } 'NavApps' { Show-Apps } 'NavInput' { Show-Timer }
+            'NavClean' { Show-AutoClean; Show-Disk } 'NavBench' { Show-Bench (Read-Bench) } 'NavTools' { Update-DlInstalled } 'NavFans' { Show-Fans; Update-DlInstalled } 'NavSettings' { Show-Settings } 'NavDisplay' { Show-Display } 'NavPad' { $PadTimer.Start() } 'NavApps' { Show-Apps } 'NavInput' { Show-Timer }
             'NavProfiles' { Show-Profiles } 'NavColor' { Show-Color } 'NavTasks' { $Tasks.Refresh(); $TaskTimer.Start() }
             'NavMon' { if (-not $script:UpdChecked) { $script:UpdChecked = $true; Start-UpdateCheck } }
         }
@@ -3170,10 +4425,16 @@ $Window.Add_SourceInitialized({
 })
 $ui.BtnMin.Add_Click({ $Window.WindowState = 'Minimized' })
 $ui.BtnClose.Add_Click({ $Window.Close() })
+if ($Minimized) { $Window.WindowState = 'Minimized' }
 $Window.Add_StateChanged({ $ui.Root.Margin = New-Object Windows.Thickness($(if ($Window.WindowState -eq 'Maximized') { 7 } else { 0 })) })
 
 foreach ($b in 'BtnRecPerf', 'BtnRecDisplay', 'BtnRecInput', 'BtnRecNet', 'BtnRecPad', 'BtnRecPriv', 'BtnRecWin') {
-    $ui[$b].Add_Click({ $cat = $this.Tag; Invoke-TweakSet @($Tweaks | Where-Object { $_.Cat -eq $cat -and $_.Rec }) })
+    $ui[$b].Add_Click({
+        $cat = $this.Tag; $set = @($Tweaks | Where-Object { $_.Cat -eq $cat -and $_.Rec })
+        $todo = @($set | Where-Object { -not (Test-Tweak $_) }); if (-not $todo) { Set-Status 'Everything recommended here is already on.'; return }
+        if ($AppSettings.Confirm -and (Show-Dialog "Apply $($todo.Count) recommended tweak(s)?" ((($todo | ForEach-Object { "$([char]0x2022) $($_.Title)" }) -join "`n") + "`n`nEach one is backed up and has its own Undo.") @('Apply', 'Cancel') 'question') -ne 'Apply') { return }
+        Invoke-TweakSet $set
+    })
 }
 
 $ui.BtnOptimize.Add_Click({
@@ -3183,7 +4444,7 @@ $ui.BtnOptimize.Add_Click({
     $fresh = $script:LastRestore -and ((Get-Date) - $script:LastRestore).TotalMinutes -lt 60
     $q = $(if ($fresh) { "A restore point was created $([int]((Get-Date) - $script:LastRestore).TotalMinutes) minute(s) ago." } else { 'Hype Tweaks will create a System Restore point first.' }) +
          " Then $n recommended optimizations will be applied.`n`nEvery change is backed up and has its own Undo button.`n`nContinue?"
-    if ([Windows.MessageBox]::Show($q, $AppName, 'YesNo', 'Question') -ne 'Yes') { return }
+    if ((Show-Dialog $AppName $q @('Yes', 'No') 'question') -ne 'Yes') { return }
     if ($fresh) { Invoke-TweakSet @($Tweaks | Where-Object { $_.Rec }); return }
     Set-Busy $true 'Creating restore point (this can take a minute)...'
     Invoke-Bg $RestoreWork $null {
@@ -3191,7 +4452,7 @@ $ui.BtnOptimize.Add_Click({
         Set-Busy $false; Show-RestoreResult $out
         if ($out -notlike 'OK*') {
             $q = "Could not create a restore point:`n$out`n`nApply the optimizations anyway? (Hype Tweaks still keeps its own backup of every change.)"
-            if ([Windows.MessageBox]::Show($q, $AppName, 'YesNo', 'Warning') -ne 'Yes') { Set-Status 'Cancelled.'; return }
+            if ((Show-Dialog $AppName $q @('Yes', 'No') 'warn') -ne 'Yes') { Set-Status 'Cancelled.'; return }
         }
         Invoke-TweakSet @($Tweaks | Where-Object { $_.Rec })
     }
@@ -3204,7 +4465,7 @@ $ui.BtnRevertAll.Add_Click({
     $b = Read-Backup
     $set = @($Tweaks | Where-Object { $b.ContainsKey($_.Id) })
     if (-not $set) { Set-Status 'Nothing to revert. No changes have been made by Hype Tweaks.'; return }
-    if ([Windows.MessageBox]::Show("Restore the original settings for $($set.Count) optimization(s)?", $AppName, 'YesNo', 'Question') -ne 'Yes') { return }
+    if ((Show-Dialog $AppName "Restore the original settings for $($set.Count) optimization(s)?" @('Yes', 'No') 'question') -ne 'Yes') { return }
     $fail = @(); foreach ($t in $set) { try { Undo-Tweak $t } catch { $fail += $t.Title } }
     Update-AllSwitches
     if ($fail) { Set-Status "Reverted with errors: $($fail -join ', ')" $true } else { Set-Status "Restored $($set.Count) optimization(s) to original. Restart to fully apply." }
@@ -3237,16 +4498,51 @@ $ui.BtnDnsCustom.Add_Click({
     if (-not $list) { Set-Status 'Enter at least one valid DNS server address, e.g. 1.1.1.1' $true; return }
     Set-Dns ($list -join ', ') $list
 })
+function Set-SpeedGauge([double]$Mbps) {   # log scale so 10, 100 and 1000 Mbps all move the needle
+    $f = [math]::Min(1, [math]::Log10(1 + [math]::Max(0, $Mbps)) / 3)
+    $ui.SpdArc.Data = Get-Arc 115 125 100 -135 (270 * $f)   # 270-degree dial: lower-left to lower-right
+}
+function Read-SpeedHistory { if (Test-Path $SpeedFile) { @(Get-Content $SpeedFile -Raw | ConvertFrom-Json | ForEach-Object { $_ }) } else { @() } }
+function Show-SpeedHistory {
+    $ui.SpdHist.Children.Clear(); $h = @(Read-SpeedHistory)
+    $ui.SpdHistBox.Visibility = if ($h) { 'Visible' } else { 'Collapsed' }
+    [array]::Reverse($h)
+    foreach ($r in $h) {
+        $t = New-Object Windows.Controls.TextBlock; $t.Style = $Window.FindResource('Small'); $t.FontFamily = 'Consolas'; $t.Margin = '0,2'
+        $t.Text = '{0,-18} {1,8} down {2,8} up {3,6} ms  lag {4,-3} {5}' -f $r.Date, $r.Down, $r.Up, $r.Ping, $r.Grade, $r.Isp
+        [void]$ui.SpdHist.Children.Add($t)
+    }
+}
+$SpeedPhases = 'Measuring ping...', 'Download', 'Upload', 'Done'
+$SpeedTimer = New-Object Windows.Threading.DispatcherTimer; $SpeedTimer.Interval = [TimeSpan]::FromMilliseconds(100)
+$SpeedTimer.Add_Tick({
+    $t = $script:SpeedRun; if (-not $t) { $this.Stop(); return }
+    if ($t.Phase -ge 0) { $ui.TxtSpdPhase.Text = $SpeedPhases[$t.Phase] }
+    if ($t.Phase -in 1, 2) { $ui.TxtSpdLive.Text = '{0:N0}' -f $t.Live; Set-SpeedGauge $t.Live }
+    if ($t.Phase -ge 1 -and $ui.TxtSpdPing.Text -eq '...') { $ui.TxtSpdPing.Text = [math]::Round($t.Ping); $ui.TxtSpdJit.Text = "ms, jitter $([math]::Round($t.Jitter, 1))" }
+    if ($t.Phase -ge 2 -and $ui.TxtSpdDown.Text -eq '...') { $ui.TxtSpdDown.Text = '{0:N0}' -f $t.Down }
+    if ($t.Phase -lt 3) { return }
+    $this.Stop(); $script:SpeedRun = $null; $ui.TxtSpeedBtn.Text = 'Start test'
+    if ($t.Error -and -not $t.Down) { foreach ($n in 'TxtSpdDown', 'TxtSpdUp', 'TxtSpdPing', 'TxtSpdGrade', 'TxtSpdLive') { $ui[$n].Text = '--' }; Set-SpeedGauge 0; Set-Status "Speed test failed: $($t.Error)" $true; return }
+    $loaded = [math]::Max($t.LoadedDown, $t.LoadedUp); $g = Get-LagGrade $t.Ping $loaded
+    $ui.TxtSpdUp.Text = '{0:N0}' -f $t.Up; $ui.TxtSpdDown.Text = '{0:N0}' -f $t.Down; $ui.TxtSpdLive.Text = '{0:N0}' -f $t.Down; $ui.TxtSpdPhase.Text = 'Mbps down'; Set-SpeedGauge $t.Down
+    $ui.TxtSpdGrade.Text = $g[0]; $ui.TxtSpdLoaded.Text = "ping $([math]::Round($loaded)) ms when busy"
+    $ui.TxtSpdSub.Text = "$($g[1]) Used $([math]::Round($t.Used / 1MB)) MB of data."
+    $rec = [pscustomobject]@{ Date = (Get-Date).ToString('g'); Down = [math]::Round($t.Down, 1); Up = [math]::Round($t.Up, 1); Ping = [math]::Round($t.Ping); Loaded = [math]::Round($loaded); Grade = $g[0]; Isp = $script:SpeedIsp }
+    try { New-Item $DataDir -ItemType Directory -Force | Out-Null; ConvertTo-Json @(@(Read-SpeedHistory) + $rec | Select-Object -Last 15) | Set-Content $SpeedFile -Encoding UTF8 } catch { }
+    Show-SpeedHistory
+    Set-Status "Speed test: $($rec.Down) Mbps down, $($rec.Up) Mbps up, $($rec.Ping) ms ping, lag under load $($g[0])."
+})
 $ui.BtnSpeed.Add_Click({
-    $ui.BtnSpeed.IsEnabled = $false; foreach ($n in 'TxtSpdDown', 'TxtSpdUp', 'TxtSpdPing') { $ui[$n].Text = '...' }
-    Set-Status 'Running speed test (about 20-40 s)...'
-    Invoke-Bg $SpeedWork $null {
-        param($out)
-        $ui.BtnSpeed.IsEnabled = $true
-        if ($out -notlike '{*') { foreach ($n in 'TxtSpdDown', 'TxtSpdUp', 'TxtSpdPing') { $ui[$n].Text = '--' }; Set-Status "Speed test failed: $out" $true; return }
-        $r = $out | ConvertFrom-Json
-        $ui.TxtSpdDown.Text = $r.Down; $ui.TxtSpdUp.Text = $r.Up; $ui.TxtSpdPing.Text = $r.Ping; $ui.TxtSpdJit.Text = "ms  (jitter $($r.Jitter) ms)"
-        Set-Status "Speed test: $($r.Down) Mbps down, $($r.Up) Mbps up, $($r.Ping) ms ping."
+    if ($script:SpeedRun) { $script:SpeedRun.Cancel(); Set-Status 'Speed test stopped.'; return }
+    foreach ($n in 'TxtSpdDown', 'TxtSpdUp', 'TxtSpdPing', 'TxtSpdGrade') { $ui[$n].Text = '...' }
+    $ui.TxtSpdJit.Text = 'ms'; $ui.TxtSpdLoaded.Text = 'bufferbloat'; $ui.TxtSpdLive.Text = '0'; Set-SpeedGauge 0; $ui.TxtSpeedBtn.Text = 'Stop'
+    $ui.TxtSpdSub.Text = 'Testing... keep other downloads and streams closed.'
+    $t = New-Object HT.SpeedTest; $script:SpeedRun = $t
+    $th = New-Object Threading.Thread ([Threading.ThreadStart][Delegate]::CreateDelegate([Threading.ThreadStart], $t, 'Run_8')); $th.IsBackground = $true; $th.Start()
+    $SpeedTimer.Start(); Set-Status 'Running speed test (about 20 s)...'
+    if (-not $script:SpeedIsp) {
+        Invoke-Bg $SpeedMetaWork $null { param($out) if ($out -like '{*') { $m = $out | ConvertFrom-Json; $script:SpeedIsp = $m.Isp; $ui.TxtSpdServer.Text = "$($m.Isp)  $([char]0xB7)  server: $($m.Server)" } }
     }
 })
 foreach ($b in 'BtnTimer05', 'BtnTimer1', 'BtnTimerOff') {
@@ -3280,7 +4576,7 @@ foreach ($id in $Fixes.Keys) {
 }
 $ui.BtnFlushDns.Add_Click({ Clear-DnsClientCache; Set-Status 'DNS cache flushed.' })
 $ui.BtnResetNet.Add_Click({
-    if ([Windows.MessageBox]::Show("Reset Winsock and TCP/IP to Windows defaults?`n`nThis also clears custom DNS and network tweaks. You must restart afterwards.", $AppName, 'YesNo', 'Warning') -ne 'Yes') { return }
+    if ((Show-Dialog $AppName "Reset Winsock and TCP/IP to Windows defaults?`n`nThis also clears custom DNS and network tweaks. You must restart afterwards." @('Yes', 'No') 'warn') -ne 'Yes') { return }
     netsh winsock reset | Out-Null; netsh int ip reset | Out-Null; ipconfig /flushdns | Out-Null
     Set-Status 'Network stack reset. Restart your PC to finish.'
 })
@@ -3289,15 +4585,55 @@ function Get-CleanOptions([bool]$DryRun) {
     @{ DryRun = $DryRun; Temp = $ui.ChkTemp.IsChecked; WinTemp = $ui.ChkWinTemp.IsChecked; Update = $ui.ChkUpdate.IsChecked; Shader = $ui.ChkShader.IsChecked
        Thumb = $ui.ChkThumb.IsChecked; Dumps = $ui.ChkDumps.IsChecked; Browser = $ui.ChkBrowser.IsChecked; DelivOpt = $ui.ChkDelivOpt.IsChecked; Recycle = $ui.ChkRecycle.IsChecked }
 }
-$ui.BtnScan.Add_Click({
-    $ui.TxtCleanOut.Text = 'Analyzing...'; Set-Busy $true 'Analyzing disk usage...'
-    Invoke-Bg $CleanWork (Get-CleanOptions $true) { param($out) Set-Busy $false 'Analysis finished.'; $ui.TxtCleanOut.Text = $out }
-})
+function Format-Size([double]$B) { if ($B -ge 1GB) { '{0:N1} GB' -f ($B / 1GB) } elseif ($B -ge 1MB) { '{0:N0} MB' -f ($B / 1MB) } elseif ($B -gt 0) { '{0:N0} KB' -f ($B / 1KB) } else { '0 MB' } }
+function Get-Arc([double]$Cx, [double]$Cy, [double]$R, [double]$Start, [double]$Sweep) {   # degrees clockwise from 12 o'clock
+    $Sweep = [math]::Max(0, [math]::Min(359.99, $Sweep)); if ($Sweep -le 0) { return $null }
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $pt = { param($d) $a = $d * [math]::PI / 180; ($Cx + $R * [math]::Sin($a)).ToString($inv) + ',' + ($Cy - $R * [math]::Cos($a)).ToString($inv) }
+    [Windows.Media.Geometry]::Parse("M $(& $pt $Start) A $($R.ToString($inv)),$($R.ToString($inv)) 0 $(if ($Sweep -gt 180) { 1 } else { 0 }) 1 $(& $pt ($Start + $Sweep))")
+}
+function Show-Disk {
+    $d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$env:SystemDrive'" -ErrorAction SilentlyContinue
+    if (-not $d.Size) { return }
+    $used = 100 * ($d.Size - $d.FreeSpace) / $d.Size
+    $ui.DiskArc.Data = Get-Arc 65 65 59 0 (3.6 * $used); $ui.TxtDiskPct.Text = "$([math]::Round($used))%"
+    $ui.TxtDiskInfo.Text = "Drive $($env:SystemDrive)  $([char]0xB7)  $(Format-Size $d.FreeSpace) free of $(Format-Size $d.Size)"
+}
+$CleanKeys = 'Temp', 'WinTemp', 'Update', 'Browser', 'Dumps', 'DelivOpt', 'Shader', 'Thumb', 'Recycle'
+function Show-CleanResult([string]$Out, [bool]$DryRun) {
+    $ui.CleanBusy.Visibility = 'Hidden'; $ui.BtnClean.IsEnabled = $true; $ui.BtnScan.IsEnabled = $true
+    $line = @($Out -split '\r?\n' | Where-Object { $_ -like '#JSON *' })[-1]
+    $ui.TxtCleanOut.Text = (@($Out -split '\r?\n' | Where-Object { $_ -notlike '#JSON *' }) -join "`r`n")
+    $r = try { $line.Substring(6) | ConvertFrom-Json } catch { $null }
+    if (-not $r) { $ui.TxtCleanTotal.Text = 'Something went wrong'; $ui.CleanDetails.IsExpanded = $true; return }
+    foreach ($k in $CleanKeys) { if ($ui["Sz$k"] -and $null -ne $r.Sizes.$k) { $ui["Sz$k"].Text = Format-Size $r.Sizes.$k } }
+    if ($ui.ChkRecycle.IsChecked) { $ui.SzRecycle.Text = $(if ($DryRun) { 'not measured' } else { 'emptied' }) }
+    $ui.TxtCleanHead.Text = if ($DryRun) { 'READY TO FREE' } else { 'FREED' }
+    $ui.TxtCleanTotal.Text = Format-Size $r.Total
+    $ui.TxtCleanSub.Text = if ($DryRun) { 'Click Clean now to delete it. Files in use are skipped.' } else { "Done at $((Get-Date).ToString('t')). Your PC has $(Format-Size $r.Total) more free space." }
+    Show-Disk
+    if (-not $DryRun) {   # a little bounce on the number
+        $st = New-Object Windows.Media.ScaleTransform 1, 1; $ui.TxtCleanTotal.RenderTransformOrigin = '0,0.5'; $ui.TxtCleanTotal.RenderTransform = $st
+        $b = New-Object Windows.Media.Animation.DoubleAnimation 1.25, 1, ([TimeSpan]::FromMilliseconds(600)); $b.EasingFunction = New-Object Windows.Media.Animation.ElasticEase -Property @{ Oscillations = 2; Springiness = 4 }
+        $st.BeginAnimation([Windows.Media.ScaleTransform]::ScaleXProperty, $b); $st.BeginAnimation([Windows.Media.ScaleTransform]::ScaleYProperty, $b)
+    }
+}
+function Start-Clean([bool]$DryRun) {
+    $ui.CleanBusy.Visibility = 'Visible'; $ui.BtnClean.IsEnabled = $false; $ui.BtnScan.IsEnabled = $false
+    $ui.TxtCleanTotal.Text = if ($DryRun) { 'Analyzing...' } else { 'Cleaning...' }
+    foreach ($k in $CleanKeys) { if ($ui["Chk$k"].IsChecked) { $ui["Sz$k"].Text = '...' } }
+    Set-Status $(if ($DryRun) { 'Analyzing disk usage...' } else { 'Cleaning...' })
+    Invoke-Bg $CleanWork (Get-CleanOptions $DryRun) { param($out) Show-CleanResult $out $script:CleanDry; Set-Status $(if ($script:CleanDry) { 'Analysis finished.' } else { 'Cleaning finished.' }) }
+    $script:CleanDry = $DryRun
+}
+$ui.BtnScan.Add_Click({ Start-Clean $true })
 $ui.BtnClean.Add_Click({
-    if ($ui.ChkRecycle.IsChecked -and [Windows.MessageBox]::Show('This will permanently empty the Recycle Bin. Continue?', $AppName, 'YesNo', 'Warning') -ne 'Yes') { return }
-    $ui.TxtCleanOut.Text = 'Cleaning...'; Set-Busy $true 'Cleaning...'
-    Invoke-Bg $CleanWork (Get-CleanOptions $false) { param($out) Set-Busy $false 'Cleaning finished.'; $ui.TxtCleanOut.Text = $out }
+    if (-not @($CleanKeys | Where-Object { $ui["Chk$_"].IsChecked }).Count) { Set-Status 'Pick at least one thing to clean.' $true; return }
+    if ($ui.ChkRecycle.IsChecked -and (Show-Dialog 'Empty the Recycle Bin?' 'Everything in it is deleted for good.' @('Clean', 'Cancel') 'warn') -ne 'Clean') { return }
+    Start-Clean $false
 })
+$ui.BtnCleanAll.Add_Click({ foreach ($k in $CleanKeys) { $ui["Chk$k"].IsChecked = $true } })
+$ui.BtnCleanSafe.Add_Click({ foreach ($k in $CleanKeys) { $ui["Chk$k"].IsChecked = $k -notin 'Shader', 'Thumb', 'Recycle' } })
 
 $ui.BtnStartRefresh.Add_Click({ Show-Startup; Set-Status 'Startup list refreshed.' })
 $ui.BtnBrowse.Add_Click({
@@ -3306,9 +4642,14 @@ $ui.BtnBrowse.Add_Click({
     if ($dlg.ShowDialog()) { $ui.TxtExe.Text = [IO.Path]::GetFileName($dlg.FileName) }
 })
 $ui.BtnDebloatAll.Add_Click({
-    $names = ($script:BloatFound | ForEach-Object Friendly) -join ', '
-    if ([Windows.MessageBox]::Show("Uninstall these $($script:BloatFound.Count) apps?`n`n$names", $AppName, 'YesNo', 'Warning') -eq 'Yes') { Remove-Bloat $script:BloatFound }
+    $pick = @($script:BloatBoxes | Where-Object IsChecked | ForEach-Object Tag); if (-not $pick) { return }
+    $careful = @($pick | Where-Object { $BloatCareful[$_.Name] })
+    $msg = "$(($pick | ForEach-Object Friendly) -join ', ')$(if ($careful) { "`n`nCareful: $(($careful | ForEach-Object Friendly) -join ', ') can matter for some people (see the notes on their tiles)." })"
+    if ((Show-Dialog "Remove $($pick.Count) app(s)?" $msg @('Remove', 'Cancel') 'warn') -eq 'Remove') { Remove-Bloat $pick }
 })
+$ui.BtnBloatRec.Add_Click({ foreach ($cb in $script:BloatBoxes) { $cb.IsChecked = -not $BloatCareful[$cb.Tag.Name] } })
+$ui.BtnBloatNone.Add_Click({ foreach ($cb in $script:BloatBoxes) { $cb.IsChecked = $false } })
+$ui.TxtBloatFind.Add_TextChanged({ Find-Bloat })
 $ui.TxtSearch.Add_TextChanged({ Update-Search $ui.TxtSearch.Text })
 $ui.TxtSearch.Add_KeyDown({ if ($_.Key -eq 'Escape') { $ui.TxtSearch.Text = '' } })
 
@@ -3326,7 +4667,7 @@ $ui.BtnImport.Add_Click({
     $todo = @($set | Where-Object { -not (Test-Tweak $_) })
     if (-not $todo) { Set-Status 'Everything in that setup is already active.'; return }
     $q = "Apply $($todo.Count) tweak(s) from this setup?`n`n" + (($todo | ForEach-Object { "  - $($_.Title)" }) -join "`n") + "`n`nTweaks you already have on stay on. Every change is backed up."
-    if ([Windows.MessageBox]::Show($q, $AppName, 'YesNo', 'Question') -eq 'Yes') { Invoke-TweakSet $todo }
+    if ((Show-Dialog $AppName $q @('Yes', 'No') 'question') -eq 'Yes') { Invoke-TweakSet $todo }
 })
 
 $ui.SwAutoClean.Add_Click({
@@ -3338,24 +4679,26 @@ $ui.SwAutoClean.Add_Click({
 })
 
 $ui.BtnBench.Add_Click({
-    $ui.TxtBenchOut.Text = 'Running... keep the PC idle for about 20 seconds.'
-    Set-Busy $true 'Benchmark running...'; $ui.BtnBench.IsEnabled = $false
-    Invoke-Bg $BenchWork $null {
+    Set-Busy $true 'Benchmark running...'; $ui.BtnBench.IsEnabled = $false; $ui.BtnBenchReset.IsEnabled = $false
+    $script:BenchProg.Stage = 0; Set-BenchStage 0; Set-CarDriving $true; $BenchTimer.Start()
+    Invoke-Bg $BenchWork $script:BenchProg {
         param($out)
-        Set-Busy $false; $ui.BtnBench.IsEnabled = $true
+        Set-Busy $false; $ui.BtnBench.IsEnabled = $true; $ui.BtnBenchReset.IsEnabled = $true
+        $BenchTimer.Stop(); Set-BenchStage 6; Set-CarDriving $false
         try {
             $run = $out | ConvertFrom-Json -ErrorAction Stop
             $runs = @(Read-Bench) + $run
             if (-not (Test-Path $DataDir)) { New-Item $DataDir -ItemType Directory -Force | Out-Null }
             ConvertTo-Json @($runs) -Depth 3 | Set-Content $BenchFile -Encoding UTF8
-            $ui.TxtBenchOut.Text = Format-Bench $runs
+            Show-Bench $runs -Animate
+            $ui.TxtBenchStage.Text = "Finished! Grade $($ui.TxtGrade.Text)."
             Set-Status $(if ($runs.Count -eq 1) { 'Baseline saved. Apply tweaks, restart, then run the benchmark again.' } else { 'Benchmark finished.' })
-        } catch { $ui.TxtBenchOut.Text = "Benchmark failed:`r`n$out"; Set-Status 'Benchmark failed.' $true }
+        } catch { $ui.TxtBenchOut.Text = "Benchmark failed:`r`n$out"; $ui.TxtBenchStage.Text = 'The race crashed. Details are in the full results table.'; Set-Status 'Benchmark failed.' $true }
     }
 })
 $ui.BtnBenchReset.Add_Click({
     Remove-Item $BenchFile -ErrorAction SilentlyContinue
-    $ui.TxtBenchOut.Text = Format-Bench @(); Set-Status 'Baseline cleared. The next run becomes the new baseline.'
+    Show-Bench @(); Set-BenchStage -1; $ui.TxtBenchStage.Text = 'Baseline cleared. The next race becomes your new baseline.'; Set-Status 'Baseline cleared. The next run becomes the new baseline.'
 })
 
 $ui.BtnBoostHigh.Add_Click({ Add-BoostFromUi 3 })
@@ -3368,9 +4711,11 @@ $Window.Add_ContentRendered({
     [void]$script:SensorPS.BeginInvoke()
     $LiveTimer.Start()
     # automatic safety net: one restore point per day, made in the background as soon as the app opens
-    $script:RestoreRunning = $true
-    Invoke-Bg $RestoreWork @{ SkipIfRecent = $true } { param($out) $script:RestoreRunning = $false; Show-RestoreResult $out }
-    if (-not $ScreenshotDir) { Invoke-Bg $UpdateCheckWork $UpdateRepo { param($out) Show-UpdateOffer $out } }
+    if ($AppSettings.Restore) {
+        $script:RestoreRunning = $true
+        Invoke-Bg $RestoreWork @{ SkipIfRecent = $true } { param($out) $script:RestoreRunning = $false; Show-RestoreResult $out }
+    } else { $ui.TxtSafety.Text = 'Safety: daily restore point is off (Settings). Tweak backups and Undo still work.' }
+    if (-not $ScreenshotDir -and $AppSettings.AutoUpdate) { Start-AppUpdCheck }
     if (-not $ScreenshotDir -and -not (Test-ColorDefault $script:ColorKept)) { Set-ScreenColor $script:ColorKept }
 })
 $Window.Add_Closed({ $LiveTimer.Stop(); $Sensors.Run = $false; if ($script:Keep) { & $script:Keep.Revert } })
@@ -3383,7 +4728,7 @@ $UpdateCheckWork = {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
         $r = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -TimeoutSec 8 -Headers @{ 'User-Agent' = 'HypeTweaks-Updater' }
         $a = @($r.assets | Where-Object { $_.name -like '*.exe' })[0]
-        @{ Tag = $r.tag_name; Url = $a.browser_download_url; Digest = $a.digest; Page = $r.html_url } | ConvertTo-Json -Compress
+        @{ Tag = $r.tag_name; Url = $a.browser_download_url; Digest = $a.digest; Page = $r.html_url; Size = [long]$a.size; Notes = "$($r.body)" } | ConvertTo-Json -Compress
     } catch { '' }   # offline or no release yet: stay quiet
 }
 # downloads next to the running exe (same drive, so the swap is one move) and checks the sha256 GitHub publishes for the file
@@ -3413,23 +4758,176 @@ function Start-SwapHelper([int]$WaitPid, [string]$New, [string]$Exe) {
     $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))   # computed first: inline in -ArgumentList it would not parse
     Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-EncodedCommand', $enc
 }
-function Show-UpdateOffer([string]$Out) {
+# release notes are the commit message (see release.yml): bullets kept, links and sign-offs dropped
+function Format-ReleaseNotes([string]$Body) {
+    $l = @($Body -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^(Co-Authored-By|\*\*Full Changelog|Full Changelog|## )' } |
+        ForEach-Object { ($_ -replace '^[-*]\s+', "$([char]0x2022) " -replace '\(?https?://\S+\)?', '' -replace '\*\*|__|`', '').Trim() } | Where-Object { $_ })
+    if ($l) { $l -join "`n" } else { 'Fixes and improvements.' }
+}
+function Start-AppUpdCheck([switch]$Manual) {
+    $ui.TxtAppUpd.Text = 'Checking...'; $ui.BtnAppUpdCheck.IsEnabled = $false
+    Invoke-Bg $UpdateCheckWork $UpdateRepo { param($out) $ui.BtnAppUpdCheck.IsEnabled = $true; Show-UpdateOffer $out -Manual:$script:UpdManual }
+    $script:UpdManual = [bool]$Manual
+}
+function Show-UpdateOffer([string]$Out, [switch]$Manual) {
     $r = try { $Out | ConvertFrom-Json -ErrorAction Stop } catch { $null }   # offline, rate-limited or odd reply: stay quiet
-    if (-not $r -or -not $r.Tag -or -not (Test-NewerVersion $r.Tag $AppVersion)) { return }
-    $exe = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
-    if (-not $r.Url -or $exe -match '\\(powershell|pwsh)\.exe$') {   # running the .ps1, not the exe: point to the release page
-        Set-Status "$AppName $($r.Tag) is available: $($r.Page)"; return
+    $script:AppUpdChecked = Get-Date
+    if (-not $r -or -not $r.Tag) { $ui.TxtAppUpd.Text = "Could not reach GitHub. Check your connection and try again."; if ($Manual) { Set-Status 'Update check failed: no connection.' $true }; return }
+    if (-not (Test-NewerVersion $r.Tag $AppVersion)) {
+        $ui.TxtAppUpd.Text = "You're on the latest version. Checked $((Get-Date).ToString('t'))."; $ui.UpdStateIcon.Text = [char]0xE73E; $ui.UpdStateIcon.Foreground = '#3DDC97'
+        if ($Manual) { Set-Status "You're on the latest version (v$AppVersion)." }
+        return
     }
-    if ([Windows.MessageBox]::Show("$AppName $($r.Tag) is available (you have v$AppVersion).`n`nDownload and install it now? The app restarts by itself.", $AppName, 'YesNo', 'Information') -ne 'Yes') { return }
-    Set-Status "Downloading $AppName $($r.Tag)..."
+    $script:UpdInfo = $r
+    $ui.TxtAppUpd.Text = "Version $($r.Tag.TrimStart('v')) is ready to install."; $ui.UpdStateIcon.Text = [char]0xE896; $ui.UpdStateIcon.Foreground = '#FF4A62'
+    $ui.TxtUpdPill.Text = "Update to $($r.Tag)"; $ui.BtnUpdPill.Visibility = 'Visible'; $ui.TxtVersion.Visibility = 'Collapsed'
+    Show-UpdatePopup
+}
+function Start-Anim($Target, $Prop, [double]$To, [int]$Ms, $Ease = $null, [int]$Delay = 0) {
+    $a = New-Object Windows.Media.Animation.DoubleAnimation $To, ([TimeSpan]::FromMilliseconds($Ms))
+    if ($Ease) { $a.EasingFunction = $Ease }; if ($Delay) { $a.BeginTime = [TimeSpan]::FromMilliseconds($Delay) }
+    $Target.BeginAnimation($Prop, $a)
+}
+function Show-UpdatePopup {
+    $r = $script:UpdInfo; if (-not $r) { return }
+    $ui.UpdTitle.Text = "$AppName $($r.Tag)"; $ui.UpdFrom.Text = "You have v$AppVersion$(if ($r.Size) { "  $([char]0xB7)  $([math]::Round($r.Size / 1KB)) KB download" })"
+    $ui.UpdNotes.Text = Format-ReleaseNotes $r.Notes
+    $ui.UpdProgBox.Visibility = 'Collapsed'; $ui.BtnUpdNow.IsEnabled = $true; $ui.BtnUpdLater.IsEnabled = $true; $ui.TxtUpdNow.Text = 'Update now'
+    $ui.UpdOverlay.Visibility = 'Visible'; $ui.UpdOverlay.Opacity = 0
+    $back = New-Object Windows.Media.Animation.BackEase -Property @{ EasingMode = 'EaseOut'; Amplitude = 0.5 }
+    Start-Anim $ui.UpdOverlay ([Windows.UIElement]::OpacityProperty) 1 200
+    Start-Anim $ui.UpdCard ([Windows.UIElement]::OpacityProperty) 1 260
+    foreach ($p in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) { Start-Anim $ui.UpdScale $p 1 420 $back }
+    Start-Anim $ui.UpdShift ([Windows.Media.TranslateTransform]::YProperty) 0 420 $back
+    $pop = New-Object Windows.Media.Animation.ElasticEase -Property @{ EasingMode = 'EaseOut'; Oscillations = 2; Springiness = 5 }
+    foreach ($p in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) { Start-Anim $ui.UpdIconSc $p 1 800 $pop 180 }
+    $spin = New-Object Windows.Media.Animation.DoubleAnimation 0, 360, ([TimeSpan]::FromSeconds(8)); $spin.RepeatBehavior = 'Forever'
+    $ui.UpdRot.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, $spin)
+}
+function Hide-UpdatePopup {
+    Start-Anim $ui.UpdOverlay ([Windows.UIElement]::OpacityProperty) 0 160
+    foreach ($p in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) { Start-Anim $ui.UpdScale $p 0.9 160 }
+    Start-Anim $ui.UpdShift ([Windows.Media.TranslateTransform]::YProperty) 20 160
+    $t = New-Object Windows.Threading.DispatcherTimer; $t.Interval = [TimeSpan]::FromMilliseconds(170)
+    $t.Add_Tick({ $this.Stop(); $ui.UpdOverlay.Visibility = 'Collapsed'; $ui.UpdCard.Opacity = 0; $ui.UpdScale.ScaleX = 0.8; $ui.UpdScale.ScaleY = 0.8; $ui.UpdShift.Y = 30; $ui.UpdIconSc.ScaleX = 0; $ui.UpdIconSc.ScaleY = 0 })
+    $t.Start()
+}
+$ui.BtnUpdLater.Add_Click({ Hide-UpdatePopup; Set-Status "Update saved for later: click ""Update to $($script:UpdInfo.Tag)"" in the sidebar any time." })
+$ui.BtnUpdPill.Add_Click({ Show-UpdatePopup })
+$ui.UpdOverlay.Add_MouseLeftButtonDown({ if ($_.OriginalSource -eq $ui.UpdOverlay -and $ui.BtnUpdLater.IsEnabled) { Hide-UpdatePopup } })
+$ui.BtnUpdNow.Add_Click({
+    $r = $script:UpdInfo
+    $exe = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    if (-not $r.Url -or $exe -match '\\(powershell|pwsh)\.exe$') { Start-Process explorer.exe $r.Page; Hide-UpdatePopup; return }   # running the .ps1: the release page has the exe
     $script:UpdExe = $exe; $script:UpdNew = "$exe.new"
+    $ui.BtnUpdNow.IsEnabled = $false; $ui.BtnUpdLater.IsEnabled = $false; $ui.TxtUpdNow.Text = 'Downloading...'
+    $ui.UpdProgBox.Visibility = 'Visible'; $ui.UpdProg.Value = 0; $ui.UpdProgTxt.Text = 'Starting download...'
+    $script:UpdProgTimer = New-Object Windows.Threading.DispatcherTimer; $script:UpdProgTimer.Interval = [TimeSpan]::FromMilliseconds(120)
+    $script:UpdProgTimer.Add_Tick({
+        $len = (Get-Item -LiteralPath $script:UpdNew -ErrorAction SilentlyContinue).Length
+        if ($len -and $script:UpdInfo.Size) { $ui.UpdProg.Value = [math]::Min(100, 100 * $len / $script:UpdInfo.Size); $ui.UpdProgTxt.Text = "$([math]::Round($len / 1KB)) of $([math]::Round($script:UpdInfo.Size / 1KB)) KB" }
+    })
+    $script:UpdProgTimer.Start()
     Invoke-Bg $UpdateDownloadWork @{ Url = $r.Url; Digest = $r.Digest; Dest = $script:UpdNew } {
         param($out)
-        if ($out -ne 'OK') { Set-Status "Update failed: $out" $true; return }
-        try { [void](Start-SwapHelper $PID $script:UpdNew $script:UpdExe) } catch { Set-Status "Update failed: $($_.Exception.Message)" $true; return }
-        $Window.Close()
+        $script:UpdProgTimer.Stop()
+        if ($out -ne 'OK') { $ui.UpdProgTxt.Text = "Update failed: $($out -replace '^ERR:\s*')"; $ui.UpdProgTxt.Foreground = '#FF7A8F'; $ui.TxtUpdNow.Text = 'Try again'; $ui.BtnUpdNow.IsEnabled = $true; $ui.BtnUpdLater.IsEnabled = $true; return }
+        $ui.UpdProg.Value = 100; $ui.UpdProgTxt.Text = 'Verified. Installing and restarting...'; $ui.TxtUpdNow.Text = 'Restarting...'
+        try { [void](Start-SwapHelper $PID $script:UpdNew $script:UpdExe) } catch { $ui.UpdProgTxt.Text = "Update failed: $($_.Exception.Message)"; $ui.BtnUpdLater.IsEnabled = $true; return }
+        $t = New-Object Windows.Threading.DispatcherTimer; $t.Interval = [TimeSpan]::FromMilliseconds(700); $t.Add_Tick({ $this.Stop(); $Window.Close() }); $t.Start()
+    }
+})
+
+# ---------------------------------------------------------------- settings page
+$StartTask = 'Hype Tweaks (start with Windows)'
+$ConfigDir = Join-Path $DataDir 'configs'
+function Test-RunningExe { [Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$' }
+function Show-Settings {
+    $ui.TxtUpdVer.Text = "$AppName v$AppVersion"
+    if (-not $script:AppUpdChecked) { $ui.TxtAppUpd.Text = 'Not checked yet this session.' }
+    $ui.SwAutoUpd.IsChecked = [bool]$AppSettings.AutoUpdate; $ui.SwRestore.IsChecked = [bool]$AppSettings.Restore; $ui.SwConfirm.IsChecked = [bool]$AppSettings.Confirm
+    $ui.SwStartWin.IsChecked = [bool](Get-ScheduledTask -TaskName $StartTask -ErrorAction SilentlyContinue)
+    $ui.SwStartWin.IsEnabled = Test-RunningExe
+    if (-not (Test-RunningExe)) { $ui.TxtStartWin.Text = 'Available in the .exe version.' }
+    $n = @((Read-Backup).Keys).Count
+    $ui.TxtDataInfo.Text = "Backups of $n changed setting(s), configs and app settings are kept in $DataDir. Your license and backups survive updates."
+    $ui.TxtAbout.Text = "$AppName v$AppVersion"
+    Show-Configs
+    Show-License
+}
+function Show-Configs {
+    $ui.CfgList.Children.Clear()
+    $files = @(Get-ChildItem $ConfigDir -Filter *.json -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
+    if (-not $files) { [void]$ui.CfgList.Children.Add((New-Card 'No saved configs yet' 'Click "Save current setup" to keep a snapshot of the tweaks you have on now.' @() $null)); return }
+    foreach ($f in $files) {
+        $cnt = try { @((Get-Content $f.FullName -Raw | ConvertFrom-Json).tweaks).Count } catch { 0 }
+        $sp = New-Object Windows.Controls.StackPanel; $sp.Orientation = 'Horizontal'
+        foreach ($a in @('Apply', 'Btn'), @('Export', 'Ghost'), @('Delete', 'Danger')) {
+            $b = New-Object Windows.Controls.Button; $b.Content = $a[0]; $b.Style = $Window.FindResource($a[1]); $b.Tag = @{ Act = $a[0]; Path = $f.FullName; Name = $f.BaseName }
+            $b.Margin = '0,0,8,0'; [void]$sp.Children.Add($b)
+            $b.Add_Click({
+                $t = $this.Tag
+                switch ($t.Act) {
+                    'Apply' {
+                        try { $set = @(Read-SetupFile $t.Path) } catch { Set-Status "Could not read $($t.Name): $($_.Exception.Message)" $true; return }
+                        $todo = @($set | Where-Object { -not (Test-Tweak $_) })
+                        if (-not $todo) { Set-Status "Everything in ""$($t.Name)"" is already on."; return }
+                        if ((Show-Dialog "Apply ""$($t.Name)""?" ("Turns on $($todo.Count) tweak(s):`n" + (($todo | Select-Object -First 12 | ForEach-Object { "$([char]0x2022) $($_.Title)" }) -join "`n") + $(if ($todo.Count -gt 12) { "`n and $($todo.Count - 12) more" }) + "`n`nTweaks you already have stay on. Every change is backed up.") @('Apply', 'Cancel') 'question') -eq 'Apply') { Invoke-TweakSet $todo }
+                    }
+                    'Export' {
+                        $dlg = New-Object Microsoft.Win32.SaveFileDialog; $dlg.Filter = 'Hype Tweaks setup (*.json)|*.json'; $dlg.FileName = "$($t.Name).json"
+                        if ($dlg.ShowDialog()) { Copy-Item $t.Path $dlg.FileName -Force; Set-Status "Exported ""$($t.Name)"" to $($dlg.FileName)." }
+                    }
+                    'Delete' { if ((Show-Dialog "Delete ""$($t.Name)""?" 'Only the saved config is deleted. Your current tweaks do not change.' @('Delete', 'Cancel') 'danger') -eq 'Delete') { Remove-Item $t.Path -Force; Show-Configs; Set-Status "Deleted config ""$($t.Name)""." } }
+                }
+            })
+        }
+        [void]$ui.CfgList.Children.Add((New-Card $f.BaseName "$cnt tweak(s)  $([char]0xB7)  saved $($f.LastWriteTime.ToString('g'))" @() $sp))
     }
 }
+$ui.BtnAppUpdCheck.Add_Click({ Start-AppUpdCheck -Manual })
+$ui.BtnChangelog.Add_Click({ Start-Process explorer.exe "https://github.com/$UpdateRepo/releases" })
+$ui.SwAutoUpd.Add_Click({ Set-AppSetting AutoUpdate ([bool]$ui.SwAutoUpd.IsChecked) })
+$ui.SwRestore.Add_Click({ Set-AppSetting Restore ([bool]$ui.SwRestore.IsChecked) })
+$ui.SwConfirm.Add_Click({ Set-AppSetting Confirm ([bool]$ui.SwConfirm.IsChecked) })
+$ui.SwStartWin.Add_Click({
+    try {
+        if ($ui.SwStartWin.IsChecked) {
+            $exe = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+            $a = New-ScheduledTaskAction -Execute $exe -Argument '-Minimized'
+            $tr = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
+            $pr = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Highest   # no UAC prompt at sign-in
+            $st = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+            Register-ScheduledTask -TaskName $StartTask -Action $a -Trigger $tr -Principal $pr -Settings $st -Description 'Starts Hype Tweaks minimized at sign-in' -Force -ErrorAction Stop | Out-Null
+            Set-Status 'Hype Tweaks will start minimized when you sign in.'
+        } else { Unregister-ScheduledTask -TaskName $StartTask -Confirm:$false -ErrorAction Stop; Set-Status 'Hype Tweaks no longer starts with Windows.' }
+    } catch { Set-Status "Could not change startup: $($_.Exception.Message)" $true }
+    $ui.SwStartWin.IsChecked = [bool](Get-ScheduledTask -TaskName $StartTask -ErrorAction SilentlyContinue)
+})
+$ui.BtnCfgSave.Add_Click({
+    if ((Show-Dialog 'Save current setup' 'Give this config a name (for example "Valorant" or "Before experimenting").' @('Save', 'Cancel') 'question' "My setup $((Get-Date).ToString('yyyy-MM-dd'))") -ne 'Save') { return }
+    $name = ("$DialogInput".Trim() -replace '[\\/:*?"<>|]', '-'); if (-not $name) { return }
+    New-Item $ConfigDir -ItemType Directory -Force | Out-Null
+    $n = Export-Setup (Join-Path $ConfigDir "$name.json"); Show-Configs; Set-Status "Saved config ""$name"" ($n tweak(s))."
+})
+$ui.BtnCfgImport.Add_Click({
+    $dlg = New-Object Microsoft.Win32.OpenFileDialog; $dlg.Filter = 'Hype Tweaks setup (*.json)|*.json'
+    if (-not $dlg.ShowDialog()) { return }
+    try { [void](Read-SetupFile $dlg.FileName) } catch { Set-Status "Import failed: $($_.Exception.Message)" $true; return }
+    New-Item $ConfigDir -ItemType Directory -Force | Out-Null; Copy-Item $dlg.FileName (Join-Path $ConfigDir ([IO.Path]::GetFileName($dlg.FileName))) -Force
+    Show-Configs; Set-Status "Imported $([IO.Path]::GetFileNameWithoutExtension($dlg.FileName)). Click Apply to use it."
+})
+$ui.BtnOpenData.Add_Click({ New-Item $DataDir -ItemType Directory -Force | Out-Null; Start-Process explorer.exe $DataDir })
+$ui.BtnUndoAll.Add_Click({ $ui.BtnRevertAll.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Button]::ClickEvent))) })
+$ui.BtnResetApp.Add_Click({
+    if ((Show-Dialog 'Reset app settings?' "Puts the Settings switches back to default, resets your screen colors and forgets the selected game profile.`n`nYour tweaks, backups, saved configs and license are kept." @('Reset', 'Cancel') 'warn') -ne 'Reset') { return }
+    Remove-Item $SettingsFile, $ProfileFile -ErrorAction SilentlyContinue
+    $script:AppSettings = @{ AutoUpdate = $true; Restore = $true; Confirm = $false }
+    Reset-ScreenColor
+    Show-Settings; Set-Status 'App settings reset.'
+})
+$ui.BtnGitHub.Add_Click({ Start-Process explorer.exe "https://github.com/$UpdateRepo" })
+$ui.BtnReport.Add_Click({ Start-Process explorer.exe "https://github.com/$UpdateRepo/issues/new" })
 
 # ---------------------------------------------------------------- self-test (no admin needed): .\Hype Tweaks.ps1 -SelfTest
 if ($SelfTest) {
@@ -3469,8 +4967,12 @@ if ($SelfTest) {
     if ($enc.Length -gt 30000) { throw 'auto-clean command too long' }
     # benchmark produces sane numbers and formats
     $run = & $BenchWork | ConvertFrom-Json
-    if ($run.LatAvg -le 0 -or $run.Cpu -le 0) { throw 'benchmark failed' }
+    if ($run.LatAvg -le 0 -or $run.Cpu -le 0 -or $run.CpuN -le $run.Cpu -or $run.Mem -le 0 -or $run.DiskR -le 0) { throw "benchmark failed: $($run | ConvertTo-Json -Compress)" }
     [void](Format-Bench @($run, $run))
+    $old = [pscustomobject]@{ Date = 'x'; LatAvg = 1.5; LatP99 = 2; Cpu = 50; Ping = 20; Jitter = 1 }   # a v1.6 run, without the new tests
+    Show-Bench @($old, $run); if ($ui.BenchTiles.Children.Count -lt 7 -or $ui.TxtGrade.Text -notmatch '^[SABCD]$') { throw 'bench tiles' }
+    if ((Get-BenchGrade 1000) -ne 'S' -or (Get-BenchGrade 10) -ne 'D' -or (Get-BenchPoints ([pscustomobject]@{ Jitter = 0 }) $BenchParts[7]) -ne 1500) { throw 'bench grading' }
+    Show-Bench @()
     # history survives save/reload over several runs (flat list, not nested)
     $BenchFile = Join-Path $env:TEMP 'hypetweaks-bench-test.json'; Remove-Item $BenchFile -ErrorAction SilentlyContinue
     foreach ($i in 1..3) { ConvertTo-Json @(@(Read-Bench) + $run) -Depth 3 | Set-Content $BenchFile -Encoding UTF8 }
@@ -3479,7 +4981,7 @@ if ($SelfTest) {
     # cleaner dry run raises no errors (e.g. for browsers that are not installed)
     $ce = @(& $CleanWork @{ DryRun = $true; Temp = $true; Browser = $true; Dumps = $true; Shader = $true } 2>&1 | Where-Object { $_ -is [Management.Automation.ErrorRecord] })
     if ($ce.Count) { throw "cleaner errors: $($ce[0])" }
-    "bench: latency avg $($run.LatAvg) ms, p99 $($run.LatP99) ms, cpu $($run.Cpu), ping $($run.Ping) ms"
+    "bench: latency avg $($run.LatAvg) ms, p99 $($run.LatP99) ms, cpu $($run.Cpu)/$($run.CpuN), mem $($run.Mem) GB/s, disk R $($run.DiskR) W $($run.DiskW) MB/s, ping $($run.Ping) ms, score $(Get-BenchTotal $run) ($(Get-BenchGrade (Get-BenchTotal $run)))"
     # ring, cards, sensors, update check
     Set-Ring 50; if (-not $ui.RingArc.Data) { throw 'ring failed' }; Set-Ring 100; Set-Ring 0
     if (@($Cards | Where-Object { -not $_.Undo -or -not $_.Strip }).Count) { throw 'card parts missing' }
@@ -3498,7 +5000,8 @@ if ($SelfTest) {
     if (@(Read-WingetTable 'No installed package found matching input criteria.').Count) { throw 'winget empty output' }
     $apps = @(Get-InstalledApps); if ($apps.Count -lt 3) { throw 'installed apps not read' }
     $nic = ($Tweaks | Where-Object Id -eq 'ethintmod'); [void](Test-Tweak $nic)
-    if ($ui.ToolGrid.Children.Count -ne 8) { throw 'tool links missing' }
+    if ($ui.ToolGrid.Children.Count -ne $ToolLinks.Count -or $ui.DlList.Children.Count -ne 2 * $Downloads.Count) { throw 'tool links missing' }
+    if (@($script:DlButtons | Where-Object { $_.Tag.Id -notmatch '^[\w.+-]+$' }).Count) { throw 'bad winget id' }   # ids go into a command line
     "new pages: $($hz[0]) of $($hz[1]) Hz, $($apps.Count) installed apps, $(@(Get-NicMatches $nic).Count) ethernet match(es), $(@($PadRegs).Count / 3) usb controller(s), $(@($BtRegs).Count / 3) bluetooth adapter(s), usb3 link power $(Get-PowerSetting '2a737441-1930-4402-8d77-b2bebba308a3' 'd4e98f31-5ffe-4ce1-be31-1b38b384c009')"
     if ($Cards.Count -ne $Tweaks.Count) { throw 'card count mismatch' }
     # 1.4: startup flags, task list, system details, screen color, display modes, profiles, controller
@@ -3519,6 +5022,23 @@ if ($SelfTest) {
     if ($ui.PadSlots.Children.Count -ne 5 -or $ui.ListFan.Children.Count -ne 1) { throw 'controller slots / fan card' }
     # names with hidden control characters (e.g. Roblox's uninstall entry ends in a NUL) must still make a card
     if ((New-Card "Roblox Player for x$([char]0)" "a$([char]1)b" @('Tag')).GetType().Name -ne 'Border') { throw 'card with NUL failed' }
+    $ed = [byte[]](0,255,255,255,255,255,255,0, 30,109, 0x7F,0x5B, 1,1,1,1, 12,31, 1,4, 0xB5, 60,34, 0x78) + [byte[]](,0 * 30)
+    $ed += [byte[]](0x56,0x5E, 0x00,0xA0,0xA0, 0xA0,0x29,0x50, 0x30,0x20,0x35,0x00, 0x55,0x50,0x21, 0,0,0x1A)   # 2560x1440, 597x336 mm
+    $ed += [byte[]](0,0,0,0xFC,0) + [Text.Encoding]::ASCII.GetBytes("LG ULTRAGEAR`n") + [byte[]](0,0,0,0xFF,0) + [Text.Encoding]::ASCII.GetBytes("123ABC`n      ") + [byte[]](,0 * 20)
+    $ep = Read-Edid $ed
+    if ($ep.Maker -ne 'GSM' -or $ep.Name -ne 'LG ULTRAGEAR' -or $ep.Serial -ne '123ABC' -or $ep.W -ne 2560 -or $ep.H -ne 1440 -or $ep.Inch -ne 27 -or $ep.Year -ne 2021) { throw "edid: $($ep | ConvertTo-Json -Compress)" }
+    "monitors: $((Get-MonitorInfo | ForEach-Object { "$($_.Maker) $($_.Name) $($_.W)x$($_.H)@$($_.Hz)/$($_.MaxHz) $($_.Link) $($_.Inch)in HDR $($_.Hdr) $($_.Bits)bit main=$($_.Main)" }) -join ' | ')"
+    Show-Monitors; if (-not $ui.MonList.Children.Count) { throw 'monitor cards' }
+    Show-Debloat; if (@($script:BloatBoxes).Count -ne @($script:BloatFound).Count) { throw 'debloat tiles' }
+    $ui.TxtBloatFind.Text = 'zzz-none'; if (@($script:BloatBoxes | Where-Object Visibility -eq 'Visible').Count) { throw 'debloat search' }; $ui.TxtBloatFind.Text = ''
+    if ($BloatApps.Count -lt 60) { throw "bloat list: $($BloatApps.Count)" }
+    "debloat: $($BloatApps.Count) known, $(@($script:BloatFound).Count) installed here, onedrive $([bool](Get-OneDrivePath))"
+    Show-Fans; if ($ui.FanApps.Children.Count -lt 2) { throw 'fan apps' }
+    "fans: $($ui.TxtFanPc.Text), vendor app $(if ($script:FanPc.Vendor) { $FanVendors[$script:FanPc.Vendor][0] } else { 'none' }), profile $(@($FanProfiles.Keys | Where-Object { $ui[$_].IsChecked }) -join ',') (max $(Get-PowerIndex SUB_PROCESSOR PROCTHROTTLEMAX), cooling $(Get-PowerIndex SUB_PROCESSOR SYSCOOLPOL))"
+    $ad = [HT.Audio]::Default(); "audio: $(if ($ad) { "default output $($ad[0]), muted $($ad[1]), volume $($ad[2])%" } else { 'no playback device' })"
+    # color keeper: its script parses, and the gamma read-back sees the identity curve after a reset
+    $kt = $null; $ke = $null; [void][Management.Automation.Language.Parser]::ParseInput((Get-ColorKeeperScript), [ref]$kt, [ref]$ke); if ($ke.Count) { throw "color keeper script: $($ke[0].Message)" }
+    [void][HT.Native]::SetGamma(0, 0, 1, 0); if (-not [HT.Native]::GammaIs(0, 0, 1, 0) -or [HT.Native]::GammaIs(0.3, 0, 1, 0)) { throw 'gamma read-back' }
     # keep bar: a second kind of change keeps the first; Revert runs only the pending one
     $script:kt = @()
     Start-Keep 'a' { $script:kt += 'revert a' } { $script:kt += 'save a' }; Start-Keep 'b' { $script:kt += 'revert b' } { $script:kt += 'save b' }; Stop-Keep $false
@@ -3547,7 +5067,11 @@ if ($SelfTest) {
     $tr = [HT.Native]::TimerRes(); [void][HT.Native]::SetTimerRes(10000, $true); $t2 = [HT.Native]::TimerRes()[2]; [void][HT.Native]::SetTimerRes(10000, $false)
     if ($tr[1] -le 0 -or $t2 -gt 10000) { throw "timer resolution: $tr -> $t2" }
     Show-Timer
-    $sp = & $SpeedWork; if ($sp -notlike '{*') { "speed test skipped: $sp" } else { "speed: $sp" }
+    $st = New-Object HT.SpeedTest; $st.Run(3)
+    if ($st.Error -and -not $st.Down) { "speed test skipped: $($st.Error)" } else {
+        if ($st.Down -le 0 -or $st.Up -le 0 -or $st.Ping -le 0) { throw "speed test: down $($st.Down) up $($st.Up) ping $($st.Ping)" }
+        "speed: $([math]::Round($st.Down)) down, $([math]::Round($st.Up)) up, ping $([math]::Round($st.Ping, 1)) ms, loaded $([math]::Round($st.LoadedDown))/$([math]::Round($st.LoadedUp)) ms, grade $((Get-LagGrade $st.Ping ([math]::Max($st.LoadedDown, $st.LoadedUp)))[0]), $([math]::Round($st.Used / 1MB)) MB; meta $(& $SpeedMetaWork)" }
+    Set-SpeedGauge 50; Set-SpeedGauge 0; Show-SpeedHistory
     # genuine keys (a week key that expired 2026-01-01, a lifetime key) read back; one changed character, junk and empty are refused
     $sk = 'HT-AgC5VWkBAgME9npu8alZSIjvunGTupW5P5EBTQgSqhvzPG8QTRudEJFNoAXyryr-NeJTKekyX7mjxqt_ORP114g0MIly0Za0og=='
     $lk = 'HT-BAAAAAABAgMEeTxaAq3Jl0BBCRAhBgy1gMAP3OCXbTQwWFXdbNVlXU1EvJz8As-y3yN5LkV9a63o1viEx5xYMkJzFnTKqpuOfw=='
@@ -3567,6 +5091,24 @@ if ($SelfTest) {
     }
     $pj = '{"events":[{"t":1500,"kind":"pause"},{"t":1800,"kind":"resume"}],"adj":{"x":{"add":-100}}}' | ConvertFrom-Json   # the app reads JSON, not hashtables
     if ((Get-KeyEnd 1000 2000 'x' $pj 5000) -ne 2200) { throw 'Get-KeyEnd on JSON policy failed' }
+    # new keys: spelling, lookup in the signed policy; PC lock: only signed replies about this key on this PC count
+    if ((ConvertTo-LicenseText ' HYPETWEAKS 1234-5678 9012 3456 7890 1234 ') -ne 'hypetweaks-123456789012345678901234' -or (ConvertTo-LicenseText 'hypetweaks-1') -or (ConvertTo-LicenseText $lk) -ne $lk) { throw 'key spelling' }
+    $nk = 'hypetweaks-111111222222333333444444'; $nh = Get-Sha256Hex $nk; $savedPol = $Policy
+    $script:Policy = [pscustomobject]@{ serial = 1; events = @(); adj = [pscustomobject]@{}; keys = [pscustomobject]@{ $nh.Substring(0, 12) = [pscustomobject]@{ h = $nh.Substring(0, 32); type = 'Month'; made = 1000; end = 2593000 } } }
+    $l = Test-LicenseKey 'hypetweaks-111111-222222-333333-444444'
+    if ($l.Type -ne 'Month' -or $l.LockHash -ne $nh -or $l.Canon -ne $nk -or $l.Expires -ne [DateTimeOffset]::FromUnixTimeSeconds(2593000).UtcDateTime) { throw 'new key not read' }
+    if (Test-LicenseKey 'hypetweaks-111111-222222-333333-444445') { throw 'unlisted key accepted' }
+    $script:Policy = $savedPol
+    $pcid = Get-PcId; if ($pcid -notmatch '^[0-9A-F]{16}$') { throw "pc id: $pcid" }; $script:PcId = $null; if ((Get-PcId) -ne $pcid) { throw 'pc id not stable' }
+    $realEc = $LockEc; $script:LockEc = New-Object Security.Cryptography.ECDsaCng 256
+    $mk = { param($st, $pc) $t = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); @{ h = $nh; pc = $pc; status = $st; t = $t; sig = [Convert]::ToBase64String($LockEc.SignData([Text.Encoding]::UTF8.GetBytes("$nh|$pc|$st|$t"))) } | ConvertTo-Json -Compress }
+    if ((Read-LockReply (& $mk 'ok' $pcid) $nh).status -ne 'ok') { throw 'lock reply refused' }
+    if (Read-LockReply (& $mk 'ok' 'AAAAAAAAAAAAAAAA') $nh) { throw 'reply for another PC accepted' }
+    if (Read-LockReply ((& $mk 'taken' $pcid) -replace 'taken', 'ok') $nh) { throw 'tampered reply accepted' }
+    if (Read-LockReply (& $mk 'ok' $pcid) ('0' * 64)) { throw 'reply for another key accepted' }
+    $script:LockEc = $realEc
+    if (-not $LockOn -and ((Invoke-LockCheck @{ Canon = 'x' }) -ne 'ok' -or -not (Test-LockProof @{ Canon = 'x' }))) { throw 'lock off must let keys through' }
+    "license: pc id $(Format-PcId $pcid), new keys and lock replies ok"
     # key window: expired key cannot activate, lifetime key can and lights up its tile; settings page fills in
     [void](New-KeyWindow 'x' 'Quit')
     $KeyUi.TxtKey.Text = $sk; if ($KeyUi.BtnActivate.IsEnabled -or $KeyUi.TxtState.Text -notmatch 'expired') { throw 'expired key not flagged' }
@@ -3580,26 +5122,27 @@ if ($SelfTest) {
 # ---------------------------------------------------------------- license gate: nothing starts until a valid, unexpired key is in
 if (-not $ScreenshotDir) {
     $License = if (Test-Path $LicenseFile) { Test-LicenseKey (Get-Content $LicenseFile -Raw) }
-    if (-not $License -or $License.Expires -lt [DateTime]::UtcNow) {
-        $note = if ($License.Revoked) { 'Your key has been revoked. Enter a new key.' }
-                elseif ($License) { "Your $($License.Type.ToLower()) key expired on $($License.Expires.ToLocalTime().ToString('f')). Enter a new key to keep using $AppName." }
-                elseif (Test-Path $LicenseFile) { 'Your saved key is not valid. Enter a new key.' }
-                else { "Paste your license key to unlock $AppName." }
-        if (-not (Request-License $note)) { exit }
+    $note = Get-LicenseProblem
+    if (-not $note -and -not (Test-LockProof $License)) {   # no recent proof that this key belongs to this PC: ask the server
+        $st = Invoke-LockCheck $License
+        if ($st -ne 'ok') { $note = $LockMessages[$st] }
     }
+    if ($note -and -not (Request-License $note)) { exit }
+    $script:LockState = 'ok'
+    $Window.Add_ContentRendered({ Update-LicenseOnline; $LicenseTimer.Start() })
 }
 
 if ($ScreenshotDir) {
     $License = @{ Type = 'Week'; Expires = [DateTime]::UtcNow.AddDays(4.3) }
     # the key window, rendered off-screen with a sample (lifetime) key typed in
     $kw = New-KeyWindow "Paste your license key to unlock $AppName." 'Quit'
-    $KeyUi.TxtKey.Text = 'HT-BAAAAAABAgMEeTxaAq3Jl0BBCRAhBgy1gMAP3OCXbTQwWFXdbNVlXU1EvJz8As-y3yN5LkV9a63o1viEx5xYMkJzFnTKqpuOfw=='
+    $KeyUi.TxtKey.Text = 'hypetweaks-482913-075521-936604-218847'
     $kw.WindowStartupLocation = 'Manual'; $kw.Left = -5000; $kw.Show()
     $kb = New-Object Windows.Media.Imaging.RenderTargetBitmap([int]$kw.ActualWidth, [int]$kw.ActualHeight, 96, 96, [Windows.Media.PixelFormats]::Pbgra32); $kb.Render($kw)
     $ke = New-Object Windows.Media.Imaging.PngBitmapEncoder; $ke.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($kb))
     $kf = [IO.File]::Create((Join-Path $ScreenshotDir 'KeyWindow.png')); $ke.Save($kf); $kf.Close(); $kw.Close()
     $Window.WindowStartupLocation = 'Manual'; $Window.Left = -5000; $Window.Top = 0
-    $script:Shots = @('NavDash', 'NavPerf', 'NavMon', 'NavClean', 'NavSettings', 'NavDisplay', 'NavNet', 'NavPad', 'NavApps', 'NavTools', 'NavFixer', 'NavInput', 'NavProfiles', 'NavColor', 'NavTasks', 'Sys'); $script:ShotIdx = -1
+    $script:Shots = @('NavDash', 'NavPerf', 'NavMon', 'NavClean', 'NavSettings', 'NavDisplay', 'NavNet', 'NavPad', 'NavApps', 'NavTools', 'NavFixer', 'NavInput', 'NavProfiles', 'NavColor', 'NavTasks', 'NavBench', 'NavDebloat', 'NavFans', 'Speed', 'Sys', 'Upd'); $script:ShotIdx = -1
     $st = New-Object Windows.Threading.DispatcherTimer; $st.Interval = [TimeSpan]::FromSeconds(4)
     $st.Add_Tick({
         if ($script:ShotIdx -ge 0) {
@@ -3611,7 +5154,9 @@ if ($ScreenshotDir) {
         }
         $script:ShotIdx++
         if ($script:ShotIdx -ge $script:Shots.Count) { $this.Stop(); $Window.Close(); return }
-        if ($script:Shots[$script:ShotIdx] -eq 'Sys') { $ui.NavDash.IsChecked = $true; Show-SysDetail; $this.Interval = [TimeSpan]::FromSeconds(14) } else { $ui[$script:Shots[$script:ShotIdx]].IsChecked = $true }
+        if ($script:Shots[$script:ShotIdx] -eq 'Upd') { $ui.NavSettings.IsChecked = $true; Show-UpdateOffer '{"Tag":"v9.9","Notes":"**New:** cartoon benchmark, faster speed test\n- Fans page\n- Cleaner redesign","Size":420000}'; $this.Interval = [TimeSpan]::FromSeconds(3) }
+        elseif ($script:Shots[$script:ShotIdx] -eq 'Speed') { $ui.NavNet.IsChecked = $true; $Window.Dispatcher.BeginInvoke([Action]{ $ui.BtnSpeed.BringIntoView() }, [Windows.Threading.DispatcherPriority]::Background) | Out-Null }
+        elseif ($script:Shots[$script:ShotIdx] -eq 'Sys') { $ui.NavDash.IsChecked = $true; Show-SysDetail; $this.Interval = [TimeSpan]::FromSeconds(14) } else { $ui[$script:Shots[$script:ShotIdx]].IsChecked = $true }
     })
     $Window.Add_ContentRendered({ $st.Start() })
 }
