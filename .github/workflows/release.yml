@@ -1,0 +1,32 @@
+# Every push that changes $AppVersion in HypeTweaks.ps1 builds the exe and publishes release v<version>.
+# Apps already installed find it on their next start and offer to update.
+name: Release
+on:
+  push:
+    branches: [main]
+    paths: [HypeTweaks.ps1]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and publish if the version is new
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Continue'   # gh writes "release not found" to stderr; that is the normal case
+          $v = [regex]::Match((Get-Content HypeTweaks.ps1 -Raw), "\`$AppVersion\s*=\s*'([\d.]+)'").Groups[1].Value
+          if (-not $v) { throw 'AppVersion not found in HypeTweaks.ps1' }
+          gh release view "v$v" 2>&1 | Out-Null
+          if ($LASTEXITCODE -eq 0) { "v$v is already released; bump `$AppVersion to publish a new one."; exit 0 }
+          $ErrorActionPreference = 'Stop'
+          Install-Module ps2exe -RequiredVersion 1.0.18 -Force -Scope CurrentUser
+          Invoke-ps2exe -inputFile .\HypeTweaks.ps1 -outputFile '.\Hype Tweaks.exe' -noConsole -requireAdmin -STA `
+            -title 'Hype Tweaks' -product 'Hype Tweaks' -description 'Hype Tweaks' -version "$v.0.0"
+          if (-not (Test-Path '.\Hype Tweaks.exe')) { throw 'exe was not built' }
+          gh release create "v$v" '.\Hype Tweaks.exe' --title "Hype Tweaks v$v" --generate-notes
+          if ($LASTEXITCODE -ne 0) { throw 'release upload failed' }
