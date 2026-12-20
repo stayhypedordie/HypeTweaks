@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.7'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.8'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -551,14 +551,16 @@ function Get-KeyEnd([long]$Created, [long]$End, [string]$Id, $P, [long]$Now) {
     $End
 }
 $Policy = if (Test-Path $PolicyFile) { Read-Policy (Get-Content $PolicyFile -Raw) }
-if ($PolicyGist -and -not $SelfTest -and -not $ScreenshotDir) {
-    try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $txt = (Invoke-RestMethod "https://api.github.com/gists/$PolicyGist" -TimeoutSec 6).files.'hypetweaks-licenses.json'.content
-        $new = Read-Policy $txt
-        if ($new -and $new.serial -ge [int]$Policy.serial) { $Policy = $new; New-Item $DataDir -ItemType Directory -Force | Out-Null; Set-Content $PolicyFile $txt }
-    } catch { }   # offline: keep using the last policy we saw
+# downloads the newest policy; the API can be rate-limited (60 an hour per IP), so the plain gist link is the backup
+function Update-Policy {
+    if (-not $PolicyGist) { return }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $txt = try { (Invoke-RestMethod "https://api.github.com/gists/$PolicyGist" -TimeoutSec 6 -Headers @{ 'User-Agent' = 'HypeTweaks' }).files.'hypetweaks-licenses.json'.content } catch { $null }
+    if (-not $txt) { $txt = try { (New-Object Net.WebClient).DownloadString("https://gist.githubusercontent.com/stayhypedordie/$PolicyGist/raw/hypetweaks-licenses.json?t=$([DateTime]::UtcNow.Ticks)") } catch { $null } }
+    $new = Read-Policy $txt
+    if ($new -and $new.serial -ge [int]$Policy.serial) { $script:Policy = $new; try { New-Item $DataDir -ItemType Directory -Force | Out-Null; Set-Content $PolicyFile $txt } catch { } }
 }
+if (-not $SelfTest -and -not $ScreenshotDir) { Update-Policy }   # offline: keep using the last policy we saw
 
 function Get-Sha256Hex([string]$Text) { -join ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)) | ForEach-Object { $_.ToString('x2') }) }
 # The one spelling of a key that is saved, hashed and sent: "hypetweaks-" + 24 digits (dashes and spaces dropped), or an old "HT-..." key. $null if neither.
@@ -2787,7 +2789,7 @@ $Window.Dispatcher.Add_UnhandledException({
 # ---------------------------------------------------------------- popups: dark card that pops in (replaces the plain Windows boxes)
 # Show-Dialog 'Title' 'Text' @('Revoke', 'Cancel') 'danger'  -> the button clicked ($null for Esc / X). First button is the main one.
 # -InputText 'default' adds a text box; its text is in $DialogInput afterwards. Kinds: info, question, warn, danger, success.
-function Show-Dialog([string]$Title, [string]$Text, [string[]]$Buttons = @('OK'), [string]$Kind = 'info', [string]$InputText = $null, [switch]$Secret) {
+function Show-Dialog([string]$Title, [string]$Text, [string[]]$Buttons = @('OK'), [string]$Kind = 'info', $InputText = $null, [switch]$Secret) {   # $InputText untyped: [string] would turn $null into '' and always show the input box
     $k = @{ info = 'E946', '#9A9AA2'; question = 'E9CE', '#7C9CFF'; warn = 'E7BA', '#FFB648'; danger = 'E74D', '#FF2E4A'; success = 'E73E', '#3DDC97' }[$Kind]
     if (-not $k) { $k = 'E946', '#9A9AA2' }
     $esc = { param($t) [Security.SecurityElement]::Escape(("$t" -replace '[\x00-\x08\x0B\x0C\x0E-\x1F]')) }
@@ -4039,7 +4041,13 @@ function New-KeyWindow([string]$Note, [string]$CancelText) {
     $KeyUi.TxtNote.Text = $Note
     $KeyUi.TxtKey.Add_TextChanged({ Update-KeyWindow })
     $KeyUi.BtnActivate.Add_Click({
-        $l = Test-LicenseKey $KeyUi.TxtKey.Text; if (-not $l) { return }
+        $l = Test-LicenseKey $KeyUi.TxtKey.Text
+        if (-not $l) {   # made after the app opened: fetch the latest key list and look again
+            $KeyUi.TxtState.Text = 'Checking the key online...'; $KeyWin.Dispatcher.Invoke([Action] {}, 'Render')
+            Update-Policy; Update-KeyWindow; $l = Test-LicenseKey $KeyUi.TxtKey.Text
+            if (-not $l) { $KeyUi.StateIcon.Text = [char]0xE783; $KeyUi.StateIcon.Foreground = '#FF7A8F'; $KeyUi.TxtState.Text = 'This key was not found. Check every digit and that you are online. If it was just made, check that the keygen says it is live.'; return }
+            if ($l.Expires -le [DateTime]::UtcNow) { return }   # revoked or expired: Update-KeyWindow already says so
+        }
         $KeyUi.TxtState.Text = 'Activating on this PC...'; $KeyUi.StateIcon.Text = [char]0xE895; $KeyUi.StateIcon.Foreground = '#9A9AA2'
         $KeyWin.Dispatcher.Invoke([Action] {}, 'Render')   # show "Activating" before the network call
         $st = Invoke-LockCheck $l
@@ -4064,14 +4072,14 @@ function Update-KeyWindow {
     }
     $ok = $l -and $l.Expires -gt [DateTime]::UtcNow
     $s = if (-not $txt.Trim()) { 'E946', '#8A8A92', "Paste the key you received. Keys start with hypetweaks-  $([char]0xB7)  This PC: $(Format-PcId (Get-PcId))" }
-         elseif (-not $l -and "$(ConvertTo-LicenseText $txt)".StartsWith('hypetweaks-')) { 'E783', '#FF7A8F', 'This key was not found. Check every digit, and make sure you are online (new keys need the internet once).' }
+         elseif (-not $l -and "$(ConvertTo-LicenseText $txt)".StartsWith('hypetweaks-')) { 'E946', '#9A9AA2', 'New key: press Activate to check it online.' }
          elseif (-not $l)  { 'E783', '#FF7A8F', 'This key is not valid. Check that you copied all of it.' }
          elseif ($l.Revoked) { 'E711', '#FF7A8F', 'This key has been revoked.' }
          elseif (-not $ok) { 'E916', '#FFB648', "This $($l.Type.ToLower()) key expired on $($l.Expires.ToLocalTime().ToString('f'))." }
          elseif ($l.Type -eq 'Lifetime') { 'E73E', $Tiers.Lifetime[0], 'Lifetime key. It never expires.' }
          else { 'E73E', $Tiers[$l.Type][0], "$($l.Type) key: $(Format-TimeLeft ($l.Expires - [DateTime]::UtcNow)) left." }
     $KeyUi.StateIcon.Text = [char][Convert]::ToInt32($s[0], 16); $KeyUi.StateIcon.Foreground = $s[1]; $KeyUi.TxtState.Text = $s[2]
-    $KeyUi.BtnActivate.IsEnabled = [bool]$ok
+    $KeyUi.BtnActivate.IsEnabled = [bool]$ok -or (-not $l -and "$(ConvertTo-LicenseText $txt)".StartsWith('hypetweaks-'))   # not found yet: Activate checks online again
 }
 # Shows the key window; on Activate saves the key and makes it the current license. Returns $false if the user backed out.
 function Request-License([string]$Note, [string]$CancelText = 'Quit') {
@@ -4424,7 +4432,8 @@ $Window.Add_SourceInitialized({
     $border = 0x004A2EFF; [void][HT.Native]::DwmSetWindowAttribute($h, 34, [ref]$border, 4)
 })
 $ui.BtnMin.Add_Click({ $Window.WindowState = 'Minimized' })
-$ui.BtnClose.Add_Click({ $Window.Close() })
+$ui.BtnClose.Add_Click({ $Window.WindowState = 'Minimized' })   # X only minimizes; quit with right-click on the taskbar icon > Close window, or Alt+F4
+$ui.BtnClose.ToolTip = 'Minimize (to quit: right-click the taskbar icon > Close window)'
 if ($Minimized) { $Window.WindowState = 'Minimized' }
 $Window.Add_StateChanged({ $ui.Root.Margin = New-Object Windows.Thickness($(if ($Window.WindowState -eq 'Maximized') { 7 } else { 0 })) })
 
