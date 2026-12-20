@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.10'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.11'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -518,6 +518,8 @@ if (-not $SelfTest -and -not (Test-Path $BackupFile) -and (Test-Path $OldBackup)
 # ---------------------------------------------------------------- license key (made by HypeKeygen, which holds the private key)
 $LicensePublicKey = 'RUNTMSAAAAArU7t4bcIZFGAgov37YNXrY/Of6KgXOiEpf2MkpUR7MpKqfMoPMayFNvbLCISUgDEFe11yjZ5ipmcXL/RP0shp'
 $LicenseFile      = Join-Path $DataDir 'license.key'
+$UserFile         = Join-Path $DataDir 'username.txt'   # the name typed at login (e.g. Discord); the key owner sees it in the keygen
+$AppUser          = if (Test-Path $UserFile) { "$(Get-Content $UserFile -Raw)".Trim() } else { '' }
 $LicenseEc        = New-Object Security.Cryptography.ECDsaCng ([Security.Cryptography.CngKey]::Import([Convert]::FromBase64String($LicensePublicKey), [Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob))
 # Key types, in key-byte order (1..4): color, icon, length shown to the user, exact length (expiry minus this = when the key was made)
 $Tiers = [ordered]@{
@@ -639,7 +641,7 @@ $LockWork = {   # runs anywhere (also off the UI thread): the raw reply, or '' w
         $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
         $win = "$($os.ProductName) $($os.DisplayVersion)" -replace 'Windows 10', $(if ([int]$os.CurrentBuildNumber -ge 22000) { 'Windows 11' } else { 'Windows 10' })   # Windows 11 still says 10 here
         # who uses the key, for the key owner's keygen: computer name, Windows user, app and Windows version
-        $w.UploadString("$($o.Url)/activate", (@{ key = $o.Key; pc = $o.Pc; name = $env:COMPUTERNAME; user = $env:USERNAME; ver = "$($o.Ver)"; os = $win.Trim() } | ConvertTo-Json -Compress))
+        $w.UploadString("$($o.Url)/activate", (@{ key = $o.Key; pc = $o.Pc; name = $env:COMPUTERNAME; user = $env:USERNAME; discord = "$($o.Who)"; ver = "$($o.Ver)"; os = $win.Trim() } | ConvertTo-Json -Compress))
     } catch { '' }
 }
 # Keeps a verified reply ('ok' is saved as proof, anything else drops the proof). Returns 'ok', 'taken', 'unknown' or 'offline'.
@@ -650,7 +652,7 @@ function Save-LockReply([string]$Raw, $Lic) {
     $script:LockState = $r.status
     $r.status
 }
-function Invoke-LockCheck($Lic) { if (-not $LockOn) { $script:LockState = 'ok'; return 'ok' }; Save-LockReply (& $LockWork @{ Url = $LockUrl; Key = $Lic.Canon; Pc = Get-PcId; Ver = $AppVersion }) $Lic }   # blocks up to ~10 s
+function Invoke-LockCheck($Lic) { if (-not $LockOn) { $script:LockState = 'ok'; return 'ok' }; Save-LockReply (& $LockWork @{ Url = $LockUrl; Key = $Lic.Canon; Pc = Get-PcId; Ver = $AppVersion; Who = $AppUser }) $Lic }   # blocks up to ~10 s
 function Test-LockProof($Lic) {   # a saved signed "ok" for this key on this PC, from the last 14 days
     if (-not $LockOn) { return [bool]$Lic }
     if (-not $Lic -or -not (Test-Path $LockFile)) { return $false }
@@ -659,7 +661,7 @@ function Test-LockProof($Lic) {   # a saved signed "ok" for this key on this PC,
 }
 # Why the app may not run right now ($null = it may)
 function Get-LicenseProblem {
-    if (-not $License) { return $(if (Test-Path $LicenseFile) { 'Your saved key is not valid. Enter a new key.' } else { "Paste your license key to unlock $AppName." }) }
+    if (-not $License) { return $(if (Test-Path $LicenseFile) { 'Your saved key is not valid. Enter a new key.' } else { "Enter your Discord username and license key to unlock $AppName." }) }
     if ($License.Revoked) { return 'Your key has been revoked. Enter a new key.' }
     if ($License.Expires -lt [DateTime]::UtcNow) { return "Your $($License.Type.ToLower()) key expired on $($License.Expires.ToLocalTime().ToString('f')). Enter a new key to keep using $AppName." }
     if ($script:LockState -in 'taken', 'unknown') { return $LockMessages[$script:LockState] }
@@ -4012,9 +4014,14 @@ $KeyXaml = @'
     </Border>
     <TextBlock FontSize="17" FontWeight="Black" Margin="10,0,0,0" VerticalAlignment="Center"><Run Text="HYPE"/><Run Text=" TWEAKS" Foreground="#FF2E4A"/><TextBlock.Effect><DropShadowEffect Color="#FF1F3D" BlurRadius="14" ShadowDepth="0" Opacity="0.8"/></TextBlock.Effect></TextBlock>
    </StackPanel>
-   <TextBlock Text="Activate" FontSize="28" FontWeight="SemiBold" Foreground="White" Margin="0,26,0,0"/>
+   <TextBlock Text="Log in" FontSize="28" FontWeight="SemiBold" Foreground="White" Margin="0,26,0,0"/>
    <TextBlock x:Name="TxtNote" FontSize="13.5" Foreground="#9A9AA2" TextWrapping="Wrap" Margin="0,4,0,0"/>
    <Grid Margin="0,20,0,0">
+    <TextBox x:Name="TxtUser" Height="46" Padding="20,0,6,0" MaxLength="32"/>
+    <TextBlock Text="&#xE77B;" FontFamily="{DynamicResource Icons}" Foreground="#77777F" FontSize="15" Margin="15,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+    <TextBlock x:Name="TxtUserHint" Text="Discord username" Foreground="#4A4A52" Margin="42,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+   </Grid>
+   <Grid Margin="0,10,0,0">
     <TextBox x:Name="TxtKey" Height="46" Padding="20,0,6,0" FontFamily="Cascadia Mono, Consolas" FontSize="12.5"/>
     <TextBlock Text="&#xE8D7;" FontFamily="{DynamicResource Icons}" Foreground="#77777F" FontSize="15" Margin="15,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
     <TextBlock x:Name="TxtKeyHint" Text="hypetweaks-000000-000000-000000-000000" FontFamily="Cascadia Mono, Consolas" FontSize="12.5" Foreground="#4A4A52" Margin="42,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
@@ -4026,7 +4033,8 @@ $KeyXaml = @'
    </Border>
    <Grid Margin="0,22,0,0">
     <Button x:Name="BtnCancel" Content="{CANCEL}" Style="{DynamicResource Ghost}" IsCancel="True" HorizontalAlignment="Left" Margin="0"/>
-    <Button x:Name="BtnActivate" Content="Activate" Style="{DynamicResource Btn}" IsDefault="True" HorizontalAlignment="Right" Padding="30,10" Margin="0"/>
+    <CheckBox x:Name="ChkKeep" Content="Keep me logged in" IsChecked="True" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    <Button x:Name="BtnActivate" Content="Log in" Style="{DynamicResource Btn}" IsDefault="True" HorizontalAlignment="Right" Padding="30,10" Margin="0"/>
    </Grid>
   </StackPanel>
  </Border>
@@ -4045,6 +4053,9 @@ function New-KeyWindow([string]$Note, [string]$CancelText) {
     foreach ($n in $kx.SelectNodes('//*[@*[local-name()="Name"]]')) { $KeyUi[$n.Attributes['x:Name'].Value] = $KeyWin.FindName($n.Attributes['x:Name'].Value) }
     $KeyUi.TxtNote.Text = $Note
     $KeyUi.TxtKey.Add_TextChanged({ Update-KeyWindow })
+    $KeyUi.TxtUser.Add_TextChanged({ Update-KeyWindow })
+    $KeyUi.TxtUser.Text = $AppUser
+    if (Test-Path $LicenseFile) { $KeyUi.TxtKey.Text = Format-LicenseKey "$(Get-Content $LicenseFile -Raw)".Trim() }   # logging in again: only the name may be missing
     $KeyUi.BtnActivate.Add_Click({
         $l = Test-LicenseKey $KeyUi.TxtKey.Text
         if (-not $l) {   # made after the app opened: fetch the latest key list and look again
@@ -4055,12 +4066,13 @@ function New-KeyWindow([string]$Note, [string]$CancelText) {
         }
         $KeyUi.TxtState.Text = 'Activating on this PC...'; $KeyUi.StateIcon.Text = [char]0xE895; $KeyUi.StateIcon.Foreground = '#9A9AA2'
         $KeyWin.Dispatcher.Invoke([Action] {}, 'Render')   # show "Activating" before the network call
+        $script:AppUser = $KeyUi.TxtUser.Text.Trim()   # sent with the activation, so the keygen shows it
         $st = Invoke-LockCheck $l
         if ($st -eq 'ok') { $KeyWin.DialogResult = $true; return }
         $KeyUi.StateIcon.Text = [char]0xE783; $KeyUi.StateIcon.Foreground = '#FF7A8F'; $KeyUi.TxtState.Text = $LockMessages[$st]
     })
     $KeyUi.Frame.Add_MouseLeftButtonDown({ $KeyWin.DragMove() })
-    $KeyWin.Add_ContentRendered({ [void]$KeyUi.TxtKey.Focus() })
+    $KeyWin.Add_ContentRendered({ [void]$(if ($KeyUi.TxtUser.Text) { $KeyUi.TxtKey } else { $KeyUi.TxtUser }).Focus() })
     Update-KeyWindow
     $KeyWin
 }
@@ -4068,6 +4080,7 @@ function New-KeyWindow([string]$Note, [string]$CancelText) {
 function Update-KeyWindow {
     $txt = $KeyUi.TxtKey.Text; $l = Test-LicenseKey $txt
     $KeyUi.TxtKeyHint.Visibility = if ($txt) { 'Collapsed' } else { 'Visible' }
+    $name = $KeyUi.TxtUser.Text.Trim(); $KeyUi.TxtUserHint.Visibility = if ($KeyUi.TxtUser.Text) { 'Collapsed' } else { 'Visible' }
     foreach ($t in $Tiers.Keys) {
         $tile = $KeyUi["Tier$t"]; $on = $l -and $l.Type -eq $t; $c = $Tiers[$t][0]
         $tile.Opacity     = if ($l -and -not $on) { 0.35 } else { 1 }
@@ -4076,15 +4089,16 @@ function Update-KeyWindow {
         $tile.Effect      = if ($on) { New-Object Windows.Media.Effects.DropShadowEffect -Property @{ Color = [Windows.Media.ColorConverter]::ConvertFromString($c); BlurRadius = 26; ShadowDepth = 0; Opacity = 0.75 } }
     }
     $ok = $l -and $l.Expires -gt [DateTime]::UtcNow
-    $s = if (-not $txt.Trim()) { 'E946', '#8A8A92', "Paste the key you received. Keys start with hypetweaks-  $([char]0xB7)  This PC: $(Format-PcId (Get-PcId))" }
-         elseif (-not $l -and "$(ConvertTo-LicenseText $txt)".StartsWith('hypetweaks-')) { 'E946', '#9A9AA2', 'New key: press Activate to check it online.' }
+    $s = if ($name.Length -lt 2) { 'E77B', '#8A8A92', 'Enter your Discord username, then paste your key.' }
+         elseif (-not $txt.Trim()) { 'E946', '#8A8A92', "Paste the key you received. Keys start with hypetweaks-  $([char]0xB7)  This PC: $(Format-PcId (Get-PcId))" }
+         elseif (-not $l -and "$(ConvertTo-LicenseText $txt)".StartsWith('hypetweaks-')) { 'E946', '#9A9AA2', 'New key: press Log in to check it online.' }
          elseif (-not $l)  { 'E783', '#FF7A8F', 'This key is not valid. Check that you copied all of it.' }
          elseif ($l.Revoked) { 'E711', '#FF7A8F', 'This key has been revoked.' }
          elseif (-not $ok) { 'E916', '#FFB648', "This $($l.Type.ToLower()) key expired on $($l.Expires.ToLocalTime().ToString('f'))." }
          elseif ($l.Type -eq 'Lifetime') { 'E73E', $Tiers.Lifetime[0], 'Lifetime key. It never expires.' }
          else { 'E73E', $Tiers[$l.Type][0], "$($l.Type) key: $(Format-TimeLeft ($l.Expires - [DateTime]::UtcNow)) left." }
     $KeyUi.StateIcon.Text = [char][Convert]::ToInt32($s[0], 16); $KeyUi.StateIcon.Foreground = $s[1]; $KeyUi.TxtState.Text = $s[2]
-    $KeyUi.BtnActivate.IsEnabled = [bool]$ok -or (-not $l -and "$(ConvertTo-LicenseText $txt)".StartsWith('hypetweaks-'))   # not found yet: Activate checks online again
+    $KeyUi.BtnActivate.IsEnabled = $name.Length -ge 2 -and ([bool]$ok -or (-not $l -and "$(ConvertTo-LicenseText $txt)".StartsWith('hypetweaks-')))   # not found yet: Activate checks online again
 }
 # Shows the key window; on Activate saves the key and makes it the current license. Returns $false if the user backed out.
 function Request-License([string]$Note, [string]$CancelText = 'Quit') {
@@ -4092,7 +4106,8 @@ function Request-License([string]$Note, [string]$CancelText = 'Quit') {
     if ($Window.IsVisible) { $w.Owner = $Window; $w.WindowStartupLocation = 'CenterOwner' }
     if (-not $w.ShowDialog()) { return $false }
     $key = ConvertTo-LicenseText $KeyUi.TxtKey.Text
-    New-Item $DataDir -ItemType Directory -Force | Out-Null; Set-Content $LicenseFile $key
+    New-Item $DataDir -ItemType Directory -Force | Out-Null; Set-Content $UserFile $AppUser
+    if ($KeyUi.ChkKeep.IsChecked) { Set-Content $LicenseFile $key } else { Remove-Item $LicenseFile -ErrorAction SilentlyContinue }   # not kept: asked again next start
     $script:License = Test-LicenseKey $key
     Show-License
     $true
@@ -4121,7 +4136,7 @@ $OnlineWork = {
 }
 function Update-LicenseOnline {
     if (-not $License -or $SelfTest -or $ScreenshotDir) { return }
-    Invoke-Bg $OnlineWork @{ Gist = $PolicyGist; Url = $LockUrl; Key = $(if ($LockOn) { $License.Canon }); Ver = $AppVersion; Pc = Get-PcId; LockWork = $LockWork.ToString() } {
+    Invoke-Bg $OnlineWork @{ Gist = $PolicyGist; Url = $LockUrl; Key = $(if ($LockOn) { $License.Canon }); Ver = $AppVersion; Pc = Get-PcId; Who = $AppUser; LockWork = $LockWork.ToString() } {
         param($out)
         $r = try { $out | ConvertFrom-Json -ErrorAction Stop } catch { return }
         $new = if ($r.P) { Read-Policy $r.P }
@@ -5125,6 +5140,8 @@ if ($SelfTest) {
     "license: pc id $(Format-PcId $pcid), new keys and lock replies ok"
     # key window: expired key cannot activate, lifetime key can and lights up its tile; settings page fills in
     [void](New-KeyWindow 'x' 'Quit')
+    $KeyUi.TxtUser.Text = ''; $KeyUi.TxtKey.Text = " $lk`n"; if ($KeyUi.BtnActivate.IsEnabled) { throw 'login allowed without a username' }
+    $KeyUi.TxtUser.Text = 'tester'
     $KeyUi.TxtKey.Text = $sk; if ($KeyUi.BtnActivate.IsEnabled -or $KeyUi.TxtState.Text -notmatch 'expired') { throw 'expired key not flagged' }
     $KeyUi.TxtKey.Text = " $lk`n"; if (-not $KeyUi.BtnActivate.IsEnabled -or $KeyUi.TierLifetime.Opacity -ne 1 -or $KeyUi.TierDay.Opacity -eq 1) { throw 'lifetime key not shown' }
     $License = @{ Type = 'Week'; Expires = [DateTime]::UtcNow.AddDays(3.5) }; Show-License
@@ -5141,6 +5158,7 @@ if (-not $ScreenshotDir) {
         $st = Invoke-LockCheck $License
         if ($st -ne 'ok') { $note = $LockMessages[$st] }
     }
+    if (-not $note -and -not $AppUser) { $note = 'Log in once more: enter your Discord username with your key.' }
     if ($note -and -not (Request-License $note)) { exit }
     $script:LockState = 'ok'
     $Window.Add_ContentRendered({ Update-LicenseOnline; $LicenseTimer.Start() })
