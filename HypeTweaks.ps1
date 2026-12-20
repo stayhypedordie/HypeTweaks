@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.14'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.15'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -1745,6 +1745,9 @@ $Fixes = [ordered]@{
     time     = 'Sync the clock', 'Resyncs the Windows clock with the internet. A wrong clock breaks logins, game launchers and secure websites.', ''
     store    = 'Reset Microsoft Store', 'Clears the Store cache. Fixes Store apps and downloads that will not start. The Store opens when it is done.', ''
     print    = 'Clear stuck print jobs', 'Empties the print queue and restarts the printer service.', ''
+    netstack = 'Reset the network stack', 'Resets Winsock and TCP/IP to Windows defaults. Fixes "no internet" that Renew IP does not fix, often after a VPN or proxy app. Restart the PC after.', 'Needs a restart'
+    search   = 'Fix Start menu search', 'Restarts Windows Search and the Start menu search box. Fixes typing in Start showing nothing or not finding apps.', ''
+    bt       = 'Fix Bluetooth', 'Restarts the Bluetooth services. Fixes controllers and headsets that will not connect or keep dropping.', ''
 }
 $FixWork = {
     param($o)
@@ -1814,6 +1817,22 @@ $FixWork = {
                 Stop-Service Spooler -Force -ErrorAction Stop
                 Remove-Item "$env:windir\System32\spool\PRINTERS\*" -Force -ErrorAction SilentlyContinue
                 Start-Service Spooler -ErrorAction Stop; 'Print queue cleared.'
+            }
+            'netstack' {
+                [void](Invoke-Hidden 'netsh.exe' @('winsock', 'reset')); [void](Invoke-Hidden 'netsh.exe' @('int', 'ip', 'reset'))
+                'Winsock and TCP/IP reset. Restart your PC to finish.'
+            }
+            'search' {
+                Restart-Service WSearch -Force -ErrorAction SilentlyContinue
+                Stop-Process -Name SearchHost, SearchApp, StartMenuExperienceHost -Force -ErrorAction SilentlyContinue   # Windows starts them again on the next click
+                "Windows Search restarted ($((Get-Service WSearch -ErrorAction SilentlyContinue).Status)). Click Start and search again."
+            }
+            'bt' {
+                $svc = @(Get-Service bthserv, BthAvctpSvc, BTAGService -ErrorAction SilentlyContinue)
+                if (-not $svc) { 'This PC has no Bluetooth services.' } else {
+                    $svc | Restart-Service -Force -ErrorAction SilentlyContinue
+                    "Restarted: $(($svc | ForEach-Object { "$($_.DisplayName) ($((Get-Service $_.Name).Status))" }) -join ', '). Turn the device off and on to reconnect."
+                }
             }
             default { throw "unknown fix '$($o.Id)'" }
         }
@@ -1946,7 +1965,7 @@ $Xaml = @'
           </Grid>
         </Border>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#161618"/><Setter Property="Foreground" Value="#E8EAF0"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#161618"/><Setter Property="Foreground" Value="#E8EAF0"/><Setter TargetName="Ico" Property="Foreground" Value="#FF7A8F"/></Trigger>
           <Trigger Property="IsChecked" Value="True"><Setter TargetName="Bd" Property="Background"><Setter.Value><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#26262A" Offset="0"/><GradientStop Color="#141416" Offset="1"/></LinearGradientBrush></Setter.Value></Setter><Setter Property="Foreground" Value="White"/><Setter TargetName="Ico" Property="Foreground" Value="#FF4A62"/><Setter TargetName="Bar" Property="Visibility" Value="Visible"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
@@ -3380,7 +3399,7 @@ $Xaml = @'
               <TextBlock x:Name="TxtUpdVer" FontSize="22" FontWeight="SemiBold" Foreground="White"/>
               <TextBlock x:Name="TxtAppUpd" Style="{StaticResource Small}" Margin="0,4,0,12"/>
               <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <TextBlock Text="Check for updates when Hype Tweaks opens" VerticalAlignment="Center"/>
+                <TextBlock Text="Install updates automatically when Hype Tweaks opens (it restarts by itself)" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0"/>
                 <ToggleButton x:Name="SwAutoUpd" Grid.Column="1" Style="{StaticResource Switch}"/></Grid>
             </StackPanel>
             <StackPanel Grid.Column="2" Margin="20,0,0,0">
@@ -6635,7 +6654,7 @@ $Pages = @{ NavDash = 'PageDash'; NavPerf = 'PagePerf'; NavInput = 'PageInput'; 
             NavDisplay = 'PageDisplay'; NavPad = 'PagePad'; NavApps = 'PageApps'; NavTools = 'PageTools'; NavFans = 'PageFans'; NavFixer = 'PageFixer'
             NavProfiles = 'PageProfiles'; NavColor = 'PageColor'; NavTasks = 'PageTasks'; NavRec = 'PageRec'; NavMouse = 'PageMouse'; NavKeys = 'PageKeys'
             NavGpu = 'PageGpu'; NavAudio = 'PageAudio'; NavSvc = 'PageSvc'; NavStorage = 'PageStorage'; NavSec = 'PageSec'; NavLib = 'PageLib'; NavFpsTool = 'PageFpsTool'; NavHist = 'PageHist'; NavHwid = 'PageHwid'; NavStretch = 'PageStretch'; NavOc = 'PageOc' }
-$PageWords = @{ NavFpsTool = 'overlay fps counter presentmon frame test 1% lows frametime'; NavLib = 'games steam epic riot battle.net config settings file'; NavStorage = 'ssd hdd trim drive disk page file space wear'
+$PageWords = @{ NavFixer = 'repair fix sfc dism bluetooth winsock network reset search start menu sound audio printer'; NavFpsTool = 'overlay fps counter presentmon frame test 1% lows frametime'; NavLib = 'games steam epic riot battle.net config settings file'; NavStorage = 'ssd hdd trim drive disk page file space wear'
     NavSec = 'defender antivirus firewall tpm secure boot exclusion'; NavGpu = 'gpu nvidia amd clocks overclock afterburner pcie power'; NavAudio = 'sound headset headphones volume'
     NavSvc = 'services background'; NavHist = 'history undo log changes'; NavHwid = 'hwid serial number hardware id uuid mac address motherboard disk'; NavStretch = 'stretched stretch res resolution 4:3 1440x1080 black bars'; NavOc = 'overclock oc xmp expo pbo undervolt power limit afterburner'; NavClean = 'junk temp cache space'; NavTasks = 'process end task'; NavBench = 'benchmark score'
     NavNet = 'ping dns tcp wifi ethernet server region'; NavBoost = 'priority'; NavRec = 'recommended best settings'; NavSettings = 'theme color accent alerts setup code' }
@@ -6646,6 +6665,9 @@ foreach ($n in $Pages.Keys) {
         $page = $ui[$Pages[$this.Name]]
         $page.Visibility = 'Visible'
         $page.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Object Windows.Media.Animation.DoubleAnimation(0.0, 1.0, (New-Object Windows.Duration([TimeSpan]::FromMilliseconds(200))))))
+        if ($page.RenderTransform -isnot [Windows.Media.TranslateTransform]) { $page.RenderTransform = New-Object Windows.Media.TranslateTransform }
+        $slide = New-Object Windows.Media.Animation.DoubleAnimation 14, 0, ([TimeSpan]::FromMilliseconds(260)); $slide.EasingFunction = New-Object Windows.Media.Animation.CubicEase -Property @{ EasingMode = 'EaseOut' }
+        $page.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, $slide)
         switch ($this.Name) {
             'NavStart' { Show-Startup } 'NavBoost' { Show-Boost } 'NavNet' { Show-Dns } 'NavDebloat' { Show-Debloat }
             'NavClean' { Show-AutoClean; Show-Disk; if (-not $script:CleanScanned) { $script:CleanScanned = $true; Start-Clean $true } } 'NavBench' { Show-Bench (Read-Bench) } 'NavTools' { Update-DlInstalled } 'NavFans' { Show-Fans; Update-DlInstalled } 'NavSettings' { Show-Settings } 'NavDisplay' { Show-Display } 'NavPad' { $PadTimer.Start() } 'NavApps' { Show-Apps } 'NavInput' { Show-Timer }
@@ -7007,6 +7029,7 @@ $Window.Add_ContentRendered({
         $script:RestoreRunning = $true
         Invoke-Bg $RestoreWork @{ SkipIfRecent = $true } { param($out) $script:RestoreRunning = $false; Show-RestoreResult $out }
     } else { $ui.TxtSafety.Text = 'Safety: daily restore point is off (Settings). Tweak backups and Undo still work.' }
+    if ("$(Get-Content $UpdTriedFile -ErrorAction SilentlyContinue)".Trim() -eq "v$AppVersion") { Remove-Item $UpdTriedFile -ErrorAction SilentlyContinue; Set-Status "Updated to v$AppVersion. See what's new under Settings > All releases." }
     if (-not $ScreenshotDir -and $AppSettings.AutoUpdate) { Start-AppUpdCheck }
     if (-not $ScreenshotDir -and -not (Test-ColorDefault $script:ColorKept)) { Set-ScreenColor $script:ColorKept }
 })
@@ -7014,6 +7037,7 @@ $Window.Add_Closed({ $LiveTimer.Stop(); $Sensors.Run = $false; if ($script:Keep)
 
 # ---------------------------------------------------------------- auto-update from GitHub releases
 $ui.TxtVersion.Text = "v$AppVersion  $([char]0xB7)  every change can be undone"
+$UpdTriedFile = Join-Path $DataDir 'update-tried.txt'   # the release tag the last auto-install went for
 $UpdateCheckWork = {
     param($repo)
     try {
@@ -7074,6 +7098,12 @@ function Show-UpdateOffer([string]$Out, [switch]$Manual) {
     $ui.TxtAppUpd.Text = "Version $($r.Tag.TrimStart('v')) is ready to install."; $ui.UpdStateIcon.Text = [char]0xE896; $ui.UpdStateIcon.Foreground = '#FF4A62'
     $ui.TxtUpdPill.Text = "Update to $($r.Tag)"; $ui.BtnUpdPill.Visibility = 'Visible'; $ui.TxtVersion.Visibility = 'Collapsed'
     Show-UpdatePopup
+    # auto-install on open; one try per version, so a swap that fails (exe locked) cannot restart the app in a loop
+    $tried = "$(Get-Content $UpdTriedFile -ErrorAction SilentlyContinue)".Trim()
+    if (-not $Manual -and $AppSettings.AutoUpdate -and (Test-RunningExe) -and $r.Url -and $tried -ne $r.Tag) {
+        Set-Content $UpdTriedFile $r.Tag
+        $ui.BtnUpdNow.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Button]::ClickEvent)))
+    }
 }
 function Start-Anim($Target, $Prop, [double]$To, [int]$Ms, $Ease = $null, [int]$Delay = 0) {
     $a = New-Object Windows.Media.Animation.DoubleAnimation $To, ([TimeSpan]::FromMilliseconds($Ms))
