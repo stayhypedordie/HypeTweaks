@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.5'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.6'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -2088,7 +2088,8 @@ foreach ($node in $xml.SelectNodes('//*[@*[local-name()="Name"]]')) {
 }
 
 $TagColors = @{ Recommended = '#3A0D14', '#FF7A8C'; Active = '#FF2E4A', '#FFFFFF'; Advanced = '#3A2A12', '#FFB648'; Restart = '#232327', '#D6D6DC'; 'Sign out' = '#232327', '#D6D6DC'; Default = '#1E1E22', '#A0A0A8' }
-function ConvertTo-XmlText($s) { [Security.SecurityElement]::Escape("$s") }
+# drops control characters XML forbids: some installers leave a hidden NUL at the end of their name (Roblox does)
+function ConvertTo-XmlText($s) { [Security.SecurityElement]::Escape(("$s" -replace '[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]').Trim()) }
 
 function New-Card([string]$Title, [string]$Desc, [string[]]$Tags, $Control) {
     $tagXml = ($Tags | Where-Object { $_ } | ForEach-Object {
@@ -3516,6 +3517,8 @@ if ($SelfTest) {
     Show-Profiles; if ($ui.ProfileList.Children.Count -ne $Profiles.Count + 1) { throw 'profile cards' }
     Show-Color; if (-not $ui.ModeList.Items.Count) { throw 'color page' }
     if ($ui.PadSlots.Children.Count -ne 5 -or $ui.ListFan.Children.Count -ne 1) { throw 'controller slots / fan card' }
+    # names with hidden control characters (e.g. Roblox's uninstall entry ends in a NUL) must still make a card
+    if ((New-Card "Roblox Player for x$([char]0)" "a$([char]1)b" @('Tag')).GetType().Name -ne 'Border') { throw 'card with NUL failed' }
     # keep bar: a second kind of change keeps the first; Revert runs only the pending one
     $script:kt = @()
     Start-Keep 'a' { $script:kt += 'revert a' } { $script:kt += 'save a' }; Start-Keep 'b' { $script:kt += 'revert b' } { $script:kt += 'save b' }; Stop-Keep $false
