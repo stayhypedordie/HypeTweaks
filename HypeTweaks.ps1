@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.8'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.9'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -525,7 +525,9 @@ $Tiers = [ordered]@{
     Week     = '#7C9CFF', 'E8C0', '7 days',   [TimeSpan]::FromDays(7)
     Month    = '#B388FF', 'E787', '30 days',  [TimeSpan]::FromDays(30)
     Lifetime = '#FFC94D', 'E735', 'Forever',  [TimeSpan]::Zero
+    Year     = '#FF8A5C', 'E81C', '365 days', [TimeSpan]::FromDays(365)   # added last: the order is the old keys' type byte
 }
+$TierOrder = 'Day', 'Week', 'Month', 'Year', 'Lifetime'   # how the tiles are shown
 
 # Changes made in the keygen after keys went out (time added/removed, revoked, paused) come as a signed file from a GitHub gist.
 $PolicyGist = '9d04423a816eee4ab469128c51e06758'   # secret gist the keygen publishes to; empty = no online changes
@@ -634,7 +636,10 @@ $LockWork = {   # runs anywhere (also off the UI thread): the raw reply, or '' w
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
         $w = New-Object Net.WebClient; $w.Headers['Content-Type'] = 'application/json'; $w.Encoding = [Text.Encoding]::UTF8
-        $w.UploadString("$($o.Url)/activate", (@{ key = $o.Key; pc = $o.Pc } | ConvertTo-Json -Compress))
+        $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
+        $win = "$($os.ProductName) $($os.DisplayVersion)" -replace 'Windows 10', $(if ([int]$os.CurrentBuildNumber -ge 22000) { 'Windows 11' } else { 'Windows 10' })   # Windows 11 still says 10 here
+        # who uses the key, for the key owner's keygen: computer name, Windows user, app and Windows version
+        $w.UploadString("$($o.Url)/activate", (@{ key = $o.Key; pc = $o.Pc; name = $env:COMPUTERNAME; user = $env:USERNAME; ver = "$($o.Ver)"; os = $win.Trim() } | ConvertTo-Json -Compress))
     } catch { '' }
 }
 # Keeps a verified reply ('ok' is saved as proof, anything else drops the proof). Returns 'ok', 'taken', 'unknown' or 'offline'.
@@ -645,7 +650,7 @@ function Save-LockReply([string]$Raw, $Lic) {
     $script:LockState = $r.status
     $r.status
 }
-function Invoke-LockCheck($Lic) { if (-not $LockOn) { $script:LockState = 'ok'; return 'ok' }; Save-LockReply (& $LockWork @{ Url = $LockUrl; Key = $Lic.Canon; Pc = Get-PcId }) $Lic }   # blocks up to ~10 s
+function Invoke-LockCheck($Lic) { if (-not $LockOn) { $script:LockState = 'ok'; return 'ok' }; Save-LockReply (& $LockWork @{ Url = $LockUrl; Key = $Lic.Canon; Pc = Get-PcId; Ver = $AppVersion }) $Lic }   # blocks up to ~10 s
 function Test-LockProof($Lic) {   # a saved signed "ok" for this key on this PC, from the last 14 days
     if (-not $LockOn) { return [bool]$Lic }
     if (-not $Lic -or -not (Test-Path $LockFile)) { return $false }
@@ -4014,7 +4019,7 @@ $KeyXaml = @'
     <TextBlock Text="&#xE8D7;" FontFamily="{DynamicResource Icons}" Foreground="#77777F" FontSize="15" Margin="15,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
     <TextBlock x:Name="TxtKeyHint" Text="hypetweaks-000000-000000-000000-000000" FontFamily="Cascadia Mono, Consolas" FontSize="12.5" Foreground="#4A4A52" Margin="42,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
    </Grid>
-   <UniformGrid Columns="4" Margin="-5,16,-5,0">{TIERS}</UniformGrid>
+   <UniformGrid Columns="5" Margin="-5,16,-5,0">{TIERS}</UniformGrid>
    <Border CornerRadius="10" Padding="14,11" Margin="0,16,0,0" Background="#0E0E10" BorderBrush="#1F1F23" BorderThickness="1">
     <DockPanel><TextBlock x:Name="StateIcon" FontFamily="{DynamicResource Icons}" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0"/>
      <TextBlock x:Name="TxtState" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel>
@@ -4028,7 +4033,7 @@ $KeyXaml = @'
 </Window>
 '@
 function New-KeyWindow([string]$Note, [string]$CancelText) {
-    $tiles = ($Tiers.Keys | ForEach-Object { $t = $Tiers[$_]
+    $tiles = ($TierOrder | ForEach-Object { $t = $Tiers[$_]
         "<Border x:Name='Tier$_' CornerRadius='12' BorderThickness='1.5' Padding='6,14' Margin='5,0'><StackPanel HorizontalAlignment='Center'>
           <TextBlock Text='&#x$($t[1]);' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='20' Foreground='$($t[0])' HorizontalAlignment='Center'/>
           <TextBlock Text='$($_.ToUpper())' FontSize='12' FontWeight='Bold' Foreground='White' HorizontalAlignment='Center' Margin='0,9,0,0'/>
@@ -4116,7 +4121,7 @@ $OnlineWork = {
 }
 function Update-LicenseOnline {
     if (-not $License -or $SelfTest -or $ScreenshotDir) { return }
-    Invoke-Bg $OnlineWork @{ Gist = $PolicyGist; Url = $LockUrl; Key = $(if ($LockOn) { $License.Canon });  Pc = Get-PcId; LockWork = $LockWork.ToString() } {
+    Invoke-Bg $OnlineWork @{ Gist = $PolicyGist; Url = $LockUrl; Key = $(if ($LockOn) { $License.Canon }); Ver = $AppVersion; Pc = Get-PcId; LockWork = $LockWork.ToString() } {
         param($out)
         $r = try { $out | ConvertFrom-Json -ErrorAction Stop } catch { return }
         $new = if ($r.P) { Read-Policy $r.P }
