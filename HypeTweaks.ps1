@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.12'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.13'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -32,6 +32,13 @@ public static bool SetFilterKeys(uint flags, uint wait, uint delay, uint repeat,
     return SPIFilter(0x33, 24, ref f, 3);
 }
 [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int size);
+[DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+public static int ForegroundPid() { uint p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return (int)p; }
+[DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWL(IntPtr h, int i);
+[DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern IntPtr SetWL(IntPtr h, int i, IntPtr v);
+// overlay: clicks pass through, never takes focus, no taskbar / Alt+Tab entry (TRANSPARENT | TOOLWINDOW | LAYERED | NOACTIVATE)
+public static void ClickThrough(IntPtr h) { long s = GetWL(h, -20).ToInt64(); SetWL(h, -20, new IntPtr(s | 0x20 | 0x80 | 0x80000 | 0x08000000)); }
 [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint p);
 [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint p);
 // How late the scheduler wakes a thread that asked to sleep 1 ms (at 1 ms timer resolution, like a game requests).
@@ -301,7 +308,61 @@ Add-Type -Namespace HT -Name Native -ErrorAction SilentlyContinue -MemberDefinit
 # Task Manager rows: updated in place so the list does not flicker or lose its scroll position
 Add-Type -ReferencedAssemblies PresentationFramework, WindowsBase, System.Xaml -ErrorAction SilentlyContinue -TypeDefinition @'
 using System.Runtime.InteropServices; using System; using System.Collections.Generic; using System.Collections.ObjectModel; using System.ComponentModel; using System.Diagnostics; using System.Windows.Data;
+using System.Globalization; using System.Text.RegularExpressions;
 namespace HT {
+// accent color: every XAML string goes through Apply, which swaps the red family for the chosen color
+public static class Theme {
+    public static Dictionary<string, string> Map = new Dictionary<string, string>();
+    public static string Apply(string s) { if (s == null || Map.Count == 0) return s; foreach (var kv in Map) s = Regex.Replace(s, Regex.Escape(kv.Key), kv.Value, RegexOptions.IgnoreCase); return s; }
+    public static object Parse(string s) { return System.Windows.Markup.XamlReader.Parse(Apply(s)); }
+}
+// Live frame rate from PresentMon's CSV on stdout: per process, the frames of the last second (from their frame times,
+// so output buffering cannot skew it)
+public class FpsStream {
+    Process p; readonly object l = new object();
+    readonly Dictionary<int, Queue<double>> q = new Dictionary<int, Queue<double>>();
+    readonly Dictionary<int, double> sum = new Dictionary<int, double>();
+    readonly Dictionary<int, int> seen = new Dictionary<int, int>();
+    public volatile string Error; public volatile bool Running;
+    public bool Start(string exe, string session) {
+        try {
+            var psi = new ProcessStartInfo(exe, "--output_stdout --no_console_stats --stop_existing_session --session_name " + session + " --exclude dwm.exe");
+            psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
+            p = Process.Start(psi); Running = true;
+            p.ErrorDataReceived += (s, e) => { if (!string.IsNullOrEmpty(e.Data)) Error = e.Data; }; p.BeginErrorReadLine();
+            var t = new System.Threading.Thread(Read); t.IsBackground = true; t.Start();
+            return true;
+        } catch (Exception e) { Error = e.Message; Running = false; return false; }
+    }
+    public void Feed(string header, IEnumerable<string> lines) {   // also used by the self-test
+        var cols = header.Split(','); int pid = -1, ms = -1, busy = -1, wait = -1;
+        for (int i = 0; i < cols.Length; i++) { var c = cols[i].Trim().ToLowerInvariant(); if (c == "processid") pid = i; else if (c == "msbetweenpresents") ms = i; else if (c == "mscpubusy") busy = i; else if (c == "mscpuwait") wait = i; }
+        if (pid < 0 || (ms < 0 && (busy < 0 || wait < 0))) { Error = "Unexpected PresentMon output"; return; }
+        int need = Math.Max(pid, Math.Max(ms, Math.Max(busy, wait)));
+        foreach (var line in lines) {
+            var f = line.Split(','); int id; double v, a, b;
+            if (f.Length <= need || !int.TryParse(f[pid], out id)) continue;
+            if (ms >= 0) { if (!double.TryParse(f[ms], NumberStyles.Float, CultureInfo.InvariantCulture, out v)) continue; }
+            else { if (!double.TryParse(f[busy], NumberStyles.Float, CultureInfo.InvariantCulture, out a) || !double.TryParse(f[wait], NumberStyles.Float, CultureInfo.InvariantCulture, out b)) continue; v = a + b; }
+            if (v <= 0 || v > 5000) continue;
+            lock (l) {
+                Queue<double> qq; if (!q.TryGetValue(id, out qq)) { q[id] = qq = new Queue<double>(); sum[id] = 0; }
+                qq.Enqueue(v); sum[id] += v; seen[id] = Environment.TickCount;
+                while (qq.Count > 1 && sum[id] - qq.Peek() >= 1000) sum[id] -= qq.Dequeue();
+            }
+        }
+    }
+    IEnumerable<string> Lines() { string s; while ((s = p.StandardOutput.ReadLine()) != null) yield return s; }
+    void Read() {
+        try { string h = p.StandardOutput.ReadLine(); if (h != null) Feed(h, Lines()); }
+        catch (Exception e) { Error = e.Message; }
+        Running = false;
+    }
+    public double Fps(int id) {   // -1: no frames from this process in the last 2 s
+        lock (l) { Queue<double> qq; if (!q.TryGetValue(id, out qq) || qq.Count < 2 || Environment.TickCount - seen[id] > 2000) return -1; return qq.Count * 1000.0 / sum[id]; }
+    }
+    public void Stop() { try { if (p != null && !p.HasExited) p.Kill(); } catch { } Running = false; }
+}
 // Internet speed test against Cloudflare (speed.cloudflare.com, as its own web test does): time-boxed parallel streams,
 // live Mbps for the gauge, and latency measured while the line is busy (bufferbloat: the lag spikes you get when someone downloads).
 public class SpeedTest {
@@ -734,7 +795,8 @@ function Invoke-Tweak($t) {
         foreach ($r in $t.Regs) { Set-RegValue $r.Path $r.Name $r.Value $r.Kind }
     }
     Save-Backup $b
-    if ($t.After) { & $t.After }
+    if ($t.After) { & $t.After $t }
+    Add-History $t.Id $t.Title 'Applied'
 }
 function Undo-Tweak($t) {
     $b = Read-Backup
@@ -745,7 +807,8 @@ function Undo-Tweak($t) {
         else               { Remove-ItemProperty -LiteralPath $e.Path -Name $e.Name -ErrorAction SilentlyContinue }
     }
     $b.Remove($t.Id); Save-Backup $b
-    if ($t.After) { & $t.After }
+    if ($t.After) { & $t.After $t }
+    Add-History $t.Id $t.Title 'Undone'
 }
 function Sync-Service($Name) {
     $s = (Get-RegValue "HKLM:\SYSTEM\CurrentControlSet\Services\$Name" 'Start').Value
@@ -785,6 +848,13 @@ function New-TcpTweak([hashtable]$T, [scriptblock]$Get, [string]$Want, [string]$
         if ($prev -notin 'Disabled', 'Enabled', 'Normal', 'HighlyRestricted', 'Restricted', 'Experimental') { $prev = 'default' }
         $a = ($t.Tcp[2] -f $prev) -split ' '; $o = netsh @a; if ($LASTEXITCODE) { throw "netsh refused it: $o" } }
     $T
+}
+function New-SvcTweak([string]$Id, [string[]]$Svc, [string]$Title, [string]$Desc, [bool]$Rec, [string]$Level) {   # services missing on this PC are left out
+    $have = @($Svc | Where-Object { Test-Path "$SVC\$_" })
+    $t = @{ Id = $Id; Cat = 'Svc'; Rec = $Rec; Title = $Title; Desc = $Desc; Svcs = $have; Empty = 'this service is not on this PC'
+            Regs = @($have | ForEach-Object { Reg "$SVC\$_" 'Start' 4 }); After = { param($t) foreach ($x in $t.Svcs) { Sync-Service $x } } }
+    if ($Level) { $t.Level = $Level }
+    $t
 }
 $FkKey = 'HKCU:\Control Panel\Accessibility\Keyboard Response'
 function Get-FkFlags { $v = "$((Get-RegValue $FkKey 'Flags').Value)"; if ($v -match '^\d+$') { [int]$v } else { 126 } }   # missing = Windows default (shortcut on)
@@ -926,7 +996,7 @@ $Tweaks = @(
     @{ Id='fso'; Cat='Perf'; Level='Advanced'; Title='Disable fullscreen optimizations (global)'
        Desc='Makes true exclusive fullscreen work again. Some older games get lower latency, but newer ones may lose alt-tab speed. Try it and compare.'
        Regs=@((Reg $GCS 'GameDVR_FSEBehaviorMode' 2), (Reg $GCS 'GameDVR_HonorUserFSEBehaviorMode' 1), (Reg $GCS 'GameDVR_FSEBehavior' 2), (Reg $GCS 'GameDVR_DXGIHonorFSEWindowsCompatible' 1)) }
-    @{ Id='sysmain'; Cat='Perf'; Level='Advanced'; Title='Disable SysMain (Superfetch)'
+    @{ Id='sysmain'; Cat='Svc'; Level='Advanced'; Title='Disable SysMain (Superfetch)'
        Desc='Stops background RAM preloading and disk activity. Good on SSD systems with 16 GB+ RAM; keep it on if you have an HDD.'
        Regs=@((Reg "$SVC\SysMain" 'Start' 4)); After={ Sync-Service 'SysMain' } }
     (New-PowerTweak @{ Id='pcielink'; Cat='Perf'; Rec=$true; Title='Disable PCIe link power saving'
@@ -952,13 +1022,13 @@ $Tweaks = @(
     @{ Id='maint'; Cat='Perf'; Level='Advanced'; Title='Disable automatic maintenance'
        Desc='Stops Windows maintenance (defrag, scans, updates) from starting when you go AFK in a game lobby. Run Windows Update yourself.'
        Regs=@((Reg 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance' 'MaintenanceDisabled' 1)) }
-    @{ Id='wsearch'; Cat='Perf'; Level='Advanced'; Title='Disable search indexing'
+    @{ Id='wsearch'; Cat='Svc'; Level='Advanced'; Title='Disable search indexing'
        Desc='Stops the background disk indexer. Start menu file search gets slower; app search still works.'
        Regs=@((Reg "$SVC\WSearch" 'Start' 4)); After={ Sync-Service 'WSearch' } }
-    @{ Id='spooler'; Cat='Perf'; Level='Advanced'; Title='Disable Print Spooler'
+    @{ Id='spooler'; Cat='Svc'; Level='Advanced'; Title='Disable Print Spooler'
        Desc='Turns off the printing service. It frees resources and closes a common security hole. Only do this if you never print.'
        Regs=@((Reg "$SVC\Spooler" 'Start' 4)); After={ Sync-Service 'Spooler' } }
-    @{ Id='xboxsvc'; Cat='Perf'; Level='Advanced'; Title='Disable Xbox Live services'
+    @{ Id='xboxsvc'; Cat='Svc'; Level='Advanced'; Title='Disable Xbox Live services'
        Desc='Turns off Xbox sign-in and cloud-save services. Do NOT enable this if you play Game Pass / Xbox app games.'
        Regs=@((Reg "$SVC\XblAuthManager" 'Start' 4), (Reg "$SVC\XblGameSave" 'Start' 4), (Reg "$SVC\XboxNetApiSvc" 'Start' 4))
        After={ 'XblAuthManager', 'XblGameSave', 'XboxNetApiSvc' | ForEach-Object { Sync-Service $_ } } }
@@ -1311,6 +1381,47 @@ $Tweaks = @(
     @{ Id='findmydev'; Cat='Priv'; Level='Advanced'; Title='Disable Find my device'
        Desc='Your PC no longer reports its location to your Microsoft account. You cannot find it if it is stolen.'
        Regs=@((Reg 'HKLM:\SOFTWARE\Policies\Microsoft\FindMyDevice' 'AllowFindMyDevice' 0)) }
+    # audio
+    @{ Id='duckoff'; Cat='Audio'; Rec=$true; Title='No volume drop during voice calls'
+       Desc='Windows lowers other sounds by 80% when it detects a call (Discord, Teams, Xbox app). Your game stays at full volume.'
+       Regs=@((Reg 'HKCU:\Software\Microsoft\Multimedia\Audio' 'UserDuckingPreference' 3)) }
+    @{ Id='audiomm'; Cat='Audio'; Rec=$true; Title='Audio scheduled at high priority'
+       Desc='Gives the Windows audio engine high priority in the multimedia scheduler, so sound does not crackle when a game loads the CPU.'
+       Regs=@((Reg 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Audio' 'Scheduling Category' 'High' 'String'), (Reg 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Audio' 'SFIO Priority' 'High' 'String')) }
+    @{ Id='startsound'; Cat='Audio'; Title='Silent Windows startup'
+       Desc='No startup sound when Windows starts.'
+       Regs=@((Reg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI\BootAnimation' 'DisableStartupSound' 1)) }
+    @{ Id='btabsvol'; Cat='Audio'; Level='Advanced'; Restart='Restart'; Title='Separate Bluetooth headphone volume'
+       Desc='Turns off Bluetooth absolute volume, so Windows and your headphones each keep their own volume. Fixes headsets that are too quiet or jump to full volume.'
+       Regs=@((Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Bluetooth\Audio\AVRCP\CT' 'DisableAbsoluteVolume' 1)) }
+    # storage
+    @{ Id='trimon'; Cat='Disk'; Rec=$true; Title='TRIM on for SSDs'
+       Desc='Windows tells your SSDs which blocks are free, so they stay fast and last longer. On by default; some old tweak tools turn it off.'
+       Regs=@((Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' 'DisableDeleteNotification' 0)) }
+    @{ Id='lastaccess'; Cat='Disk'; Rec=$true; Restart='Restart'; Title='No last-access time stamps'
+       Desc='Stops NTFS writing the time to every file you open: less disk writing, a little faster on hard disks.'
+       Regs=@((Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' 'NtfsDisableLastAccessUpdate' 0x80000001)) }
+    @{ Id='8dot3'; Cat='Disk'; Level='Advanced'; Restart='Restart'; Title='No short 8.3 file names'
+       Desc='Windows also makes an old DOS-style short name (like PROGRA~1) for every new file. Without it, creating files in big folders is faster. Existing names stay.'
+       Regs=@((Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' 'NtfsDisable8dot3NameCreation' 1)) }
+    @{ Id='hibernate'; Cat='Disk'; Title='Turn off hibernation (frees disk space)'
+       Desc='Deletes hiberfil.sys, which takes several GB. Also turns off Fast startup. Skip this on a laptop you hibernate.'
+       Check={ (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' 'HibernateEnabled').Value -eq 0 }
+       Apply={ $prev = "$((Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' 'HibernateEnabled').Value)"; $o = powercfg /hibernate off; if ($LASTEXITCODE) { throw "powercfg refused: $o" }; $prev }
+       Revert={ param($prev) if ($prev -ne '0') { $o = powercfg /hibernate on; if ($LASTEXITCODE) { throw "powercfg refused: $o" } } } }
+    # services (Start = 4: disabled; Undo restores the original start type)
+    (New-SvcTweak 'svcfax' 'Fax' 'Disable Fax' 'Fax machine support. Nobody games with a fax.' $true)
+    (New-SvcTweak 'svcmaps' 'MapsBroker' 'Disable Downloaded Maps Manager' 'Keeps offline maps for the Windows Maps app up to date in the background.' $true)
+    (New-SvcTweak 'svcdemo' 'RetailDemo' 'Disable Retail Demo' 'The store-display demo mode. Never used at home.' $true)
+    (New-SvcTweak 'svcremreg' 'RemoteRegistry' 'Disable Remote Registry' 'Lets other computers on the network edit this PC''s registry. Off is safer.' $true)
+    (New-SvcTweak 'svcparental' 'WpcMonSvc' 'Disable Parental Controls' 'Only needed if a Microsoft Family account limits this PC.' $true)
+    (New-SvcTweak 'svcpay' 'SEMgrSvc' 'Disable Payments and NFC' 'Tap-to-pay and NFC payments. Desktops have no NFC.' $true)
+    (New-SvcTweak 'svcwallet' 'WalletService' 'Disable Wallet service' 'Microsoft Wallet, used by nothing on a gaming PC.' $true)
+    (New-SvcTweak 'svclinks' 'TrkWks' 'Disable Distributed Link Tracking' 'Keeps shortcuts to files on other network PCs working when files move. Not needed at home.' $true)
+    (New-SvcTweak 'svcinsider' 'wisvc' 'Disable Windows Insider service' 'Only needed for Windows Insider preview builds. Leave it on if you are an Insider.' $false)
+    (New-SvcTweak 'svcphone' 'PhoneSvc' 'Disable Phone service' 'Phone calls through Phone Link. Leave it on if you take calls on the PC.' $false)
+    (New-SvcTweak 'svchotspot' 'icssvc' 'Disable Mobile Hotspot' 'Sharing this PC''s internet as a Wi-Fi hotspot.' $false)
+    (New-SvcTweak 'svcsmartcard' @('SCardSvr', 'ScDeviceEnum', 'SCPolicySvc') 'Disable Smart Card services' 'Smart card readers, mostly for work and government logins.' $false 'Advanced')
 )
 
 # ---------------------------------------------------------------- debloat (preinstalled Store apps)
@@ -2030,19 +2141,27 @@ $Xaml = @'
       <RadioButton x:Name="NavMon"   Style="{StaticResource Nav}" Tag="&#xE7F4;" Content="Monitor"/>
       <RadioButton x:Name="NavFans"  Style="{StaticResource Nav}" Tag="&#xE9CA;" Content="Fans &amp; Cooling"/>
       <RadioButton x:Name="NavPerf"  Style="{StaticResource Nav}" Tag="&#xEC4A;" Content="FPS &amp; Performance"/>
+      <RadioButton x:Name="NavGpu"  Style="{StaticResource Nav}" Tag="&#xE964;" Content="Graphics Card"/>
       <RadioButton x:Name="NavDisplay" Style="{StaticResource Nav}" Tag="&#xE7F8;" Content="Display"/><RadioButton x:Name="NavColor" Style="{StaticResource Nav}" Tag="&#xE790;" Content="Color &amp; Quality"/><RadioButton x:Name="NavInput" Style="{StaticResource Nav}" Tag="&#xE916;" Content="Input &amp; Latency"/>
       <RadioButton x:Name="NavMouse" Style="{StaticResource Nav}" Tag="&#xE962;" Content="Mouse"/><RadioButton x:Name="NavKeys" Style="{StaticResource Nav}" Tag="&#xE765;" Content="Keyboard"/>
       <RadioButton x:Name="NavNet"   Style="{StaticResource Nav}" Tag="&#xE968;" Content="Network &amp; Wi-Fi"/><RadioButton x:Name="NavPad" Style="{StaticResource Nav}" Tag="&#xE7FC;" Content="Controller"/>
+      <RadioButton x:Name="NavAudio" Style="{StaticResource Nav}" Tag="&#xE767;" Content="Audio"/>
       <RadioButton x:Name="NavPriv"  Style="{StaticResource Nav}" Tag="&#xE72E;" Content="Privacy &amp; Bloat"/>
       <RadioButton x:Name="NavWin"   Style="{StaticResource Nav}" Tag="&#xE770;" Content="Windows &amp; QoL"/>
+      <RadioButton x:Name="NavSvc"   Style="{StaticResource Nav}" Tag="&#xE71D;" Content="Services"/>
       <TextBlock Text="TOOLS" Style="{StaticResource Label}" Margin="26,18,0,8"/>
+      <RadioButton x:Name="NavLib" Style="{StaticResource Nav}" Tag="&#xE8F1;" Content="Game Library"/>
+      <RadioButton x:Name="NavFpsTool" Style="{StaticResource Nav}" Tag="&#xE9D2;" Content="FPS Overlay &amp; Test"/>
       <RadioButton x:Name="NavClean" Style="{StaticResource Nav}" Tag="&#xE74D;" Content="Cleaner"/>
+      <RadioButton x:Name="NavStorage" Style="{StaticResource Nav}" Tag="&#xEDA2;" Content="Storage"/>
       <RadioButton x:Name="NavFixer" Style="{StaticResource Nav}" Tag="&#xE90F;" Content="Fixer"/>
       <RadioButton x:Name="NavTasks" Style="{StaticResource Nav}" Tag="&#xE950;" Content="Task Manager"/>
       <RadioButton x:Name="NavApps"  Style="{StaticResource Nav}" Tag="&#xE895;" Content="Apps &amp; Updates"/><RadioButton x:Name="NavStart" Style="{StaticResource Nav}" Tag="&#xE7E8;" Content="Startup Apps"/>
       <RadioButton x:Name="NavBoost" Style="{StaticResource Nav}" Tag="&#xE945;" Content="Game Boost"/>
       <RadioButton x:Name="NavDebloat" Style="{StaticResource Nav}" Tag="&#xE7B8;" Content="Debloat Apps"/>
       <RadioButton x:Name="NavBench" Style="{StaticResource Nav}" Tag="&#xE9D9;" Content="Benchmark"/>
+      <RadioButton x:Name="NavSec" Style="{StaticResource Nav}" Tag="&#xEA18;" Content="Security"/>
+      <RadioButton x:Name="NavHist" Style="{StaticResource Nav}" Tag="&#xE81C;" Content="History"/>
       <RadioButton x:Name="NavTools" Style="{StaticResource Nav}" Tag="&#xE896;" Content="Tools &amp; Downloads"/><RadioButton x:Name="NavSettings" Style="{StaticResource Nav}" Tag="&#xE713;" Content="Settings"/>
     </StackPanel></ScrollViewer>
     <Button x:Name="BtnUpdPill" Grid.Row="1" Grid.RowSpan="2" VerticalAlignment="Bottom" Margin="16,0,16,42" Style="{StaticResource BtnBig}" FontSize="13" Padding="12,9" Visibility="Collapsed">
@@ -2062,6 +2181,11 @@ $Xaml = @'
             <WrapPanel x:Name="DashChecks"/>
             <TextBlock Style="{StaticResource Small}" Margin="0,8,0,0" Text="Your choice is saved. Hidden tiles keep updating in the background, so they are ready when you show them again."/>
           </StackPanel></Border>
+          <Border x:Name="AnnBar" Visibility="Collapsed" CornerRadius="14" Padding="18,12" Margin="0,0,0,12" Background="#2A1015" BorderBrush="#55FF2E4A" BorderThickness="1"><Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock Text="&#xE789;" FontFamily="{StaticResource Icons}" FontSize="16" Foreground="#FF4A62" VerticalAlignment="Center" Margin="0,0,12,0"/>
+            <TextBlock x:Name="TxtAnn" Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="White"/>
+            <Button x:Name="BtnAnnClose" Grid.Column="2" Content="Dismiss" Style="{StaticResource Ghost}" Padding="10,4" Margin="12,0,0,0"/></Grid></Border>
           <Border x:Name="DashHero" CornerRadius="18" Padding="28,24" Margin="0,0,0,12" BorderBrush="#2A2A2F" BorderThickness="1">
             <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#2A0A10" Offset="0"/><GradientStop Color="#121214" Offset="0.55"/><GradientStop Color="#0B0B0C" Offset="1"/></LinearGradientBrush></Border.Background>
             <Border.Effect><DropShadowEffect Color="#FF1F3D" BlurRadius="40" ShadowDepth="0" Opacity="0.18"/></Border.Effect>
@@ -2293,6 +2417,12 @@ $Xaml = @'
               <Button x:Name="BtnRecTcp" Tag="Tcp" Content="Apply optimal" Style="{StaticResource Btn}" Padding="12,6" Margin="0"/></StackPanel></Grid>
           <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Margin="2,0,0,10" Text="The same global TCP/IP settings TCP Optimizer changes, read live from Windows. &quot;Apply optimal&quot; turns on the recommended ones; &quot;Windows defaults&quot; puts back every TCP value Hype Tweaks changed."/>
           <StackPanel x:Name="ListTcp"/>
+          <TextBlock Text="GAME SERVER PING" Style="{StaticResource H2}" Margin="0,18,0,10"/>
+          <Border Style="{StaticResource Card}" Padding="22,18"><StackPanel>
+            <Grid><TextBlock x:Name="TxtGamePing" Style="{StaticResource Small}" Margin="0,0,170,0" VerticalAlignment="Center" Text="Valorant, Fortnite and many other games run their servers in these Amazon regions, so this is close to the ping you get in game. Pick the lowest region the game offers."/>
+              <Button x:Name="BtnGamePing" Content="Test game regions" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
+            <StackPanel x:Name="GamePingList" Margin="0,10,0,0"/>
+          </StackPanel></Border>
 
           <TextBlock Text="INTERNET SPEED TEST" Style="{StaticResource H2}"/>
           <Border Style="{StaticResource Card}" Padding="24,20"><StackPanel>
@@ -2570,6 +2700,173 @@ $Xaml = @'
       </ScrollViewer>
 
       <!-- SEARCH RESULTS -->
+      <!-- GRAPHICS CARD -->
+      <ScrollViewer x:Name="PageGpu" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,6,32,28">
+          <TextBlock Text="Graphics Card" Style="{StaticResource H1}"/>
+          <TextBlock Text="Live clocks, power, temperature and PCIe link of your graphics card, and the tools to tune it." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
+          <Border Style="{StaticResource Card}" Padding="22,18" Margin="0,0,0,10"><StackPanel>
+            <TextBlock x:Name="TxtGpuName" FontSize="20" FontWeight="SemiBold" Foreground="White"/>
+            <TextBlock x:Name="TxtGpuDrv" Style="{StaticResource Small}" Margin="0,2,0,0"/>
+            <UniformGrid x:Name="GpuGrid" Columns="4" Margin="-5,14,-5,0"/>
+            <TextBlock x:Name="TxtGpuNote" Style="{StaticResource Small}" Margin="0,6,0,0"/>
+          </StackPanel></Border>
+          <TextBlock Text="TUNING TOOLS" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}" Padding="22,18"><StackPanel>
+            <TextBlock Style="{StaticResource Small}" Margin="0,0,0,12" Text="Overclocking and undervolting change clocks and voltages. Hype Tweaks only reads them, so nothing here can harm your card. To tune, use one of these and change a little at a time, testing a game after each step."/>
+            <WrapPanel x:Name="GpuTools"/>
+          </StackPanel></Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- AUDIO -->
+      <ScrollViewer x:Name="PageAudio" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,6,32,28">
+          <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,200,0"><TextBlock Text="Audio" Style="{StaticResource H1}"/>
+            <TextBlock Text="Clear, steady game sound: no volume ducking or surprises, and quick links to every sound setting." Style="{StaticResource Sub}"/></StackPanel>
+            <Button x:Name="BtnRecAudio" Tag="Audio" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
+          <Border Style="{StaticResource Card}" Margin="0,12,0,10" Padding="22,18"><Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <Border Width="56" Height="56" CornerRadius="14" Background="#1E1E22" Margin="0,0,18,0" VerticalAlignment="Top" Effect="{StaticResource Glow}"><TextBlock Text="&#xE767;" FontFamily="{StaticResource Icons}" FontSize="24" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+            <StackPanel Grid.Column="1">
+              <TextBlock Text="OUTPUT DEVICE" Style="{StaticResource Label}"/>
+              <TextBlock x:Name="TxtAudioDev" FontSize="20" FontWeight="SemiBold" Foreground="White" TextTrimming="CharacterEllipsis"/>
+              <TextBlock x:Name="TxtAudioSub" Style="{StaticResource Small}" Margin="0,2,0,12"/>
+              <WrapPanel>
+                <Button x:Name="BtnSndSettings" Content="Sound settings" Style="{StaticResource Ghost}" Margin="0,0,8,8"/>
+                <Button x:Name="BtnSndMixer" Content="Volume mixer (per app)" Style="{StaticResource Ghost}" Margin="0,0,8,8"/>
+                <Button x:Name="BtnSndCpl" Content="Sound control panel" Style="{StaticResource Ghost}" Margin="0,0,8,8"/></WrapPanel>
+              <TextBlock Style="{StaticResource Small}" Margin="0,6,0,0" Text="Best quality without delay: in Sound control panel open your device, then Advanced, and pick 24 bit, 48000 Hz. On the Enhancements tab (or Audio enhancements in Settings) turn off Loudness, Bass Boost and Virtual Surround: they add delay and change footstep sounds."/>
+            </StackPanel></Grid></Border>
+          <TextBlock Text="SETTINGS" Style="{StaticResource H2}"/>
+          <StackPanel x:Name="ListAudio"/>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- SERVICES -->
+      <ScrollViewer x:Name="PageSvc" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,6,32,28">
+          <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,200,0"><TextBlock Text="Services" Style="{StaticResource H1}"/>
+            <TextBlock Text="Windows background services you can safely switch off if you do not use them. Each one starts again with Undo." Style="{StaticResource Sub}"/></StackPanel>
+            <Button x:Name="BtnRecSvc" Tag="Svc" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
+          <StackPanel x:Name="ListSvc" Margin="0,12,0,0"/>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- STORAGE -->
+      <ScrollViewer x:Name="PageStorage" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,6,32,28">
+          <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,200,0"><TextBlock Text="Storage" Style="{StaticResource H1}"/>
+            <TextBlock Text="Drive health, SSD wear and TRIM, what fills your disk, and the page file." Style="{StaticResource Sub}"/></StackPanel>
+            <Button x:Name="BtnRecDisk" Tag="Disk" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
+          <TextBlock Text="DRIVES" Style="{StaticResource H2}" Margin="0,12,0,10"/>
+          <Border Style="{StaticResource Card}" Padding="22,18" Margin="0,0,0,10"><StackPanel>
+            <Grid><TextBlock x:Name="TxtTrim" Style="{StaticResource Small}" VerticalAlignment="Center" Margin="0,0,280,0"/>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="BtnTrim" Content="Run TRIM now" Style="{StaticResource Ghost}" Margin="0,0,8,0"/>
+                <Button x:Name="BtnDiskRefresh" Content="Check again" Style="{StaticResource Ghost}" Margin="0"/></StackPanel></Grid>
+            <ProgressBar x:Name="DiskBusy" Style="{StaticResource Bar}" IsIndeterminate="True" Height="4" Margin="0,10,0,0" Visibility="Collapsed"/>
+            <StackPanel x:Name="DiskList" Margin="0,12,0,0"/>
+          </StackPanel></Border>
+          <TextBlock Text="WHAT IS TAKING SPACE" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}" Padding="22,18" Margin="0,0,0,10"><StackPanel>
+            <Grid><TextBlock x:Name="TxtBig" Style="{StaticResource Small}" VerticalAlignment="Center" Margin="0,0,160,0" Text="Finds the biggest folders in your user folder and app data."/>
+              <Button x:Name="BtnBigScan" Content="Scan my folders" Style="{StaticResource Btn}" HorizontalAlignment="Right" Margin="0"/></Grid>
+            <ProgressBar x:Name="BigBusy" Style="{StaticResource Bar}" IsIndeterminate="True" Height="4" Margin="0,10,0,0" Visibility="Collapsed"/>
+            <StackPanel x:Name="BigList" Margin="0,8,0,0"/>
+          </StackPanel></Border>
+          <TextBlock Text="PAGE FILE" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}" Padding="22,18" Margin="0,0,0,10"><Grid>
+            <TextBlock x:Name="TxtPage" Style="{StaticResource Small}" VerticalAlignment="Center" Margin="0,0,190,0"/>
+            <Button x:Name="BtnPageCfg" Content="Page file settings" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid></Border>
+          <TextBlock Text="SETTINGS" Style="{StaticResource H2}"/>
+          <StackPanel x:Name="ListDisk"/>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- SECURITY -->
+      <ScrollViewer x:Name="PageSec" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,6,32,28">
+          <TextBlock Text="Security" Style="{StaticResource H1}"/>
+          <TextBlock Text="A quick check of what keeps your PC safe, and what games with anti-cheat (Valorant, Battlefield, Call of Duty) need." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
+          <Border Style="{StaticResource Card}" Padding="22,18" Margin="0,0,0,10"><StackPanel>
+            <Grid><TextBlock x:Name="TxtSecSum" FontWeight="SemiBold" VerticalAlignment="Center"/>
+              <Button x:Name="BtnSecCheck" Content="Check again" Style="{StaticResource Ghost}" HorizontalAlignment="Right" Margin="0"/></Grid>
+            <ProgressBar x:Name="SecBusy" Style="{StaticResource Bar}" IsIndeterminate="True" Height="4" Margin="0,10,0,0" Visibility="Collapsed"/>
+            <StackPanel x:Name="SecList" Margin="0,10,0,0"/>
+          </StackPanel></Border>
+          <TextBlock Text="DEFENDER: GAME FOLDER EXCLUSIONS" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}" Padding="22,18"><StackPanel>
+            <Grid><TextBlock Style="{StaticResource Small}" Margin="0,0,200,0" Text="Defender scans every file a game loads, which can slow loading and cause stutter when shaders stream in. Excluding your game folder stops that. Only exclude folders from stores you trust (Steam, Epic, Riot, Battle.net)."/>
+              <Button x:Name="BtnExclAdd" Content="Exclude a folder..." Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0"/></Grid>
+            <WrapPanel x:Name="ExclSuggest" Margin="0,10,0,0"/>
+            <StackPanel x:Name="ExclList" Margin="0,6,0,0"/>
+          </StackPanel></Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- GAME LIBRARY -->
+      <ScrollViewer x:Name="PageLib" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,6,32,28">
+          <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,160,0"><TextBlock Text="Game Library" Style="{StaticResource H1}"/>
+            <TextBlock Text="Your installed games from Steam, Epic, Riot, Battle.net, EA and Ubisoft, with one-click boosts for each." Style="{StaticResource Sub}"/></StackPanel>
+            <Button x:Name="BtnLibScan" Content="Scan again" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
+          <TextBlock x:Name="TxtLib" Style="{StaticResource Small}" Margin="0,8,0,4"/>
+          <ProgressBar x:Name="LibBusy" Style="{StaticResource Bar}" IsIndeterminate="True" Height="4" Margin="0,4,0,8" Visibility="Collapsed"/>
+          <StackPanel x:Name="LibList"/>
+          <TextBlock Text="GAME CONFIG TWEAKS" Style="{StaticResource H2}" Margin="0,18,0,10"/>
+          <TextBlock Style="{StaticResource Small}" Margin="0,0,0,10" Text="Sets the in-game settings files to competitive values (V-Sync off, motion blur and other FPS-heavy effects off). Close the game first: it rewrites the file when it exits. The original file is backed up and Restore puts it back."/>
+          <StackPanel x:Name="GameCfgList"/>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- FPS OVERLAY & TEST -->
+      <ScrollViewer x:Name="PageFpsTool" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,6,32,28">
+          <TextBlock Text="FPS Overlay &amp; Test" Style="{StaticResource H1}"/>
+          <TextBlock Text="See your real frame rate in game and measure average FPS and 1% lows, to prove what your tweaks changed." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
+          <Border Style="{StaticResource Card}" Padding="22,18" Margin="0,0,0,10"><Grid>
+            <StackPanel Margin="0,0,250,0"><TextBlock Text="FRAME COUNTER" Style="{StaticResource Label}"/>
+              <TextBlock x:Name="TxtPm" FontWeight="SemiBold" Margin="0,4,0,0" TextWrapping="Wrap"/>
+              <TextBlock Style="{StaticResource Small}" Margin="0,4,0,0" Text="FPS is read with Intel PresentMon, the free tool reviewers use. It watches frames from outside the game (no injection), so it is safe with anti-cheat."/></StackPanel>
+            <Button x:Name="BtnPmGet" Content="Download PresentMon (1 MB)" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid></Border>
+          <TextBlock Text="OVERLAY" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}" Padding="22,18" Margin="0,0,0,10"><StackPanel>
+            <Grid><StackPanel Margin="0,0,70,0"><TextBlock Text="Show the overlay" FontWeight="SemiBold"/>
+              <TextBlock Style="{StaticResource Small}" Text="A small box in a corner of the screen, on top of games in borderless or windowed mode (Windows does not let any app draw over exclusive fullscreen). Clicks go through it."/></StackPanel>
+              <ToggleButton x:Name="SwOverlay" Style="{StaticResource Switch}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
+            <TextBlock Text="CORNER" Style="{StaticResource Label}" Margin="0,14,0,6"/>
+            <WrapPanel x:Name="OvPos"/>
+            <TextBlock Text="SHOW" Style="{StaticResource Label}" Margin="0,8,0,6"/>
+            <WrapPanel x:Name="OvItems"/>
+          </StackPanel></Border>
+          <TextBlock Text="FRAME TEST" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}" Padding="22,18" Margin="0,0,0,10"><StackPanel>
+            <TextBlock Style="{StaticResource Small}" Text="Start the game, then pick it here and play normally during the test. Run it again after tweaking (same map, same settings) to compare."/>
+            <Grid Margin="0,12,0,6"><TextBlock Text="GAME" Style="{StaticResource Label}" VerticalAlignment="Center"/>
+              <Button x:Name="BtnFpsProcs" Content="Refresh list" Style="{StaticResource Ghost}" HorizontalAlignment="Right" Margin="0" Padding="10,4"/></Grid>
+            <WrapPanel x:Name="FpsProcs"/>
+            <TextBlock Text="LENGTH" Style="{StaticResource Label}" Margin="0,8,0,6"/>
+            <Grid><WrapPanel x:Name="FpsDur"/>
+              <Button x:Name="BtnFpsRun" Content="Start test" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0"/></Grid>
+            <ProgressBar x:Name="FpsRunBar" Style="{StaticResource Bar}" Height="4" Margin="0,10,0,0" Visibility="Collapsed"/>
+            <TextBlock x:Name="TxtFpsRun" Style="{StaticResource Small}" Margin="0,8,0,0"/>
+          </StackPanel></Border>
+          <TextBlock Text="RESULTS" Style="{StaticResource H2}"/>
+          <StackPanel x:Name="FpsRuns"/>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- HISTORY -->
+      <ScrollViewer x:Name="PageHist" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,6,32,28">
+          <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,160,0"><TextBlock Text="History" Style="{StaticResource H1}"/>
+            <TextBlock Text="Every change Hype Tweaks made on this PC, newest first. Undo any of them right here." Style="{StaticResource Sub}"/></StackPanel>
+            <Button x:Name="BtnHistClear" Content="Clear list" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
+          <StackPanel x:Name="HistList" Margin="0,12,0,0"/>
+        </StackPanel>
+      </ScrollViewer>
+
       <ScrollViewer x:Name="PageSearch" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
         <StackPanel Margin="32,6,32,28">
           <TextBlock Text="Search results" Style="{StaticResource H1}"/>
@@ -3026,6 +3323,15 @@ $Xaml = @'
             <Border Style="{StaticResource Card}" Margin="5,0,5,10"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
               <StackPanel Margin="0,0,12,0"><TextBlock Text="Dashboard layout" FontWeight="SemiBold"/><TextBlock Text="Pick which tiles the dashboard shows." Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
               <Button x:Name="BtnSetDash" Grid.Column="1" Content="Customize" Style="{StaticResource Ghost}" VerticalAlignment="Center" Margin="0"/></Grid></Border>
+            <Border Style="{StaticResource Card}" Margin="5,0,5,10"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <StackPanel Margin="0,0,12,0"><TextBlock Text="Alerts" FontWeight="SemiBold"/><TextBlock Text="An icon by the clock warns you when the graphics card or CPU gets very hot, the Windows drive is almost full, or your key runs out." Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
+              <ToggleButton x:Name="SwAlerts" Grid.Column="1" Style="{StaticResource Switch}" VerticalAlignment="Center"/></Grid></Border>
+            <Border Style="{StaticResource Card}" Margin="5,0,5,10"><StackPanel>
+              <TextBlock Text="Accent color" FontWeight="SemiBold"/><TextBlock Text="Used after a restart of the app." Style="{StaticResource Small}"/>
+              <WrapPanel x:Name="ThemeRow" Margin="0,10,0,0"/></StackPanel></Border>
+            <Border Style="{StaticResource Card}" Margin="5,0,5,10"><StackPanel>
+              <TextBlock Text="Share your setup" FontWeight="SemiBold"/><TextBlock Text="Copy a short code with every tweak you have on, and send it to a friend. Paste theirs to get the same setup." Style="{StaticResource Small}" TextWrapping="Wrap"/>
+              <StackPanel Orientation="Horizontal" Margin="0,10,0,0"><Button x:Name="BtnCodeCopy" Content="Copy my code" Style="{StaticResource Btn}"/><Button x:Name="BtnCodePaste" Content="Paste a code" Style="{StaticResource Ghost}" Margin="0"/></StackPanel></StackPanel></Border>
           </UniformGrid>
 
           <Grid><TextBlock Text="CONFIGS" Style="{StaticResource H2}"/>
@@ -3123,6 +3429,19 @@ $Xaml = @'
 </Window>
 '@
 
+# accent color, read before the window is built (settings load later)
+$Accents = [ordered]@{ Red = $null
+    Blue   = '2E7BFF', '4A8EFF', '1F6BFF', '0D1A3A', '10182A', '7AAEFF', '0040A3', '0036B0', '1E5AC8', '0A142A', 'C7DBFF'
+    Purple = '9B4DFF', 'AC6BFF', '8A33FF', '220D3A', '1C1028', 'C29AFF', '4B00A3', '4A00B0', '7A2EC8', '170A2A', 'E2CCFF'
+    Green  = '1FCB7A', '3DDC97', '12B86A', '0D3A22', '10261A', '7AE8B5', '00803E', '008A44', '18A060', '0A2A16', 'B5F2D4'
+    Orange = 'FF7A1F', 'FF8F3D', 'FF6A0A', '3A200D', '2A1A10', 'FFB07A', 'A34100', 'B04600', 'C85E1E', '2A160A', 'FFD5B3'
+    Pink   = 'FF3EA5', 'FF5CB5', 'FF1F95', '3A0D26', '2A101E', 'FF8ACB', 'A3005A', 'B00062', 'C81E80', '2A0A1C', 'FFC2E3'
+    Cyan   = '1FC8E0', '4AD6EA', '0AB8D4', '0D303A', '10242A', '8AE6F2', '007A8C', '008494', '1EA0B4', '0A222A', 'B8F1F9' }
+$AccentKeys = 'FF2E4A', 'FF4A62', 'FF1F3D', '3A0D14', '2A1015', 'FF7A8C', 'A3001B', 'B0001C', 'C81E3A', '2A0A10', 'FFB3BC'   # the red family (errors keep their own red)
+$acc = try { "$((Get-Content (Join-Path $DataDir 'settings.json') -Raw -ErrorAction Stop | ConvertFrom-Json).Accent)" } catch { '' }
+[HT.Theme]::Map.Clear()
+if ($acc -and $Accents[$acc]) { for ($i = 0; $i -lt $AccentKeys.Count; $i++) { [HT.Theme]::Map[$AccentKeys[$i]] = $Accents[$acc][$i] } }
+$Xaml = [HT.Theme]::Apply($Xaml)
 [xml]$xml = $Xaml
 $Window = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xml))
 $Window.Dispatcher.Add_UnhandledException({
@@ -3163,7 +3482,7 @@ function Show-Dialog([string]$Title, [string]$Text, [string[]]$Buttons = @('OK')
  </Border>
 </Window>
 "@
-    $d = [Windows.Markup.XamlReader]::Parse($x)
+    $d = [HT.Theme]::Parse($x)
     $own = if ($Window -and $Window.IsVisible) { $Window }
     if ($own) { $d.Owner = $own; $d.WindowStartupLocation = 'Manual'; $d.Left = $own.Left; $d.Top = $own.Top; $d.Width = $own.ActualWidth; $d.Height = $own.ActualHeight }
     else { $d.WindowStartupLocation = 'CenterScreen'; $d.Width = 560; $d.SizeToContent = 'Height'; $d.Background = 'Transparent' }
@@ -3228,7 +3547,7 @@ function New-Card([string]$Title, [string]$Desc, [string[]]$Tags, $Control) {
   <ContentControl x:Name='Slot' Grid.Column='1' VerticalAlignment='Center' Focusable='False'/>
  </Grid></Border>
 "@
-    $card = [Windows.Markup.XamlReader]::Parse($x)
+    $card = [HT.Theme]::Parse($x)
     $card.FindName('Slot').Content = $Control
     $card
 }
@@ -3293,7 +3612,7 @@ foreach ($t in $Tweaks) {
     $undo = New-Object Windows.Controls.Button
     $undo.Style = $Window.FindResource('Ghost'); $undo.Padding = '10,5'; $undo.Margin = '0,0,14,0'; $undo.Tag = $entry
     $undo.ToolTip = 'Undo: put back the setting you had before Hype Tweaks changed it'
-    $undo.Content = [Windows.Markup.XamlReader]::Parse("<StackPanel xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Orientation='Horizontal'><TextBlock Text='&#xE7A7;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='11' VerticalAlignment='Center' Margin='0,0,6,0'/><TextBlock Text='Undo' FontSize='12'/></StackPanel>")
+    $undo.Content = [HT.Theme]::Parse("<StackPanel xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Orientation='Horizontal'><TextBlock Text='&#xE7A7;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='11' VerticalAlignment='Center' Margin='0,0,6,0'/><TextBlock Text='Undo' FontSize='12'/></StackPanel>")
     $undo.Add_Click($OnUndoClick)
     $entry.Undo = $undo
     $slot = New-Object Windows.Controls.StackPanel; $slot.Orientation = 'Horizontal'
@@ -3309,7 +3628,7 @@ foreach ($t in $Tweaks) {
 function Update-Search([string]$Q) {
     $Q = $Q.Trim()
     $ui.TxtSearchHint.Visibility = if ($ui.TxtSearch.Text) { 'Collapsed' } else { 'Visible' }
-    foreach ($cat in 'Perf', 'Display', 'Input', 'Mouse', 'Keys', 'Net', 'Tcp', 'Pad', 'Priv', 'Win', 'Fan') { $ui["List$cat"].Children.Clear() }
+    foreach ($cat in 'Perf', 'Display', 'Input', 'Mouse', 'Keys', 'Net', 'Tcp', 'Pad', 'Audio', 'Disk', 'Svc', 'Priv', 'Win', 'Fan') { $ui["List$cat"].Children.Clear() }
     $ui.SearchList.Children.Clear()
     foreach ($p in @($Pages.Values) + 'PageSys') { $ui[$p].Visibility = 'Collapsed' }
     if (-not $Q) {
@@ -3324,7 +3643,16 @@ function Update-Search([string]$Q) {
         if ($c.T.Title -like "*$Q*" -or $c.T.Desc -like "*$Q*") { [void]$ui.SearchList.Children.Add($c.Card); $hits++ }
         else { [void]$ui["List$($c.T.Cat)"].Children.Add($c.Card) }
     }
-    $ui.TxtSearchCount.Text = "$hits tweak(s) match `"$Q`""
+    $pg = @($Pages.Keys | Where-Object { "$($ui[$_].Content)" -like "*$Q*" -or "$($PageWords[$_])" -like "*$Q*" } | Sort-Object { "$($ui[$_].Content)" })
+    if ($pg) {
+        $wp = New-Object Windows.Controls.WrapPanel; $wp.Margin = '0,0,0,10'
+        foreach ($n in $pg) {
+            $b = New-Object Windows.Controls.Button; $b.Content = "Open $($ui[$n].Content)"; $b.Tag = $n; $b.Style = $Window.FindResource('Ghost'); $b.Margin = '0,0,8,8'
+            $b.Add_Click({ $n = $this.Tag; $ui.TxtSearch.Text = ''; $ui[$n].IsChecked = $true }); [void]$wp.Children.Add($b)
+        }
+        $ui.SearchList.Children.Insert(0, $wp)
+    }
+    $ui.TxtSearchCount.Text = "$hits tweak(s)$(if ($pg) { " and $($pg.Count) page(s)" }) match `"$Q`""
     $ui.PageSearch.Visibility = 'Visible'
 }
 
@@ -3463,7 +3791,7 @@ function Show-Bench($Runs, [switch]$Animate) {
             $chgColor = if ([math]::Abs($pct) -lt 3) { '#9A9AA2' } elseif ($pct -gt 0) { '#3DDC97' } else { '#FF4A62' }
         }
         $w = [math]::Round(100 * [math]::Min($pts, 1500) / 1500)
-        $ui.BenchTiles.Children.Add([Windows.Markup.XamlReader]::Parse(@"
+        $ui.BenchTiles.Children.Add([HT.Theme]::Parse(@"
 <Grid Margin="6" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
   <Border CornerRadius="16" Background="#2A2A2F" Margin="5,5,-5,-5"/>
   <Border CornerRadius="16" Background="#151517" BorderBrush="#3A3A40" BorderThickness="2.5" Padding="14,12"><StackPanel>
@@ -3621,14 +3949,14 @@ function Show-Profiles {
 function Add-InfoRow($Panel, $Label, $Value, [int]$LabelWidth = 92) {
     $x = "<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Margin='0,0,0,7'><Grid.ColumnDefinitions><ColumnDefinition Width='$LabelWidth'/><ColumnDefinition/></Grid.ColumnDefinitions>" +
          "<TextBlock Text='$(ConvertTo-XmlText $Label)' Foreground='#77777F' FontSize='12.5'/><TextBlock Grid.Column='1' Text='$(ConvertTo-XmlText $Value)' TextWrapping='Wrap' FontSize='12.5'/></Grid>"
-    [void]$Panel.Children.Add([Windows.Markup.XamlReader]::Parse($x))
+    [void]$Panel.Children.Add([HT.Theme]::Parse($x))
 }
 function Add-HealthRow([bool]$Ok, $Title, $Detail, $Panel = $ui.HealthList) {
     $icon = if ($Ok) { '&#xE73E;' } else { '&#xE7BA;' }; $col = if ($Ok) { '#3DDC97' } else { '#FFB648' }
     $x = "<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Margin='0,6,0,0'><Grid.ColumnDefinitions><ColumnDefinition Width='26'/><ColumnDefinition/></Grid.ColumnDefinitions>" +
          "<TextBlock Text='$icon' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' Foreground='$col' FontSize='13' Margin='0,2,0,0'/>" +
          "<StackPanel Grid.Column='1'><TextBlock Text='$(ConvertTo-XmlText $Title)' FontSize='12.5' FontWeight='SemiBold'/><TextBlock Text='$(ConvertTo-XmlText $Detail)' Foreground='#9A9AA2' FontSize='12' TextWrapping='Wrap'/></StackPanel></Grid>"
-    [void]$Panel.Children.Add([Windows.Markup.XamlReader]::Parse($x))
+    [void]$Panel.Children.Add([HT.Theme]::Parse($x))
 }
 $CompInfo = New-Object Microsoft.VisualBasic.Devices.ComputerInfo
 function Show-SystemInfo {
@@ -3701,9 +4029,9 @@ function Show-SystemInfo {
         Update-HealthSum
     }
 }
-function Update-HealthSum {
-    $rows = @($ui.HealthList.Children); $ok = @($rows | Where-Object { $_.Children[0].Text -eq [string][char]0xE73E }).Count
-    $ui.TxtHealthSum.Text = "$ok of $($rows.Count) good"
+function Update-HealthSum($Panel = $ui.HealthList, $Out = $ui.TxtHealthSum) {
+    $rows = @($Panel.Children); $ok = @($rows | Where-Object { $_.Children[0].Text -eq [string][char]0xE73E }).Count
+    $Out.Text = "$ok of $($rows.Count) good"
 }
 
 $CpuCounter = $null
@@ -3731,7 +4059,7 @@ function New-MonTile($Key, $Label) {
   </Grid>
  </StackPanel></Border>
 "@
-    $b = [Windows.Markup.XamlReader]::Parse($x)
+    $b = [HT.Theme]::Parse($x)
     $Mon[$Key] = @{ Val = $b.FindName('Val'); Sub = $b.FindName('Sub'); Line = $b.FindName('Line'); Area = $b.FindName('Area'); Chart = $b.FindName('Chart')
                     Hist = New-Object System.Collections.Generic.List[double] }
     [void]$ui.MonGrid.Children.Add($b)
@@ -3867,6 +4195,7 @@ $LiveTimer.Add_Tick({
         $ui.TxtRamSub.Text = '{0:N1} GB of {1:N0} GB in use' -f ($used / 1GB), ($tot / 1GB)
         Update-Sensors $cpu (100 * $used / $tot) $ui.TxtRamSub.Text
         Update-MonExtra
+        Test-Alerts
 
         if ($script:PingTask -and $script:PingTask.IsCompleted) {
             if (-not $script:PingTask.IsFaulted -and $script:PingTask.Result.Status -eq 'Success') {
@@ -3958,7 +4287,7 @@ function Show-Debloat {
         $grid = New-Object Windows.Controls.Primitives.UniformGrid; $grid.Columns = 3; $grid.Margin = '-5,0,-5,4'
         foreach ($a in $apps) {
             $why = $BloatCareful[$a.Name]
-            $cb = [Windows.Markup.XamlReader]::Parse(@"
+            $cb = [HT.Theme]::Parse(@"
 <CheckBox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"><StackPanel Margin="0,0,24,0">
   <TextBlock Text="$(ConvertTo-XmlText $a.Friendly)" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
   <TextBlock Text="$(ConvertTo-XmlText $(if ($why) { "Careful: $why" } else { $a.Name }))" FontSize="11" Foreground="$(if ($why) { '#FFB648' } else { '#7A7A82' })" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
@@ -4095,7 +4424,7 @@ function Show-Monitors {
   <TextBlock Text="$(ConvertTo-XmlText $_[1])" Foreground="White" FontSize="17" FontWeight="SemiBold" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
   <TextBlock Text="$(ConvertTo-XmlText $_[2])" Foreground="$(if ($_[3]) { '#FFB648' } else { '#9A9AA2' })" FontSize="11.5" TextTrimming="CharacterEllipsis"/></StackPanel></Border>
 "@ }) -join ''
-        [void]$ui.MonList.Children.Add([Windows.Markup.XamlReader]::Parse(@"
+        [void]$ui.MonList.Children.Add([HT.Theme]::Parse(@"
 <Border Margin="0,0,0,10" CornerRadius="16" Background="#111113" BorderBrush="$(if ($m.Main) { '#FF2E4A' } else { '#232327' })" BorderThickness="1.5" Padding="18,16" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
   <StackPanel>
     <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
@@ -4125,7 +4454,7 @@ $ui.BtnDispAdv.Add_Click({ Start-Process 'ms-settings:display-advanced' })
 $PadBits = [ordered]@{ A = 0x1000; B = 0x2000; X = 0x4000; Y = 0x8000; LB = 0x100; RB = 0x200; LS = 0x40; RS = 0x80; View = 0x20; Menu = 0x10; Up = 0x1; Down = 0x2; Left = 0x4; Right = 0x8 }
 $PadChips = @{}
 foreach ($n in $PadBits.Keys) {
-    $PadChips[$n] = [Windows.Markup.XamlReader]::Parse("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' CornerRadius='7' Padding='9,4' Margin='0,0,6,6' Background='#18181B' BorderBrush='#2E2E33' BorderThickness='1'><TextBlock Text='$n' FontSize='11.5' FontWeight='SemiBold' Foreground='#8A8A92'/></Border>")
+    $PadChips[$n] = [HT.Theme]::Parse("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' CornerRadius='7' Padding='9,4' Margin='0,0,6,6' Background='#18181B' BorderBrush='#2E2E33' BorderThickness='1'><TextBlock Text='$n' FontSize='11.5' FontWeight='SemiBold' Foreground='#8A8A92'/></Border>")
     [void]$ui.PadButtons.Children.Add($PadChips[$n])
 }
 $PadIdx = -1
@@ -4151,7 +4480,7 @@ $PadTimer.Add_Tick({
     } else { $ui.TxtCurveOut.Text = 'Move the left stick to see it on the curve' }
     foreach ($n in $PadBits.Keys) {
         $on = [bool]($p.Buttons -band $PadBits[$n])
-        if ($PadChips[$n].Tag -ne $on) { $PadChips[$n].Tag = $on; $PadChips[$n].Background = if ($on) { '#FF2E4A' } else { '#18181B' }; $PadChips[$n].Child.Foreground = if ($on) { 'White' } else { '#8A8A92' } }
+        if ($PadChips[$n].Tag -ne $on) { $PadChips[$n].Tag = $on; $PadChips[$n].Background = if ($on) { [HT.Theme]::Apply('#FF2E4A') } else { '#18181B' }; $PadChips[$n].Child.Foreground = if ($on) { 'White' } else { '#8A8A92' } }
     }
 })
 # vibration: L = heavy (low-frequency) motor, R = light motor; Pulses > 1 toggles on/off every 150 ms
@@ -4394,7 +4723,7 @@ function Show-Downloads {
         [void]$ui.DlList.Children.Add($h)
         $g = New-Object Windows.Controls.Primitives.UniformGrid; $g.Columns = 4; $g.Margin = New-Object Windows.Thickness -5, 0, -5, 0
         foreach ($a in $Downloads[$cat]) {
-            $tile = [Windows.Markup.XamlReader]::Parse(@"
+            $tile = [HT.Theme]::Parse(@"
 <Border Margin="5" CornerRadius="14" Background="#111113" BorderBrush="#232327" BorderThickness="1.5" Padding="14,12" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
   <StackPanel><StackPanel Orientation="Horizontal">
     <Border Width="38" Height="38" CornerRadius="10" Background="$($a[2])"><TextBlock Text="$(ConvertTo-XmlText $a[3])" Foreground="White" FontWeight="Bold" FontSize="14" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
@@ -5016,13 +5345,13 @@ function Show-Fps {
  <StackPanel Grid.Column='3' VerticalAlignment='Center'><TextBlock Text='$verdict' FontSize='12' Foreground='$col' FontWeight='SemiBold'/><TextBlock Text='$note' FontSize='11' Foreground='#77777F'/></StackPanel>
 </Grid>
 "@
-        [void]$ui.FpsList.Children.Add([Windows.Markup.XamlReader]::Parse($x))
+        [void]$ui.FpsList.Children.Add([HT.Theme]::Parse($x))
     }
 }
 $ui.SwFpsUp.Add_Click({ Show-Fps })
 
 # ---------------------------------------------------------------- recommended settings
-$CatNames = @{ Perf = 'FPS & Performance'; Display = 'Display'; Input = 'Input & Latency'; Mouse = 'Mouse'; Keys = 'Keyboard'; Net = 'Network'; Tcp = 'TCP optimizer'; Pad = 'Controller'; Priv = 'Privacy'; Win = 'Windows & QoL'; Fan = 'Fans' }
+$CatNames = @{ Perf = 'FPS & Performance'; Display = 'Display'; Input = 'Input & Latency'; Mouse = 'Mouse'; Keys = 'Keyboard'; Net = 'Network'; Tcp = 'TCP optimizer'; Pad = 'Controller'; Audio = 'Audio'; Disk = 'Storage'; Svc = 'Services'; Priv = 'Privacy'; Win = 'Windows & QoL'; Fan = 'Fans' }
 function Show-Rec {
     $ui.RecHw.Children.Clear()
     $gpu = Get-GpuScore "$GpuName"; $hz = ([HT.Native]::DisplayHz())[0]; $vram = if ($VramTotal) { [math]::Round($VramTotal / 1GB) } else { $null }
@@ -5208,12 +5537,797 @@ $ui.BtnLogout.Add_Click({
     if (-not (Request-License 'You are logged out. Log in with your username and key.')) { $Window.Close() } else { Show-Settings }
 })
 
+# ================================================================ 1.13: history, audio, storage, security, graphics card, game library, FPS tools, alerts
+# ---------------------------------------------------------------- tweak history (applied / undone), shown newest first
+function Read-History {
+    $f = Join-Path $DataDir 'history.json'
+    if (-not (Test-Path $f)) { return @() }
+    try { @((Get-Content $f -Raw | ConvertFrom-Json) | ForEach-Object { $_ }) } catch { @() }   # piping flattens the array PS 5.1 returns as one object
+}
+function Add-History([string]$Id, [string]$Title, [string]$Action) {
+    try {
+        $h = @(Read-History) + [pscustomobject]@{ Time = (Get-Date).ToString('s'); Id = $Id; Title = $Title; Action = $Action }
+        if ($h.Count -gt 400) { $h = $h[($h.Count - 400)..($h.Count - 1)] }
+        New-Item $DataDir -ItemType Directory -Force | Out-Null
+        ConvertTo-Json @($h) -Depth 3 | Set-Content (Join-Path $DataDir 'history.json') -Encoding UTF8
+    } catch { }   # the log must never block a tweak
+}
+function Show-History {
+    $ui.HistList.Children.Clear()
+    $h = @(Read-History); [array]::Reverse($h)
+    if (-not $h.Count) { [void]$ui.HistList.Children.Add((New-Card 'Nothing here yet' 'Every tweak you apply or undo from now on is listed here.' @() $null)); return }
+    $b = Read-Backup; $seen = @{}; $byId = @{}; foreach ($t in $Tweaks) { $byId[$t.Id] = $t }
+    foreach ($e in ($h | Select-Object -First 150)) {
+        $t = $byId["$($e.Id)"]; $ctl = $null
+        if ($t -and -not $seen.ContainsKey($e.Id) -and $e.Action -eq 'Applied' -and $b.ContainsKey($e.Id)) {   # only the latest entry of a tweak that is still on
+            $ctl = New-Object Windows.Controls.Button; $ctl.Content = 'Undo'; $ctl.Style = $Window.FindResource('Ghost'); $ctl.Tag = $t; $ctl.Margin = '0'
+            $ctl.Add_Click({ try { Undo-Tweak $this.Tag; Set-Status "Undone: $($this.Tag.Title)" } catch { Set-Status $_.Exception.Message $true }; Update-AllSwitches; Show-History })
+        }
+        $seen["$($e.Id)"] = 1
+        $when = try { ([datetime]$e.Time).ToString('g') } catch { "$($e.Time)" }
+        [void]$ui.HistList.Children.Add((New-Card "$($e.Title)" $when @("$($e.Action)") $ctl))
+    }
+}
+$ui.BtnHistClear.Add_Click({
+    if ((Show-Dialog 'Clear the history list?' 'Only the list is cleared. Your tweaks and their backups stay, and Undo on each tweak still works.' @('Clear', 'Cancel') 'question') -ne 'Clear') { return }
+    Remove-Item (Join-Path $DataDir 'history.json') -ErrorAction SilentlyContinue; Show-History
+})
+
+# ---------------------------------------------------------------- audio page
+function Show-Audio {
+    $d = [HT.Audio]::Default()
+    if ($d) { $ui.TxtAudioDev.Text = $d[0]; $ui.TxtAudioSub.Text = "Volume $($d[2])%$(if ($d[1] -eq '1') { '  ·  muted' })" }
+    else { $ui.TxtAudioDev.Text = 'No playback device'; $ui.TxtAudioSub.Text = 'Plug in headphones or speakers.' }
+}
+$ui.BtnSndSettings.Add_Click({ Start-Process 'ms-settings:sound' })
+$ui.BtnSndMixer.Add_Click({ Start-Process 'ms-settings:apps-volume' })
+$ui.BtnSndCpl.Add_Click({ Start-Process 'control.exe' 'mmsys.cpl' })
+
+# ---------------------------------------------------------------- storage page
+$DiskWork = {
+    $disks = foreach ($d in @(Get-PhysicalDisk -ErrorAction SilentlyContinue)) {
+        $r = try { $d | Get-StorageReliabilityCounter -ErrorAction Stop } catch { $null }
+        $letters = try { @(Get-Partition -DiskNumber $d.DeviceId -ErrorAction Stop | Where-Object DriveLetter | ForEach-Object { "$($_.DriveLetter):" }) } catch { @() }
+        [pscustomobject]@{ Name = "$($d.FriendlyName)"; Media = "$($d.MediaType)"; Bus = "$($d.BusType)"; Size = [double]$d.Size; Health = "$($d.HealthStatus)"
+            Wear = $(if ($r -and "$($r.Wear)" -match '^\d+$') { [int]$r.Wear } else { -1 }); Temp = $(if ($r -and "$($r.Temperature)" -match '^\d+$') { [int]$r.Temperature } else { -1 })
+            Hours = $(if ($r -and "$($r.PowerOnHours)" -match '^\d+$') { [long]$r.PowerOnHours } else { -1 }); Letters = ($letters -join ' ') }   # -1: the drive does not report it
+    }
+    $vols = foreach ($v in @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and "$($_.DriveType)" -eq 'Fixed' -and $_.Size })) {
+        [pscustomobject]@{ L = "$($v.DriveLetter)"; Label = "$($v.FileSystemLabel)"; Free = [double]$v.SizeRemaining; Size = [double]$v.Size }
+    }
+    $trim = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -ErrorAction SilentlyContinue).DisableDeleteNotification
+    $pf = @(Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ Name = "$($_.Name)"; Size = [int]$_.AllocatedBaseSize; Used = [int]$_.CurrentUsage; Peak = [int]$_.PeakUsage } })
+    $auto = [bool](Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).AutomaticManagedPagefile
+    ConvertTo-Json @{ Disks = @($disks); Vols = @($vols); Trim = $trim; Page = $pf; PageAuto = $auto } -Depth 4 -Compress
+}
+function Show-StorageResult([string]$Out) {
+    $ui.DiskBusy.Visibility = 'Collapsed'; $ui.DiskList.Children.Clear()
+    $r = try { $Out | ConvertFrom-Json } catch { $null }
+    if (-not $r) { $ui.TxtTrim.Text = "Could not read the drives. $Out"; return }
+    $ui.TxtTrim.Text = if ("$($r.Trim)" -eq '1') { 'TRIM is OFF: SSDs slowly get slower. Turn it on below (Settings).' } else { 'TRIM is on: Windows tells your SSDs which blocks are free, so they stay fast.' }
+    foreach ($d in @($r.Disks | Where-Object { $_ })) {
+        $bits = @($d.Media, $d.Bus, (Format-Size $d.Size)) | Where-Object { $_ -and $_ -ne 'Unspecified' }
+        if ($d.Temp -gt 0) { $bits += "$($d.Temp)°C" }
+        if ($d.Wear -ge 0) { $bits += "$($d.Wear)% worn" }
+        if ($d.Hours -gt 0) { $bits += '{0:N0} hours on' -f $d.Hours }
+        if ($d.Letters) { $bits += $d.Letters }
+        $ok = [bool]($d.Health -eq 'Healthy' -and $d.Wear -lt 80)
+        $why = if ($d.Health -ne 'Healthy') { "Windows reports this drive as $($d.Health). Back up your files now." } elseif (-not $ok) { 'This SSD is near the end of its rated life. Back up and plan a replacement.' } elseif ($d.Media -eq 'HDD') { 'A hard disk: fine for storage, but install games on an SSD for faster loading.' } else { 'Healthy.' }
+        Add-HealthRow $ok "$($d.Name)" "$($bits -join '  ·  ')`n$why" $ui.DiskList
+    }
+    foreach ($v in @($r.Vols | Where-Object { $_ })) {
+        $pct = [math]::Round(100 * $v.Free / $v.Size)
+        Add-HealthRow ($pct -ge 10) "Drive $($v.L):$(if ($v.Label) { " ($($v.Label))" })  $(Format-Size $v.Free) free of $(Format-Size $v.Size)" $(if ($pct -ge 10) { "$pct% free." } else { "Only $pct% free. Windows and games slow down on a full drive: use the Cleaner." }) $ui.DiskList
+    }
+    $pf = @($r.Page | Where-Object { $_ })
+    $ui.TxtPage.Text = if ($pf) { (($pf | ForEach-Object { '{0}: {1:N0} MB, {2:N0} MB in use now (peak {3:N0} MB)' -f $_.Name, $_.Size, $_.Used, $_.Peak }) -join "`n") + "`n" + $(if ($r.PageAuto) { 'Windows sizes it automatically, which is the right choice for gaming.' } else { 'Set to a fixed size. "Automatically manage" is the safe choice for gaming.' }) + ' Never turn the page file off: games crash instead of slowing down when memory runs out.' }
+                       else { 'No page file. Games crash when memory runs out without one: set it back to automatic.' }
+}
+function Show-Storage { $ui.DiskBusy.Visibility = 'Visible'; Invoke-Bg $DiskWork $null { param($out) Show-StorageResult $out } }
+$ui.BtnDiskRefresh.Add_Click({ Show-Storage })
+$ui.BtnPageCfg.Add_Click({ Start-Process 'SystemPropertiesPerformance.exe' })
+$ui.BtnTrim.Add_Click({
+    $ui.BtnTrim.IsEnabled = $false; $ui.DiskBusy.Visibility = 'Visible'; Set-Status 'Running TRIM on your SSDs...'
+    Invoke-Bg {
+        $ssd = @(Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { "$($_.MediaType)" -eq 'SSD' } | ForEach-Object { $_.DeviceId })
+        $l = @(foreach ($n in $ssd) { Get-Partition -DiskNumber $n -ErrorAction SilentlyContinue | Where-Object DriveLetter | ForEach-Object DriveLetter })
+        if (-not $l) { return 'No SSD drive letters found.' }
+        @(foreach ($x in $l) { try { Optimize-Volume -DriveLetter $x -ReTrim -ErrorAction Stop; "${x}: trimmed" } catch { "${x}: $($_.Exception.Message)" } }) -join ', '
+    } $null { param($out) $ui.BtnTrim.IsEnabled = $true; $ui.DiskBusy.Visibility = 'Collapsed'; Set-Status "TRIM: $out" }
+})
+$BigWork = {
+    $roots = @(Get-ChildItem $env:USERPROFILE -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'AppData' }) +
+             @(Get-ChildItem $env:LOCALAPPDATA, $env:APPDATA -Directory -Force -ErrorAction SilentlyContinue)
+    $res = foreach ($d in ($roots | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })) {
+        [pscustomobject]@{ Path = $d.FullName; Size = [double](Get-ChildItem -LiteralPath $d.FullName -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum }
+    }
+    ConvertTo-Json @($res | Where-Object Size | Sort-Object Size -Descending | Select-Object -First 15) -Compress
+}
+function Show-BigResult([string]$Out) {
+    $ui.BigBusy.Visibility = 'Collapsed'; $ui.BtnBigScan.IsEnabled = $true; $ui.BigList.Children.Clear()
+    $list = @(try { ($Out | ConvertFrom-Json) | ForEach-Object { $_ } } catch { }) | Where-Object { $_ }
+    if (-not $list) { $ui.TxtBig.Text = 'Nothing big found.'; return }
+    $max = [math]::Max(1.0, [double]$list[0].Size)
+    $ui.TxtBig.Text = "The $($list.Count) biggest folders. Open one to see what is inside; delete only what you know."
+    foreach ($f in $list) {
+        $w = ([double]$f.Size / $max).ToString('0.###', [Globalization.CultureInfo]::InvariantCulture)
+        [void]$ui.BigList.Children.Add([HT.Theme]::Parse(@"
+<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Margin='0,4,0,4'><Grid.ColumnDefinitions><ColumnDefinition Width='2*'/><ColumnDefinition Width='3*'/><ColumnDefinition Width='90'/><ColumnDefinition Width='Auto'/></Grid.ColumnDefinitions>
+ <TextBlock Text='$(ConvertTo-XmlText $f.Path)' FontSize='12.5' TextTrimming='CharacterEllipsis' VerticalAlignment='Center' Margin='0,0,12,0' ToolTip='$(ConvertTo-XmlText $f.Path)'/>
+ <Grid Grid.Column='1' Height='6' VerticalAlignment='Center'><Border CornerRadius='3' Background='#232327'/><Border CornerRadius='3' Background='#FF2E4A' RenderTransformOrigin='0,0.5'><Border.RenderTransform><ScaleTransform ScaleX='$w'/></Border.RenderTransform></Border></Grid>
+ <TextBlock Grid.Column='2' Text='$(Format-Size $f.Size)' FontWeight='SemiBold' HorizontalAlignment='Right' VerticalAlignment='Center' Margin='0,0,12,0'/>
+ <Button Grid.Column='3' Content='Open' Tag='$(ConvertTo-XmlText $f.Path)' Padding='10,3' Margin='0'/>
+</Grid>
+"@))
+    }
+    foreach ($g in $ui.BigList.Children) { $g.Children[3].Style = $Window.FindResource('Ghost') }
+}
+$ui.BigList.AddHandler([Windows.Controls.Primitives.ButtonBase]::ClickEvent, [Windows.RoutedEventHandler]{
+    param($s, $e); $p = "$($e.OriginalSource.Tag)"; if ($p -and (Test-Path -LiteralPath $p)) { Start-Process explorer.exe "`"$p`"" }
+})
+$ui.BtnBigScan.Add_Click({
+    $ui.BtnBigScan.IsEnabled = $false; $ui.BigBusy.Visibility = 'Visible'; $ui.TxtBig.Text = 'Measuring your folders... this can take a minute.'
+    Invoke-Bg $BigWork $null { param($out) Show-BigResult $out }
+})
+
+# ---------------------------------------------------------------- security page
+$SecWork = {
+    $r = [ordered]@{}
+    try { $m = Get-MpComputerStatus -ErrorAction Stop; $r.DefRt = [bool]$m.RealTimeProtectionEnabled; $r.DefAge = [int]$m.AntivirusSignatureAge } catch { $r.DefRt = $null }
+    $r.Av = @(try { Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop | ForEach-Object { "$($_.displayName)" } } catch { })
+    $r.Fw = @(try { Get-NetFirewallProfile -ErrorAction Stop | ForEach-Object { [pscustomobject]@{ N = "$($_.Name)"; On = [bool]$_.Enabled } } } catch { })
+    $r.SecureBoot = try { [bool](Confirm-SecureBootUEFI -ErrorAction Stop) } catch { $null }   # null: legacy BIOS (CSM) or not readable
+    try { $t = Get-CimInstance -Namespace root/cimv2/Security/MicrosoftTpm -ClassName Win32_Tpm -ErrorAction Stop; $r.Tpm = [bool]$t; if ($t) { $r.TpmVer = ("$($t.SpecVersion)" -split ',')[0].Trim(); $r.TpmOn = [bool]$t.IsEnabled_InitialValue } } catch { $r.Tpm = $false }
+    try { $g = Get-CimInstance -Namespace root/Microsoft/Windows/DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction Stop; $r.Hvci = @($g.SecurityServicesRunning) -contains 2 } catch { $r.Hvci = $null }
+    $r.Uac = "$((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction SilentlyContinue).EnableLUA)"
+    $r.Excl = @(try { (Get-MpPreference -ErrorAction Stop).ExclusionPath | Where-Object { $_ } } catch { })
+    ConvertTo-Json $r -Depth 3 -Compress
+}
+function Show-SecResult([string]$Out) {
+    $ui.SecBusy.Visibility = 'Collapsed'; $ui.SecList.Children.Clear()
+    $r = try { $Out | ConvertFrom-Json } catch { $null }
+    if (-not $r) { $ui.TxtSecSum.Text = 'Could not check.'; return }
+    $other = @($r.Av | Where-Object { $_ -and $_ -notmatch 'Defender' })
+    if ($r.DefRt) { Add-HealthRow ($r.DefAge -le 7) 'Microsoft Defender is protecting this PC' $(if ($r.DefAge -le 7) { "Real-time protection on, virus definitions $($r.DefAge) day(s) old." } else { "Virus definitions are $($r.DefAge) days old: run Windows Update." }) $ui.SecList }
+    elseif ($other) { Add-HealthRow $true "Protected by $($other -join ', ')" 'Another antivirus is in charge, so Defender steps aside. That is normal.' $ui.SecList }
+    else { Add-HealthRow $false 'No real-time virus protection' 'Turn on real-time protection in Windows Security > Virus & threat protection.' $ui.SecList }
+    $off = @($r.Fw | Where-Object { -not $_.On } | ForEach-Object N)
+    Add-HealthRow (-not $off) 'Firewall' $(if ($off) { "Off for the $($off -join ', ') network type. Turn it on in Windows Security > Firewall." } else { 'On for every network type.' }) $ui.SecList
+    Add-HealthRow ($r.SecureBoot -eq $true) "Secure Boot: $(if ($r.SecureBoot -eq $true) { 'on' } elseif ($r.SecureBoot -eq $false) { 'off' } else { 'not available' })" $(if ($r.SecureBoot -eq $true) { 'Good. Valorant, Battlefield 6 and Call of Duty require it.' } elseif ($r.SecureBoot -eq $false) { 'Valorant, Battlefield 6 and Call of Duty will not start without it. Turn on Secure Boot in your BIOS/UEFI (Boot or Security tab).' } else { 'The PC starts in legacy (CSM) mode. Games with kernel anti-cheat need UEFI mode with Secure Boot.' }) $ui.SecList
+    $tpm2 = $r.Tpm -and "$($r.TpmVer)" -like '2*'
+    Add-HealthRow $tpm2 "TPM: $(if ($r.Tpm) { "version $($r.TpmVer)" } else { 'not found' })" $(if ($tpm2) { 'Good. Windows 11 and Valorant need TPM 2.0.' } else { 'Turn on fTPM (AMD) or PTT (Intel) in your BIOS/UEFI. Windows 11 and Valorant need TPM 2.0.' }) $ui.SecList
+    if ($null -ne $r.Hvci) { Add-HealthRow $true "Memory integrity: $(if ($r.Hvci) { 'on' } else { 'off' })" 'Your choice: on is safer, off can give a few % more FPS in some games. Windows Security > Device security > Core isolation.' $ui.SecList }
+    Add-HealthRow ($r.Uac -ne '0') "User Account Control: $(if ($r.Uac -eq '0') { 'off' } else { 'on' })" $(if ($r.Uac -eq '0') { 'Any program can change your system without asking. Turn UAC back on.' } else { 'Programs must ask before changing your system.' }) $ui.SecList
+    Update-HealthSum $ui.SecList $ui.TxtSecSum
+    $script:MpExcl = @($r.Excl); Show-Exclusions
+}
+function Show-Security { $ui.SecBusy.Visibility = 'Visible'; $ui.TxtSecSum.Text = 'Checking...'; Invoke-Bg $SecWork $null { param($out) Show-SecResult $out } }
+$ui.BtnSecCheck.Add_Click({ Show-Security })
+function Get-GameRoots {   # store library folders that exist on this PC
+    $r = @()
+    $sp = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath
+    if ($sp) {
+        $libs = @($sp -replace '/', '\'); $vdf = Join-Path $libs[0] 'steamapps\libraryfolders.vdf'
+        if (Test-Path $vdf) { $libs += [regex]::Matches((Get-Content $vdf -Raw), '"path"\s+"([^"]+)"') | ForEach-Object { $_.Groups[1].Value -replace '\\\\', '\' } }
+        $r += $libs | ForEach-Object { Join-Path $_ 'steamapps\common' }
+    }
+    $r += "$env:ProgramFiles\Epic Games", "$env:SystemDrive\Riot Games", "${env:ProgramFiles(x86)}\Battle.net", "$env:ProgramFiles\EA Games", "${env:ProgramFiles(x86)}\Ubisoft\Ubisoft Game Launcher\games"
+    @($r | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -Unique)
+}
+function Test-ExclusionPath([string]$P) {   # never a drive root or a system folder: that would hide real malware from Defender
+    $full = try { [IO.Path]::GetFullPath($P).TrimEnd('\') } catch { return $false }
+    if (-not (Test-Path -LiteralPath $full -PathType Container) -or $full.Length -le 3) { return $false }
+    foreach ($bad in $env:windir, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData, $env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA, $env:TEMP, (Split-Path $env:USERPROFILE)) {
+        if ($bad -and $full -eq $bad.TrimEnd('\')) { return $false }
+    }
+    $full -notlike "$($env:windir.TrimEnd('\'))\*"
+}
+function Add-GameExclusion([string]$P) {
+    if (-not (Test-ExclusionPath $P)) { Set-Status 'Pick a game or game library folder, not a drive or a Windows folder.' $true; return }
+    if ((Show-Dialog 'Exclude this folder from Defender scans?' "$P`n`nDefender will no longer scan files in it. Only do this for folders from stores you trust." @('Exclude', 'Cancel') 'warn') -ne 'Exclude') { return }
+    try { Add-MpPreference -ExclusionPath $P -ErrorAction Stop } catch { Set-Status "Defender refused: $($_.Exception.Message) (another antivirus, or Tamper Protection / a company policy)" $true; return }
+    Set-AppSetting 'DefExcl' @(@($AppSettings.DefExcl) + $P | Where-Object { $_ } | Select-Object -Unique)
+    $script:MpExcl = @($script:MpExcl) + $P; Show-Exclusions; Set-Status "Defender skips $P now."
+}
+function Show-Exclusions {
+    $ui.ExclList.Children.Clear(); $ui.ExclSuggest.Children.Clear()
+    $mine = @($AppSettings.DefExcl | Where-Object { $_ })
+    foreach ($p in $mine) {
+        $b = New-Object Windows.Controls.Button; $b.Content = 'Remove'; $b.Tag = $p; $b.Style = $Window.FindResource('Ghost'); $b.Margin = '0'
+        $b.Add_Click({
+            try { Remove-MpPreference -ExclusionPath $this.Tag -ErrorAction Stop } catch { }
+            Set-AppSetting 'DefExcl' @($AppSettings.DefExcl | Where-Object { $_ -and $_ -ne $this.Tag }); $script:MpExcl = @($script:MpExcl | Where-Object { $_ -ne $this.Tag })
+            Show-Exclusions; Set-Status "Defender scans $($this.Tag) again."
+        })
+        [void]$ui.ExclList.Children.Add((New-Card $p 'Excluded by Hype Tweaks' @() $b))
+    }
+    foreach ($p in (Get-GameRoots | Where-Object { $mine -notcontains $_ -and @($script:MpExcl) -notcontains $_ })) {
+        $b = New-Object Windows.Controls.Button; $b.Content = "+ $p"; $b.Tag = $p; $b.Style = $Window.FindResource('Ghost'); $b.Margin = '0,0,8,8'; $b.Padding = '10,5'
+        $b.Add_Click({ Add-GameExclusion $this.Tag }); [void]$ui.ExclSuggest.Children.Add($b)
+    }
+}
+$ui.BtnExclAdd.Add_Click({
+    Add-Type -AssemblyName System.Windows.Forms
+    $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Pick a game folder or a game library folder'
+    if ($d.ShowDialog() -eq 'OK') { Add-GameExclusion $d.SelectedPath }
+})
+
+# ---------------------------------------------------------------- graphics card page
+$NvSmi = @("$env:windir\System32\nvidia-smi.exe", "$env:ProgramFiles\NVIDIA Corporation\NVSMI\nvidia-smi.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+$GpuWork = {
+    param($smi)
+    $q = 'name,driver_version,temperature.gpu,fan.speed,power.draw,power.limit,clocks.gr,clocks.max.gr,clocks.mem,clocks.max.mem,utilization.gpu,memory.used,memory.total,pstate,pcie.link.gen.current,pcie.link.gen.max,pcie.link.width.current,pcie.link.width.max'
+    $psi = New-Object Diagnostics.ProcessStartInfo($smi, "--query-gpu=$q --format=csv,noheader,nounits")
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true
+    $p = [Diagnostics.Process]::Start($psi); $o = $p.StandardOutput.ReadToEnd(); $p.WaitForExit(); ($o -split "`n")[0].Trim()
+}
+$GpuTiles = [ordered]@{ Temp = 'TEMPERATURE'; Load = 'LOAD'; Power = 'POWER'; Core = 'CORE CLOCK'; Mem = 'MEMORY CLOCK'; Vram = 'VIDEO MEMORY'; Fan = 'FAN'; Pcie = 'PCIE LINK' }
+$GpuT = @{}
+foreach ($k in $GpuTiles.Keys) {
+    $t = [HT.Theme]::Parse("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Margin='5,0,5,10' Padding='14,12' CornerRadius='12' Background='#151517' BorderBrush='#232327' BorderThickness='1'><StackPanel><TextBlock Text='$($GpuTiles[$k])' FontSize='11' FontWeight='SemiBold' Foreground='#7E7E86'/><TextBlock x:Name='V' Text='--' FontSize='20' FontWeight='Bold' Foreground='White' Margin='0,4,0,0'/><TextBlock x:Name='S' FontSize='11.5' Foreground='#77777F' TextTrimming='CharacterEllipsis'/></StackPanel></Border>")
+    $GpuT[$k] = @($t.FindName('V'), $t.FindName('S')); [void]$ui.GpuGrid.Children.Add($t)
+}
+function Set-GpuTile($K, $V, $S) { $GpuT[$K][0].Text = "$V"; $GpuT[$K][1].Text = "$S" }
+function Show-GpuResult([string]$Line) {
+    $f = @($Line -split ',' | ForEach-Object { $_.Trim() })
+    $n = { param($i) $x = 0.0; if ($i -lt $f.Count -and [double]::TryParse($f[$i], [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$x)) { $x } else { $null } }
+    if ($f.Count -ge 18) {
+        $ui.TxtGpuName.Text = $f[0]; $ui.TxtGpuDrv.Text = "NVIDIA driver $($f[1])  ·  power state $($f[13]) (P0 = full speed, P8 = idle)"
+        $u = { param($i, $fmt, $na = 'n/a') $x = & $n $i; if ($null -eq $x) { $na } else { $fmt -f $x } }   # nvidia-smi says [N/A] for what a card does not report
+        Set-GpuTile Temp (& $u 2 '{0:N0}°C') $(if ((& $n 2) -ge 85) { 'hot: check the fans and dust' } elseif ($null -ne (& $n 2)) { 'fine' })
+        Set-GpuTile Fan (& $u 3 '{0:N0}%') $(if ((& $n 3) -eq 0) { 'fans stop when cool (normal)' })
+        Set-GpuTile Power (& $u 4 '{0:N0} W') (& $u 5 'limit {0:N0} W' '')
+        Set-GpuTile Core (& $u 6 '{0:0} MHz') (& $u 7 'max {0:0} MHz' '')
+        Set-GpuTile Mem (& $u 8 '{0:0} MHz') (& $u 9 'max {0:0} MHz' '')
+        Set-GpuTile Load (& $u 10 '{0:N0}%') 'of the 3D engine'
+        Set-GpuTile Vram $(if ($null -ne (& $n 11)) { '{0:N1} GB' -f ((& $n 11) / 1024) } else { 'n/a' }) $(if ($null -ne (& $n 12)) { 'of {0:N0} GB' -f ((& $n 12) / 1024) })
+        $gc = & $n 14; $gm = & $n 15; $wc = & $n 16; $wm = & $n 17
+        Set-GpuTile Pcie $(if ($null -ne $gc -and $null -ne $wc) { "Gen $gc x$wc" } else { 'n/a' }) $(if ($null -ne $gm -and $null -ne $wm) { "max Gen $gm x$wm" })
+        $ui.TxtGpuNote.Text = if ($wc -and $wm -and $wc -lt $wm -and $wm -ge 8) { "The card runs at x$wc instead of x$($wm): check that it sits in the top full-length slot and is pushed in all the way." }
+                              elseif ($gc -and $gm -and $gc -lt $gm) { 'PCIe drops to a lower generation when the card is idle to save power. Normal: it goes back up in games.' } else { '' }
+    } else {
+        $vc = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq "$GpuName" -or -not $GpuName } | Select-Object -First 1
+        $ui.TxtGpuName.Text = "$GpuName"; $ui.TxtGpuDrv.Text = "Driver $($vc.DriverVersion)"
+        Set-GpuTile Load $(if ($null -ne $Sensors.Gpu) { '{0:N0}%' -f $Sensors.Gpu } else { 'n/a' }) 'of the 3D engine'
+        Set-GpuTile Vram $(if ($Sensors.Vram) { '{0:N1} GB' -f ($Sensors.Vram / 1GB) } else { 'n/a' }) $(if ($VramTotal) { 'of {0:N0} GB' -f ($VramTotal / 1GB) })
+        Set-GpuTile Temp $(if ($Sensors.GpuTemp) { "$([int]$Sensors.GpuTemp)°C" } else { 'n/a' }) ''
+        foreach ($k in 'Power', 'Core', 'Mem', 'Fan', 'Pcie') { Set-GpuTile $k 'n/a' '' }
+        $ui.TxtGpuNote.Text = 'Clocks, power and fan speed can only be read on NVIDIA cards without extra software. On AMD, press Alt+R in Adrenalin and open Performance; on Intel, use Intel Graphics Software.'
+    }
+}
+$GpuTimer = New-Object Windows.Threading.DispatcherTimer; $GpuTimer.Interval = [TimeSpan]::FromSeconds(2)
+$GpuTimer.Add_Tick({
+    if ($ui.PageGpu.Visibility -ne 'Visible') { $this.Stop(); return }
+    if ($script:GpuBusy) { return }
+    if (-not $NvSmi) { Show-GpuResult ''; return }
+    $script:GpuBusy = $true; Invoke-Bg $GpuWork $NvSmi { param($out) $script:GpuBusy = $false; Show-GpuResult $out }
+})
+function Show-Gpu {
+    if (-not $ui.GpuTools.Children.Count) {
+        $links = [ordered]@{ 'MSI Afterburner (all brands)' = 'https://www.msi.com/Landing/afterburner/graphics-cards'; 'GPU-Z (detailed info)' = 'https://www.techpowerup.com/gpuz/' }
+        if ("$GpuName" -match 'NVIDIA') { $links['NVIDIA App'] = 'https://www.nvidia.com/en-us/software/nvidia-app/' }
+        if ("$GpuName" -match 'AMD|Radeon') { $links['AMD Software: Adrenalin'] = 'https://www.amd.com/en/products/software/adrenalin.html' }
+        if ("$GpuName" -match 'Intel') { $links['Intel Graphics Software'] = 'https://www.intel.com/content/www/us/en/download/785597/intel-arc-iris-xe-graphics-windows.html' }
+        $links['Display Driver Uninstaller (clean driver reinstall)'] = 'https://www.guru3d.com/download/display-driver-uninstaller-download/'
+        foreach ($k in $links.Keys) { $b = New-Object Windows.Controls.Button; $b.Content = $k; $b.Tag = $links[$k]; $b.Style = $Window.FindResource('Ghost'); $b.Margin = '0,0,8,8'; $b.Add_Click({ Start-Process $this.Tag }); [void]$ui.GpuTools.Children.Add($b) }
+    }
+    $script:GpuBusy = $false; $GpuTimer.Start(); $GpuTimer.Interval = [TimeSpan]::FromSeconds(2)
+    if ($NvSmi) { $script:GpuBusy = $true; Invoke-Bg $GpuWork $NvSmi { param($out) $script:GpuBusy = $false; Show-GpuResult $out } } else { Show-GpuResult '' }
+}
+
+# ---------------------------------------------------------------- game server ping (Amazon regions host Valorant, Fortnite and many more)
+$GameRegions = [ordered]@{
+    'US East (Virginia)' = 'us-east-1'; 'US East (Ohio)' = 'us-east-2'; 'US West (California)' = 'us-west-1'; 'US West (Oregon)' = 'us-west-2'; 'Canada (Montreal)' = 'ca-central-1'
+    'Brazil (Sao Paulo)' = 'sa-east-1'; 'Europe (Ireland)' = 'eu-west-1'; 'Europe (London)' = 'eu-west-2'; 'Europe (Frankfurt)' = 'eu-central-1'; 'Europe (Stockholm)' = 'eu-north-1'
+    'Middle East (Bahrain)' = 'me-south-1'; 'India (Mumbai)' = 'ap-south-1'; 'Asia (Tokyo)' = 'ap-northeast-1'; 'Asia (Seoul)' = 'ap-northeast-2'; 'Asia (Singapore)' = 'ap-southeast-1'; 'Australia (Sydney)' = 'ap-southeast-2'
+}
+$GamePingWork = {   # TCP connect time to the region's address = one round trip; best of 3
+    param($regions)
+    $res = foreach ($k in $regions.Keys) {
+        $best = $null
+        $ip = try { [Net.Dns]::GetHostAddresses("dynamodb.$($regions[$k]).amazonaws.com") | Sort-Object { [int]($_.AddressFamily -ne 'InterNetwork') } | Select-Object -First 1 } catch { $null }   # IPv4 first; the name-based connect can hang
+        if ($ip) { foreach ($i in 1..3) {
+            $c = New-Object Net.Sockets.TcpClient($ip.AddressFamily); $sw = [Diagnostics.Stopwatch]::StartNew()
+            try { if ($c.ConnectAsync($ip, 443).Wait(1500)) { $ms = $sw.Elapsed.TotalMilliseconds; if ($null -eq $best -or $ms -lt $best) { $best = $ms } } } catch { } finally { $c.Close() }
+        } }
+        [pscustomobject]@{ Name = $k; Ms = $(if ($null -ne $best) { [int][math]::Round($best) } else { -1 }) }
+    }
+    ConvertTo-Json @($res) -Compress
+}
+function Show-GamePing([string]$Out) {
+    $ui.BtnGamePing.IsEnabled = $true; $ui.GamePingList.Children.Clear()
+    $list = @(try { ($Out | ConvertFrom-Json) | ForEach-Object { $_ } } catch { }) | Where-Object { $_ } | Sort-Object { if ($_.Ms -lt 0) { 99999 } else { $_.Ms } }
+    if (-not $list) { $ui.TxtGamePing.Text = 'Could not reach any region. Check your connection.'; return }
+    $ui.TxtGamePing.Text = "Closest: $($list[0].Name), $($list[0].Ms) ms. Pick that region (or the nearest one the game offers) in game."
+    foreach ($r in $list) {
+        $col = if ($r.Ms -lt 0) { '#5E5E66' } elseif ($r.Ms -le 50) { '#3DDC97' } elseif ($r.Ms -le 100) { '#FFB648' } else { '#FF7A8F' }
+        $w = $(if ($r.Ms -lt 0) { 0 } else { [math]::Min(1.0, $r.Ms / 300.0) }).ToString('0.###', [Globalization.CultureInfo]::InvariantCulture)
+        [void]$ui.GamePingList.Children.Add([HT.Theme]::Parse(@"
+<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Margin='0,3'><Grid.ColumnDefinitions><ColumnDefinition Width='190'/><ColumnDefinition/><ColumnDefinition Width='80'/></Grid.ColumnDefinitions>
+ <TextBlock Text='$($r.Name)' FontSize='12.5' VerticalAlignment='Center'/>
+ <Grid Grid.Column='1' Height='6' VerticalAlignment='Center' Margin='0,0,12,0'><Border CornerRadius='3' Background='#232327'/><Border CornerRadius='3' Background='$col' RenderTransformOrigin='0,0.5'><Border.RenderTransform><ScaleTransform ScaleX='$w'/></Border.RenderTransform></Border></Grid>
+ <TextBlock Grid.Column='2' Text='$(if ($r.Ms -lt 0) { 'no reply' } else { "$($r.Ms) ms" })' FontWeight='SemiBold' Foreground='$col' HorizontalAlignment='Right' VerticalAlignment='Center'/>
+</Grid>
+"@))
+    }
+}
+$ui.BtnGamePing.Add_Click({ $ui.BtnGamePing.IsEnabled = $false; $ui.TxtGamePing.Text = 'Pinging 16 regions...'; Invoke-Bg $GamePingWork $GameRegions { param($out) Show-GamePing $out } })
+
+# ---------------------------------------------------------------- game library
+$LibWork = {
+    param($known)
+    $games = New-Object System.Collections.Generic.List[object]
+    function Add-G($Name, $Dir, $Store) { if ($Name -and $Dir -and (Test-Path -LiteralPath $Dir)) { $games.Add([pscustomobject]@{ Name = "$Name".Trim(); Dir = ("$Dir" -replace '/', '\').TrimEnd('\'); Store = $Store }) } }
+    $sp = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath
+    if ($sp) {
+        $libs = @($sp -replace '/', '\'); $vdf = Join-Path $libs[0] 'steamapps\libraryfolders.vdf'
+        if (Test-Path $vdf) { $libs += [regex]::Matches((Get-Content $vdf -Raw), '"path"\s+"([^"]+)"') | ForEach-Object { $_.Groups[1].Value -replace '\\\\', '\' } }
+        foreach ($l in ($libs | Select-Object -Unique)) {
+            foreach ($m in (Get-ChildItem (Join-Path $l 'steamapps') -Filter 'appmanifest_*.acf' -ErrorAction SilentlyContinue)) {
+                $t = Get-Content $m.FullName -Raw
+                $n = [regex]::Match($t, '"name"\s+"([^"]+)"').Groups[1].Value; $d = [regex]::Match($t, '"installdir"\s+"([^"]+)"').Groups[1].Value
+                if ($d -and $n -notmatch '^appid_\d+$|Redistributable|Steamworks|Proton|Steam Linux Runtime|SteamVR|Soundtrack|Dedicated Server|Wallpaper Engine|Steam Audio') { Add-G $n (Join-Path $l "steamapps\common\$d") 'Steam' }
+            }
+        }
+    }
+    foreach ($f in (Get-ChildItem "$env:ProgramData\Epic\EpicGamesLauncher\Data\Manifests" -Filter *.item -ErrorAction SilentlyContinue)) {
+        try { $j = Get-Content $f.FullName -Raw | ConvertFrom-Json; if ($j.DisplayName -notmatch 'Unreal Engine|Launcher') { Add-G $j.DisplayName $j.InstallLocation 'Epic' } } catch { }
+    }
+    $rj = "$env:ProgramData\Riot Games\RiotClientInstalls.json"
+    if (Test-Path $rj) { try { foreach ($p in (Get-Content $rj -Raw | ConvertFrom-Json).associated_client.PSObject.Properties.Name) { $d = ($p -replace '/', '\').TrimEnd('\'); Add-G (Split-Path ($d -replace '\\(live|PBE)$') -Leaf) $d 'Riot' } } catch { } }
+    foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*') {
+        foreach ($e in (Get-ItemProperty $k -ErrorAction SilentlyContinue)) {
+            $st = switch -Regex ("$($e.Publisher)") { '^Blizzard' { 'Battle.net' } '^Electronic Arts' { 'EA' } '^Ubisoft' { 'Ubisoft' } '^Rockstar Games' { 'Rockstar' } default { $null } }
+            if ($st -and $e.InstallLocation -and "$($e.DisplayName)" -notmatch 'Battle\.net|EA app|Origin|Ubisoft Connect|Launcher|Social Club|Uplay') { Add-G $e.DisplayName $e.InstallLocation $st }
+        }
+    }
+    # the game's exe: a known one, else the biggest exe that is not a launcher, installer or crash reporter
+    # shortcut: the biggest-exe guess can pick a tool for unusual games; add them to $BoostGames as they come up
+    $skip = 'unins|crash|report|setup|install|redist|prereq|launcher|helper|anticheat|battleye|^be_|eac|cef|uploader|updater|service|benchmark|^vc_|directx|dotnet|physx|overlay|console|editor|server'
+    $seen = @{}
+    $out = foreach ($g in $games) {
+        if ($seen.ContainsKey($g.Dir)) { continue }; $seen[$g.Dir] = 1
+        $exe = $null
+        foreach ($kn in $known.Keys) { if ($g.Name.IndexOf($kn, [StringComparison]::OrdinalIgnoreCase) -ge 0) { foreach ($x in $known[$kn]) { $hit = Get-ChildItem -LiteralPath $g.Dir -Filter $x -Recurse -Depth 5 -File -ErrorAction SilentlyContinue | Select-Object -First 1; if ($hit) { $exe = $hit.FullName; break } } } ; if ($exe) { break } }
+        if (-not $exe) { $exe = (Get-ChildItem -LiteralPath $g.Dir -Filter *.exe -Recurse -Depth 4 -File -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -notmatch $skip } | Sort-Object Length -Descending | Select-Object -First 1).FullName }
+        [pscustomobject]@{ Name = $g.Name; Dir = $g.Dir; Store = $g.Store; Exe = $exe }
+    }
+    ConvertTo-Json @($out | Sort-Object Name) -Compress
+}
+$GpuPrefKey = 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
+$LayersKey = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers'
+function Test-GpuPref([string]$Exe) { "$((Get-RegValue $GpuPrefKey $Exe).Value)" -match 'GpuPreference=2' }
+function Set-GpuPref([string]$Exe, [bool]$On) { if ($On) { Set-RegValue $GpuPrefKey $Exe 'GpuPreference=2;' 'String' } else { Remove-ItemProperty -LiteralPath $GpuPrefKey -Name $Exe -ErrorAction SilentlyContinue } }
+function Test-FsoOff([string]$Exe) { "$((Get-RegValue $LayersKey $Exe).Value)" -match 'DISABLEDXMAXIMIZEDWINDOWEDMODE' }
+function Set-FsoOff([string]$Exe, [bool]$On) {   # keeps any other compatibility flags on the exe (run as admin, DPI...)
+    $tok = @("$((Get-RegValue $LayersKey $Exe).Value)" -split '\s+' | Where-Object { $_ -and $_ -ne '~' -and $_ -ne 'DISABLEDXMAXIMIZEDWINDOWEDMODE' })
+    if ($On) { $tok += 'DISABLEDXMAXIMIZEDWINDOWEDMODE' }
+    if ($tok) { Set-RegValue $LayersKey $Exe ('~ ' + ($tok -join ' ')) 'String' } else { Remove-ItemProperty -LiteralPath $LayersKey -Name $Exe -ErrorAction SilentlyContinue }
+}
+function New-Pill([string]$Text, [bool]$On, $Tag, [scriptblock]$Click) {
+    $b = New-Object Windows.Controls.Button; $b.Content = $Text; $b.Tag = $Tag; $b.Margin = '0,0,6,0'; $b.Padding = '10,5'; $b.FontSize = 12
+    $b.Style = $Window.FindResource($(if ($On) { 'Btn' } else { 'Ghost' })); $b.Add_Click($Click); $b
+}
+function Show-Lib {
+    $ui.LibList.Children.Clear()
+    $list = @($script:LibGames)
+    $ui.TxtLib.Text = if ($list.Count) { "$($list.Count) game(s) found. Red buttons are on. Boost = higher CPU priority; GPU = always the fast graphics card; FSO off = classic fullscreen (try it if a game stutters or has input lag in fullscreen)." } else { 'No games found from Steam, Epic, Riot, Battle.net, EA or Ubisoft.' }
+    $boosted = @{}; foreach ($b in @(Get-Boosted)) { $boosted[$b.Exe.ToLower()] = 1 }
+    foreach ($g in $list) {
+        $sp = New-Object Windows.Controls.StackPanel; $sp.Orientation = 'Horizontal'
+        if ($g.Exe) {
+            $leaf = Split-Path $g.Exe -Leaf
+            [void]$sp.Children.Add((New-Pill 'Boost' $boosted.ContainsKey($leaf.ToLower()) $g {
+                $l = Split-Path $this.Tag.Exe -Leaf
+                try { if ($this.Style -eq $Window.FindResource('Btn')) { Remove-Item "$Ifeo\$l\PerfOptions" -Recurse -Force -ErrorAction SilentlyContinue; Set-Status "Boost removed from $($this.Tag.Name)." } else { Add-Boost $l 3; Set-Status "$($this.Tag.Name) starts with High CPU priority from now on." } } catch { Set-Status $_.Exception.Message $true }
+                Show-Lib }))
+            [void]$sp.Children.Add((New-Pill 'GPU: high performance' (Test-GpuPref $g.Exe) $g { Set-GpuPref $this.Tag.Exe (-not (Test-GpuPref $this.Tag.Exe)); Set-Status "$($this.Tag.Name): graphics preference saved. Restart the game."; Show-Lib }))
+            [void]$sp.Children.Add((New-Pill 'FSO off' (Test-FsoOff $g.Exe) $g { Set-FsoOff $this.Tag.Exe (-not (Test-FsoOff $this.Tag.Exe)); Set-Status "$($this.Tag.Name): fullscreen setting saved. Restart the game."; Show-Lib }))
+        }
+        [void]$sp.Children.Add((New-Pill 'Folder' $false $g { Start-Process explorer.exe "`"$($this.Tag.Dir)`"" }))
+        [void]$ui.LibList.Children.Add((New-Card $g.Name "$(if ($g.Exe) { Split-Path $g.Exe -Leaf } else { 'game file not found' })  ·  $($g.Dir)" @($g.Store) $sp))
+    }
+    Show-GameCfgs
+}
+function Start-LibScan {
+    $ui.LibBusy.Visibility = 'Visible'; $ui.BtnLibScan.IsEnabled = $false; $ui.TxtLib.Text = 'Looking for installed games...'
+    Invoke-Bg $LibWork $BoostGames { param($out)
+        $ui.LibBusy.Visibility = 'Collapsed'; $ui.BtnLibScan.IsEnabled = $true
+        $script:LibGames = @(try { ($out | ConvertFrom-Json) | ForEach-Object { $_ } } catch { }) | Where-Object { $_ }
+        Show-Lib }
+}
+$ui.BtnLibScan.Add_Click({ Start-LibScan })
+
+# game settings files. Only keys that already exist in the file are changed, so a wrong guess can never add junk.
+$Docs = [Environment]::GetFolderPath('MyDocuments')
+$GameCfgs = @(
+    @{ Name = 'Fortnite'; Proc = 'FortniteClient-Win64-Shipping'; Fmt = 'ini'; What = 'V-Sync, motion blur and dynamic resolution off'
+       Files = { "$env:LOCALAPPDATA\FortniteGame\Saved\Config\WindowsClient\GameUserSettings.ini" }; Set = [ordered]@{ bUseVSync = 'False'; bMotionBlur = 'False'; bUseDynamicResolution = 'False' } }
+    @{ Name = 'Valorant'; Proc = 'VALORANT-Win64-Shipping'; Fmt = 'ini'; What = 'V-Sync and dynamic resolution off, for every Riot account on this PC'
+       Files = { Get-ChildItem "$env:LOCALAPPDATA\VALORANT\Saved\Config\*\Windows\GameUserSettings.ini" -ErrorAction SilentlyContinue | ForEach-Object FullName }; Set = [ordered]@{ bUseVSync = 'False'; bUseDynamicResolution = 'False' } }
+    @{ Name = 'Apex Legends'; Proc = 'r5apex', 'r5apex_dx12'; Fmt = 'quoted'; What = 'V-Sync, volumetric lighting, ambient occlusion and soft particles off'
+       Files = { "$env:USERPROFILE\Saved Games\Respawn\Apex\local\videoconfig.txt" }; Set = [ordered]@{ 'setting.mat_vsync_mode' = '0'; 'setting.volumetric_lighting' = '0'; 'setting.ssao_enabled' = '0'; 'setting.mat_depthfeather_enable' = '0' } }
+    @{ Name = 'Counter-Strike 2'; Proc = 'cs2'; Fmt = 'quoted'; What = 'V-Sync off, NVIDIA Reflex on'
+       Files = { $sp = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath; if ($sp) { Get-ChildItem (Join-Path ($sp -replace '/', '\') 'userdata\*\730\local\cfg\cs2_video.txt') -ErrorAction SilentlyContinue | ForEach-Object FullName } }
+       Set = [ordered]@{ 'setting.mat_vsync' = '0'; 'setting.r_low_latency' = '1' } }
+    @{ Name = 'Rocket League'; Proc = 'RocketLeague'; Fmt = 'ini'; What = 'V-Sync, motion blur, depth of field, bloom and lens flares off'
+       Files = { "$Docs\My Games\Rocket League\TAGame\Config\TASystemSettings.ini" }; Set = [ordered]@{ UseVsync = 'False'; MotionBlur = 'False'; DepthOfField = 'False'; Bloom = 'False'; LensFlares = 'False' } }
+    @{ Name = 'Overwatch 2'; Proc = 'Overwatch'; Fmt = 'ow'; What = 'V-Sync and triple buffering off'
+       Files = { "$Docs\Overwatch\Settings\Settings_v0.ini" }; Set = [ordered]@{ VerticalSyncEnabled = '0'; TripleBufferingEnabled = '0' } }
+    @{ Name = 'Minecraft (Java)'; Proc = 'javaw'; Fmt = 'colon'; What = 'V-Sync off'
+       Files = { "$env:APPDATA\.minecraft\options.txt" }; Set = [ordered]@{ enableVsync = 'false' } }
+)
+function Get-CfgFiles($C) { @(& $C.Files | Where-Object { $_ -and (Test-Path -LiteralPath $_) }) }
+function Set-CfgText([string]$Text, $C) {   # returns @(new text, number of keys changed)
+    $n = 0
+    foreach ($k in $C.Set.Keys) {
+        $v = $C.Set[$k]; $ek = [regex]::Escape($k)
+        $rx = switch ($C.Fmt) { 'ini' { "(?m)^([ \t]*$ek[ \t]*=[ \t]*)[^\r\n]*" } 'quoted' { "(?m)^([ \t]*`"$ek`"[ \t]+`")[^`"\r\n]*(`")" } 'ow' { "(?m)^([ \t]*$ek[ \t]*=[ \t]*`")[^`"\r\n]*(`")" } 'colon' { "(?m)^(${ek}:)[^\r\n]*" } }
+        $rep = if ($C.Fmt -in 'quoted', 'ow') { '${1}' + $v + '${2}' } else { '${1}' + $v }
+        $new = [regex]::Replace($Text, $rx, $rep)
+        if ([regex]::IsMatch($Text, $rx)) { if ($new -ne $Text) { $n++ }; $Text = $new }
+    }
+    @($Text, $n)
+}
+function Read-TextKeep([string]$Path) {   # text plus the exact encoding (BOM or not), so the game reads the file back unchanged
+    $b = [IO.File]::ReadAllBytes($Path)
+    $enc = if ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF) { New-Object Text.UTF8Encoding($true) }
+           elseif ($b.Length -ge 2 -and $b[0] -eq 0xFF -and $b[1] -eq 0xFE) { New-Object Text.UnicodeEncoding($false, $true) }
+           elseif ($b.Length -ge 2 -and $b[0] -eq 0xFE -and $b[1] -eq 0xFF) { New-Object Text.UnicodeEncoding($true, $true) }
+           else { New-Object Text.UTF8Encoding($false) }
+    $pre = $enc.GetPreamble().Length
+    @($enc.GetString($b, $pre, $b.Length - $pre), $enc)
+}
+function Invoke-GameCfg($C) {
+    if (@(Get-Process -Name $C.Proc -ErrorAction SilentlyContinue).Count) { throw "Close $($C.Name) first: it saves its own settings over these when it exits." }
+    $files = Get-CfgFiles $C; if (-not $files) { throw "No settings file found. Start $($C.Name) once and change any setting." }
+    $tot = 0
+    foreach ($f in $files) {
+        $t = Read-TextKeep $f; $r = Set-CfgText $t[0] $C
+        if (-not $r[1]) { continue }
+        if (-not (Test-Path -LiteralPath "$f.hypebak")) { Copy-Item -LiteralPath $f "$f.hypebak" -Force }
+        $item = Get-Item -LiteralPath $f; $ro = $item.IsReadOnly; if ($ro) { $item.IsReadOnly = $false }
+        [IO.File]::WriteAllText($f, $r[0], $t[1])
+        if ($ro) { (Get-Item -LiteralPath $f).IsReadOnly = $true }
+        $tot += $r[1]
+    }
+    $tot
+}
+function Undo-GameCfg($C) {
+    if (@(Get-Process -Name $C.Proc -ErrorAction SilentlyContinue).Count) { throw "Close $($C.Name) first." }
+    $n = 0
+    foreach ($f in (Get-CfgFiles $C)) {
+        if (Test-Path -LiteralPath "$f.hypebak") {
+            $item = Get-Item -LiteralPath $f; if ($item.IsReadOnly) { $item.IsReadOnly = $false }
+            Copy-Item -LiteralPath "$f.hypebak" $f -Force; Remove-Item -LiteralPath "$f.hypebak" -Force; $n++
+        }
+    }
+    $n
+}
+function Show-GameCfgs {
+    $ui.GameCfgList.Children.Clear()
+    $found = 0
+    foreach ($c in $GameCfgs) {
+        $files = Get-CfgFiles $c; if (-not $files) { continue }
+        $found++; $done = @($files | Where-Object { Test-Path -LiteralPath "$_.hypebak" }).Count
+        $sp = New-Object Windows.Controls.StackPanel; $sp.Orientation = 'Horizontal'
+        [void]$sp.Children.Add((New-Pill $(if ($done) { 'Apply again' } else { 'Apply' }) (-not $done) $c {
+            try { $n = Invoke-GameCfg $this.Tag; Set-Status $(if ($n) { "$($this.Tag.Name): $n setting(s) changed. Start the game to use them." } else { "$($this.Tag.Name) already uses these settings." }) } catch { Set-Status $_.Exception.Message $true }
+            Show-GameCfgs }))
+        if ($done) { [void]$sp.Children.Add((New-Pill 'Restore' $false $c { try { $n = Undo-GameCfg $this.Tag; Set-Status "$($this.Tag.Name): original settings file put back." } catch { Set-Status $_.Exception.Message $true }; Show-GameCfgs })) }
+        [void]$ui.GameCfgList.Children.Add((New-Card $c.Name $c.What @($(if ($done) { 'Active' })) $sp))
+    }
+    if (-not $found) { [void]$ui.GameCfgList.Children.Add((New-Card 'No supported game settings found' "Supported: $(($GameCfgs | ForEach-Object Name) -join ', '). Start one of them once so it creates its settings file." @() $null)) }
+}
+
+# ---------------------------------------------------------------- PresentMon: real FPS (overlay and frame test)
+$PmPath = Join-Path $DataDir 'PresentMon.exe'
+$PmDl = @{ Url = 'https://github.com/GameTechDev/PresentMon/releases/download/v2.6.1/PresentMon-2.6.1-x64.exe'; Digest = 'sha256:809c339627136cb618b1c702a330045614d90bed42a9a4c74f0d817d8142845a' }
+# Users may create files in ProgramData, so a planted or swapped PresentMon.exe must never run with our admin rights:
+# every start checks the checksum while holding the file open with write and delete blocked
+$PmLockCode = {
+    param($Path, $Digest)
+    $fs = try { [IO.File]::Open($Path, 'Open', 'Read', 'Read') } catch { return $null }
+    $h = -join ([Security.Cryptography.SHA256]::Create().ComputeHash($fs) | ForEach-Object { $_.ToString('x2') })
+    if ("sha256:$h" -ne $Digest) { $fs.Close(); return $null }
+    $fs.Position = 0; $fs
+}
+function Open-PmChecked { & $PmLockCode $PmPath $PmDl.Digest }
+function Test-PmReady { $l = Open-PmChecked; if ($l) { $l.Close(); $true } else { $false } }
+function Show-PmState {
+    $have = Test-PmReady
+    $ui.TxtPm.Text = if ($have) { 'PresentMon is ready: real FPS in the overlay and the frame test.' } else { 'PresentMon is not downloaded yet. The overlay still shows CPU, GPU, temperatures and ping without it.' }
+    $ui.BtnPmGet.Visibility = if ($have) { 'Collapsed' } else { 'Visible' }
+}
+$ui.BtnPmGet.Add_Click({
+    $ui.BtnPmGet.IsEnabled = $false; $ui.TxtPm.Text = 'Downloading PresentMon from GitHub (Intel)...'
+    New-Item $DataDir -ItemType Directory -Force | Out-Null
+    Remove-Item -LiteralPath $PmPath -Force -ErrorAction SilentlyContinue   # a fresh file, owned by admins, not one someone else created
+    Invoke-Bg $UpdateDownloadWork @{ Url = $PmDl.Url; Digest = $PmDl.Digest; Dest = $PmPath } { param($out)
+        $ui.BtnPmGet.IsEnabled = $true; Show-PmState
+        if ($out -ne 'OK' -or -not (Test-PmReady)) { $ui.TxtPm.Text = "Download failed: $($out -replace '^(ERR:\s*|OK)')"; return }
+        Set-Status 'PresentMon is ready (checksum verified).'; if ($script:Overlay) { Stop-Overlay; Start-Overlay }
+    }
+})
+function Stop-PmSession([string]$Name) {   # a killed PresentMon leaves its Windows trace session running; this ends it
+    $l = Open-PmChecked; if (-not $l) { return }
+    try { $p = Start-Process $PmPath "--terminate_existing_session --session_name $Name" -WindowStyle Hidden -PassThru -ErrorAction Stop; $l.Close(); [void]$p.WaitForExit(10000) } catch { } finally { $l.Close() }
+}
+
+# overlay: a click-through window that stays on top; FPS is for the window in front
+$OvItemNames = [ordered]@{ Fps = 'FPS'; Cpu = 'CPU'; Gpu = 'GPU'; Temp = 'Temps'; Ram = 'RAM'; Ping = 'Ping' }
+if (-not $AppSettings.OvItems) { $AppSettings.OvItems = @('Fps', 'Cpu', 'Gpu', 'Temp', 'Ping') }
+if (-not $AppSettings.OvPos) { $AppSettings.OvPos = 'TL' }
+function Set-OvPosition {
+    if (-not $script:Overlay) { return }
+    $w = [Windows.SystemParameters]::WorkArea; $o = $script:Overlay
+    $o.Left = if ($AppSettings.OvPos -like '*L') { $w.Left + 12 } else { $w.Right - $o.ActualWidth - 12 }
+    $o.Top = if ($AppSettings.OvPos -like 'T*') { $w.Top + 12 } else { $w.Bottom - $o.ActualHeight - 12 }
+}
+function Start-Overlay {
+    if ($script:Overlay) { return }
+    $o = [HT.Theme]::Parse(@"
+<Window xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' WindowStyle='None' AllowsTransparency='True' Background='Transparent'
+  Topmost='True' ShowInTaskbar='False' ShowActivated='False' SizeToContent='WidthAndHeight' ResizeMode='NoResize' Left='-2000' Top='0' FontFamily='Segoe UI'>
+ <Border CornerRadius='8' Background='#C8101012' BorderBrush='#55FF2E4A' BorderThickness='1' Padding='10,6'><TextBlock x:Name='T' FontSize='13' Foreground='White' FontWeight='SemiBold'/></Border>
+</Window>
+"@)
+    $o.Add_SourceInitialized({ [HT.Native]::ClickThrough((New-Object Windows.Interop.WindowInteropHelper($this)).Handle) })
+    $o.Add_SizeChanged({ Set-OvPosition })
+    $script:OvText = $o.FindName('T'); $script:Overlay = $o
+    $o.Show(); Set-OvPosition
+    $script:Fps = $null
+    if ($AppSettings.OvItems -contains 'Fps' -and ($l = Open-PmChecked)) {
+        $script:Fps = New-Object HT.FpsStream
+        try { if (-not $script:Fps.Start($PmPath, 'HypeTweaksOverlay')) { Set-Status "FPS counter could not start: $($script:Fps.Error)" $true } } finally { $l.Close() }
+    }
+    $OvTimer.Start(); Update-Overlay
+}
+function Stop-Overlay {
+    $OvTimer.Stop()
+    if ($script:Fps) { $script:Fps.Stop(); $script:Fps = $null; Stop-PmSession 'HypeTweaksOverlay' }
+    if ($script:Overlay) { $script:Overlay.Close(); $script:Overlay = $null }
+}
+function Update-Overlay {
+    if (-not $script:Overlay) { return }
+    $parts = foreach ($k in $AppSettings.OvItems) {
+        switch ($k) {
+            'Fps'  { if (-not $script:Fps) { 'FPS --' } else { $f = $script:Fps.Fps([HT.Native]::ForegroundPid()); if ($f -gt 0) { 'FPS {0:N0}' -f $f } else { 'FPS --' } } }
+            'Cpu'  { "CPU $($ui.TxtCpu.Text)" }
+            'Gpu'  { if ($null -ne $Sensors.Gpu) { 'GPU {0:N0}%' -f $Sensors.Gpu } }
+            'Temp' { $t = @(if ($Sensors.CpuTemp) { 'CPU {0:N0}°' -f $Sensors.CpuTemp }; if ($Sensors.GpuTemp) { 'GPU {0:N0}°' -f $Sensors.GpuTemp }); if ($t) { $t -join '  ' } }
+            'Ram'  { "RAM $($ui.TxtRam.Text)" }
+            'Ping' { if ($PingHist.Count) { "Ping $($PingHist[$PingHist.Count - 1]) ms" } }
+        }
+    }
+    $script:OvText.Text = (@($parts) | Where-Object { $_ }) -join '   '
+    if ($script:Fps -and -not $script:Fps.Running -and $script:Fps.Error) { $script:OvText.Text += '   (FPS stopped)' }
+}
+$OvTimer = New-Object Windows.Threading.DispatcherTimer; $OvTimer.Interval = [TimeSpan]::FromMilliseconds(500); $OvTimer.Add_Tick({ Update-Overlay })
+$ui.SwOverlay.Add_Click({ if ($ui.SwOverlay.IsChecked) { Start-Overlay; Set-Status 'Overlay on. Play in borderless or windowed mode to see it over the game.' } else { Stop-Overlay; Set-Status 'Overlay off.' } })
+$OvCorners = [ordered]@{ TL = 'Top left'; TR = 'Top right'; BL = 'Bottom left'; BR = 'Bottom right' }
+foreach ($p in $OvCorners.GetEnumerator()) {
+    $b = New-Object Windows.Controls.Button; $b.Content = $p.Value; $b.Tag = $p.Key; $b.Margin = '0,0,6,6'; $b.Padding = '12,5'
+    $b.Add_Click({ Set-AppSetting 'OvPos' $this.Tag; Show-OvOptions; Set-OvPosition }); [void]$ui.OvPos.Children.Add($b)
+}
+foreach ($p in $OvItemNames.GetEnumerator()) {
+    $b = New-Object Windows.Controls.Button; $b.Content = $p.Value; $b.Tag = $p.Key; $b.Margin = '0,0,6,6'; $b.Padding = '12,5'
+    $b.Add_Click({
+        $on = @($AppSettings.OvItems | Where-Object { $_ -ne $this.Tag }); if ($AppSettings.OvItems -notcontains $this.Tag) { $on = @($OvItemNames.Keys | Where-Object { $_ -in (@($on) + $this.Tag) }) }
+        Set-AppSetting 'OvItems' @($on); Show-OvOptions
+        if ($script:Overlay) { Stop-Overlay; Start-Overlay }
+    }); [void]$ui.OvItems.Children.Add($b)
+}
+function Show-OvOptions {
+    foreach ($b in $ui.OvPos.Children) { $b.Style = $Window.FindResource($(if ($b.Tag -eq $AppSettings.OvPos) { 'Btn' } else { 'Ghost' })) }
+    foreach ($b in $ui.OvItems.Children) { $b.Style = $Window.FindResource($(if ($AppSettings.OvItems -contains $b.Tag) { 'Btn' } else { 'Ghost' })) }
+    $ui.SwOverlay.IsChecked = [bool]$script:Overlay
+}
+
+# frame test: PresentMon records one game for N seconds; the CSV gives average FPS and the 1% / 0.1% lows
+$FrameTestWork = {
+    param($o)
+    try {
+        Remove-Item $o.Csv -ErrorAction SilentlyContinue
+        $l = & ([scriptblock]::Create($o.Lock)) $o.Pm $o.Digest
+        if (-not $l) { return 'ERROR: PresentMon.exe is missing or was changed. Download it again at the top of this page.' }
+        $a = "--process_name `"$($o.Proc)`" --output_file `"$($o.Csv)`" --timed $($o.Sec) --terminate_after_timed --no_console_stats --stop_existing_session --session_name HypeTweaksTest"
+        try { $p = Start-Process $o.Pm $a -WindowStyle Hidden -PassThru } finally { $l.Close() }
+        if (-not $p.WaitForExit(($o.Sec + 30) * 1000)) { try { $p.Kill() } catch { }; return 'ERROR: PresentMon did not finish.' }
+        if (-not (Test-Path $o.Csv)) { return 'ERROR: No frames were recorded. Keep the game running and on screen during the test.' }
+        'OK'
+    } catch { "ERROR: $($_.Exception.Message)" }
+}
+function Get-FrameStats([string]$Csv) {
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $ft = New-Object System.Collections.Generic.List[double]
+    foreach ($r in (Import-Csv $Csv)) {
+        $v = 0.0
+        $s = if ($null -ne $r.MsBetweenPresents) { $r.MsBetweenPresents } else { $a = 0.0; $b = 0.0; if ([double]::TryParse("$($r.MsCPUBusy)", [Globalization.NumberStyles]::Float, $inv, [ref]$a) -and [double]::TryParse("$($r.MsCPUWait)", [Globalization.NumberStyles]::Float, $inv, [ref]$b)) { "$(($a + $b).ToString($inv))" } }
+        if ([double]::TryParse("$s", [Globalization.NumberStyles]::Float, $inv, [ref]$v) -and $v -gt 0 -and $v -lt 5000) { $ft.Add($v) }
+    }
+    if ($ft.Count -lt 30) { return $null }
+    $sum = 0.0; foreach ($x in $ft) { $sum += $x }
+    $sorted = $ft.ToArray(); [array]::Sort($sorted); [array]::Reverse($sorted)   # slowest frames first
+    $low = { param($frac) $n = [math]::Max(1, [int][math]::Floor($ft.Count * $frac)); $s2 = 0.0; for ($i = 0; $i -lt $n; $i++) { $s2 += $sorted[$i] }; [math]::Round(1000 * $n / $s2, 1) }
+    [pscustomobject]@{ Avg = [math]::Round(1000 * $ft.Count / $sum, 1); Low1 = & $low 0.01; Low01 = & $low 0.001; Frames = $ft.Count }
+}
+function Read-FpsRuns { $f = Join-Path $DataDir 'fps-tests.json'; if (Test-Path $f) { @(try { (Get-Content $f -Raw | ConvertFrom-Json) | ForEach-Object { $_ } } catch { }) } else { @() } }
+function Show-FpsRuns {
+    $ui.FpsRuns.Children.Clear(); $runs = @(Read-FpsRuns)
+    if (-not $runs.Count) { [void]$ui.FpsRuns.Children.Add((New-Card 'No tests yet' 'Run a frame test before and after tweaking to see what changed.' @() $null)); return }
+    for ($i = $runs.Count - 1; $i -ge 0; $i--) {
+        $r = $runs[$i]; $prev = $null; for ($j = $i - 1; $j -ge 0; $j--) { if ($runs[$j].Game -eq $r.Game) { $prev = $runs[$j]; break } }
+        $cmp = if ($prev -and $prev.Avg) { $d = [math]::Round(100 * ($r.Avg - $prev.Avg) / $prev.Avg); "   $(if ($d -ge 0) { '+' })$d% average, $(if ($r.Low1 -ge $prev.Low1) { '+' })$([math]::Round(100 * ($r.Low1 - $prev.Low1) / [math]::Max(1, $prev.Low1)))% 1% lows vs the test before" }
+        [void]$ui.FpsRuns.Children.Add((New-Card "$($r.Game): $($r.Avg) FPS average" "1% low $($r.Low1)  ·  0.1% low $($r.Low01)  ·  $($r.Sec) s, $($r.Frames) frames  ·  $($r.Date)$cmp" @() $null))
+    }
+}
+function Show-FpsProcs {
+    $ui.FpsProcs.Children.Clear()
+    $skip = 'explorer|chrome|msedge|firefox|opera|brave|discord|steam|steamwebhelper|epicgameslauncher|riotclient|battle\.net|spotify|code|devenv|powershell|windowsterminal|textinputhost|applicationframehost|systemsettings|searchhost|startmenuexperiencehost|shellexperiencehost|hype|nvidia|claude|xboxpcapp|gamebar|obs|slack|teams|ms-teams|outlook|olk|notepad|winword|excel|taskmgr|msedgewebview2|radeonsoftware|amdrs|lghub|icue|nzxt|armoury|signalrgb|wallpaper|medal|overwolf|usblcd|vlc|zoom|whatsapp|telegram'   # launchers and everyday apps; games are what remains
+    $ps = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Id -ne $PID -and $_.ProcessName -notmatch "^($skip)" -and "$($_.Path)" -notlike "$env:windir\*" } | Sort-Object WorkingSet64 -Descending | Select-Object -First 10)
+    if (-not $ps) { [void]$ui.FpsProcs.Children.Add([HT.Theme]::Parse("<TextBlock xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Text='No game window found. Start the game, then press Refresh list.' Foreground='#9A9AA2' FontSize='12.5'/>")); return }
+    if ($script:FpsProc -notin @($ps | ForEach-Object ProcessName)) { $script:FpsProc = $ps[0].ProcessName }
+    foreach ($p in $ps) {
+        $b = New-Object Windows.Controls.Button; $b.Content = $(if ($p.MainWindowTitle) { "$($p.MainWindowTitle)  ($($p.ProcessName).exe)" } else { "$($p.ProcessName).exe" }); $b.Tag = $p.ProcessName
+        $b.Margin = '0,0,6,6'; $b.Padding = '12,5'; $b.Style = $Window.FindResource($(if ($p.ProcessName -eq $script:FpsProc) { 'Btn' } else { 'Ghost' }))
+        $b.Add_Click({ $script:FpsProc = $this.Tag; foreach ($x in $ui.FpsProcs.Children) { $x.Style = $Window.FindResource($(if ($x.Tag -eq $script:FpsProc) { 'Btn' } else { 'Ghost' })) } })
+        [void]$ui.FpsProcs.Children.Add($b)
+    }
+}
+$script:FpsSec = 60
+foreach ($s in 30, 60, 120) {
+    $b = New-Object Windows.Controls.Button; $b.Content = "$s seconds"; $b.Tag = $s; $b.Margin = '0,0,6,6'; $b.Padding = '12,5'
+    $b.Add_Click({ $script:FpsSec = [int]$this.Tag; foreach ($x in $ui.FpsDur.Children) { $x.Style = $Window.FindResource($(if ([int]$x.Tag -eq $script:FpsSec) { 'Btn' } else { 'Ghost' })) } })
+    $b.Style = $Window.FindResource($(if ($s -eq 60) { 'Btn' } else { 'Ghost' })); [void]$ui.FpsDur.Children.Add($b)
+}
+$ui.BtnFpsProcs.Add_Click({ Show-FpsProcs })
+$FpsRunTimer = New-Object Windows.Threading.DispatcherTimer; $FpsRunTimer.Interval = [TimeSpan]::FromMilliseconds(250)
+$FpsRunTimer.Add_Tick({ $e = ((Get-Date) - $script:FpsRunStart).TotalSeconds; $ui.FpsRunBar.Value = [math]::Min(100.0, 100 * $e / $script:FpsSec); $ui.TxtFpsRun.Text = "Recording $($script:FpsProc).exe... $([int][math]::Max(0, $script:FpsSec - $e)) s left. Keep playing." })
+$ui.BtnFpsRun.Add_Click({
+    if (-not (Test-PmReady)) { Set-Status 'Download PresentMon first (button at the top of this page).' $true; Show-PmState; return }
+    if (-not $script:FpsProc -or -not (Get-Process -Name $script:FpsProc -ErrorAction SilentlyContinue)) { Set-Status 'Start the game and pick it from the list first.' $true; Show-FpsProcs; return }
+    $ui.BtnFpsRun.IsEnabled = $false; $ui.FpsRunBar.Visibility = 'Visible'; $script:FpsRunStart = Get-Date; $FpsRunTimer.Start()
+    $script:FpsCsv = Join-Path $env:TEMP 'hypetweaks-frametest.csv'; $script:FpsGame = $script:FpsProc
+    Invoke-Bg $FrameTestWork @{ Pm = $PmPath; Digest = $PmDl.Digest; Lock = "$PmLockCode"; Proc = "$($script:FpsProc).exe"; Sec = $script:FpsSec; Csv = $script:FpsCsv } { param($out)
+        $FpsRunTimer.Stop(); $ui.BtnFpsRun.IsEnabled = $true; $ui.FpsRunBar.Visibility = 'Collapsed'
+        if ($out -ne 'OK') { $ui.TxtFpsRun.Text = $out -replace '^ERROR:\s*'; return }
+        $st = try { Get-FrameStats $script:FpsCsv } catch { $null }
+        Remove-Item $script:FpsCsv -ErrorAction SilentlyContinue
+        if (-not $st) { $ui.TxtFpsRun.Text = 'Too few frames were recorded. Keep the game in front (not minimized) during the test.'; return }
+        $runs = @(Read-FpsRuns) + [pscustomobject]@{ Date = (Get-Date).ToString('g'); Game = $script:FpsGame; Sec = $script:FpsSec; Avg = $st.Avg; Low1 = $st.Low1; Low01 = $st.Low01; Frames = $st.Frames }
+        if ($runs.Count -gt 50) { $runs = $runs[($runs.Count - 50)..($runs.Count - 1)] }
+        ConvertTo-Json @($runs) | Set-Content (Join-Path $DataDir 'fps-tests.json') -Encoding UTF8
+        $ui.TxtFpsRun.Text = "Done: $($st.Avg) FPS average, 1% low $($st.Low1), 0.1% low $($st.Low01)."; Show-FpsRuns
+    }
+})
+function Show-FpsTool { Show-PmState; Show-OvOptions; Show-FpsProcs; Show-FpsRuns }
+
+# ---------------------------------------------------------------- alerts in the notification area
+$script:AlertLast = @{}; $script:AlertTick = 0
+function Set-Tray([bool]$On) {
+    if ($On -and -not $script:Tray) {
+        Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+        $t = New-Object System.Windows.Forms.NotifyIcon
+        $t.Icon = try { [Drawing.Icon]::ExtractAssociatedIcon((Get-Process -Id $PID).Path) } catch { [Drawing.SystemIcons]::Application }
+        $t.Text = $AppName; $t.Visible = $true
+        $t.Add_MouseClick({ $Window.Show(); $Window.WindowState = 'Normal'; [void]$Window.Activate() })
+        $script:Tray = $t
+    } elseif (-not $On -and $script:Tray) { $script:Tray.Visible = $false; $script:Tray.Dispose(); $script:Tray = $null }
+}
+function Send-Alert([string]$Key, [string]$Title, [string]$Text) {
+    if (-not $script:Tray) { return }
+    if ($script:AlertLast[$Key] -and ((Get-Date) - $script:AlertLast[$Key]).TotalMinutes -lt 30) { return }   # at most once per half hour each
+    $script:AlertLast[$Key] = Get-Date
+    $script:Tray.ShowBalloonTip(8000, $Title, $Text, [System.Windows.Forms.ToolTipIcon]::Warning)
+}
+function Test-Alerts {
+    if (-not $script:Tray) { return }
+    if ($Sensors.GpuTemp -ge 87) { Send-Alert 'gpu' 'Graphics card is very hot' "$([int]$Sensors.GpuTemp)°C. Clean the dust filters or raise the fan curve." }
+    if ($Sensors.CpuTemp -ge 95) { Send-Alert 'cpu' 'CPU is very hot' "$([int]$Sensors.CpuTemp)°C. Check the cooler and the case fans." }
+    if (($script:AlertTick++ % 40) -ne 0) { return }   # the rest about once a minute
+    $d = Get-PSDrive $env:SystemDrive[0] -ErrorAction SilentlyContinue
+    if ($d -and $d.Free -lt [math]::Max(5GB, 0.05 * ($d.Free + $d.Used))) { Send-Alert 'disk' 'Windows drive almost full' "$(Format-Size $d.Free) free. Open Hype Tweaks > Cleaner." }
+    if ($License -and $License.Type -ne 'Lifetime' -and $License.Expires) {
+        $left = $License.Expires - [DateTime]::UtcNow
+        if ($left.TotalHours -gt 0 -and $left.TotalHours -lt 24) { Send-Alert 'lic' 'Your Hype Tweaks key runs out soon' "About $([int][math]::Ceiling($left.TotalHours)) hour(s) left." }
+    }
+}
+if ($null -eq $AppSettings.Alerts) { $AppSettings.Alerts = $true }
+$ui.SwAlerts.Add_Click({ Set-AppSetting 'Alerts' ([bool]$ui.SwAlerts.IsChecked); Set-Tray ([bool]$ui.SwAlerts.IsChecked) })
+
+# ---------------------------------------------------------------- announcements (a text file in the GitHub repo; empty = nothing shown)
+$AnnWork = {
+    param($u)
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        "$((Invoke-WebRequest $u -UseBasicParsing -TimeoutSec 8 -Headers @{ 'User-Agent' = 'HypeTweaks' }).Content)"
+    } catch { '' }
+}
+function Show-Announcement([string]$Text) {
+    $t = ($Text -replace '[\x00-\x08\x0B\x0C\x0E-\x1F]').Trim(); if ($t.Length -gt 400) { $t = $t.Substring(0, 400) }
+    if (-not $t -or $t -eq "$($AppSettings.AnnHidden)") { $ui.AnnBar.Visibility = 'Collapsed'; return }
+    $ui.TxtAnn.Text = $t; $ui.AnnBar.Visibility = 'Visible'
+}
+$ui.BtnAnnClose.Add_Click({ Set-AppSetting 'AnnHidden' $ui.TxtAnn.Text; $ui.AnnBar.Visibility = 'Collapsed' })
+
+# ---------------------------------------------------------------- setup codes: a short text to share a setup with a friend
+function Get-SetupCode {
+    $ids = @($Cards | Where-Object { $_.Sw.IsChecked } | ForEach-Object { $_.T.Id })
+    $b = [Text.Encoding]::UTF8.GetBytes($ids -join ','); $ms = New-Object IO.MemoryStream
+    $z = New-Object IO.Compression.DeflateStream($ms, [IO.Compression.CompressionMode]::Compress); $z.Write($b, 0, $b.Length); $z.Close()
+    'HT1-' + [Convert]::ToBase64String($ms.ToArray())
+}
+function Read-SetupCode([string]$Code) {
+    if ("$Code".Trim() -notmatch '^HT1-([A-Za-z0-9+/=]{4,8000})$') { throw 'That is not a Hype Tweaks setup code (they start with HT1-).' }
+    $raw = try { [Convert]::FromBase64String($Matches[1]) } catch { throw 'The setup code is damaged. Copy all of it.' }
+    $sr = New-Object IO.StreamReader((New-Object IO.Compression.DeflateStream((New-Object IO.MemoryStream(, $raw)), [IO.Compression.CompressionMode]::Decompress)))
+    $buf = New-Object char[] 20000; $n = try { $sr.ReadBlock($buf, 0, $buf.Length) } catch { throw 'The setup code is damaged. Copy all of it.' } finally { $sr.Close() }   # capped: a code can never unpack into something huge
+    $known = @{}; foreach ($t in $Tweaks) { $known[$t.Id] = $t }
+    @([string]::new($buf, 0, $n) -split ',' | Where-Object { $known.ContainsKey($_) } | ForEach-Object { $known[$_] })
+}
+function Invoke-SetupImport($Set) {
+    $todo = @($Set | Where-Object { -not (Test-Tweak $_) })
+    if (-not $todo) { Set-Status 'Everything in that setup is already active.'; return }
+    $q = "Apply $($todo.Count) tweak(s) from this setup?`n`n" + (($todo | Select-Object -First 25 | ForEach-Object { "  - $($_.Title)" }) -join "`n") + $(if ($todo.Count -gt 25) { "`n  ...and $($todo.Count - 25) more" }) + "`n`nTweaks you already have on stay on. Every change is backed up."
+    if ((Show-Dialog $AppName $q @('Yes', 'No') 'question') -eq 'Yes') { Invoke-TweakSet $todo }
+}
+$ui.BtnCodeCopy.Add_Click({ $c = Get-SetupCode; [Windows.Clipboard]::SetText($c); Set-Status "Setup code copied ($(@($Cards | Where-Object { $_.Sw.IsChecked }).Count) tweaks). Paste it to a friend." })
+$ui.BtnCodePaste.Add_Click({
+    if ((Show-Dialog 'Paste a setup code' 'Paste the code a friend sent you (it starts with HT1-).' @('Next', 'Cancel') 'question' '') -ne 'Next') { return }
+    try { $set = @(Read-SetupCode $DialogInput) } catch { Set-Status $_.Exception.Message $true; return }
+    if (-not $set) { Set-Status 'That code has no tweaks this version knows.' $true; return }
+    Invoke-SetupImport $set
+})
+
+# ---------------------------------------------------------------- accent color (applied when the app starts)
+function Restart-App {
+    $exe = (Get-Process -Id $PID).Path
+    if ($exe -match '\\powershell(_ise)?\.exe$') { Start-Process $exe "-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File `"$PSCommandPath`"" } else { Start-Process $exe }
+    $Window.Close()
+}
+foreach ($k in $Accents.Keys) {
+    $b = New-Object Windows.Controls.Button; $b.Tag = $k; $b.ToolTip = $k; $b.Width = 30; $b.Height = 30; $b.Margin = '0,0,8,0'; $b.Cursor = 'Hand'
+    $c = if ($Accents[$k]) { "#$($Accents[$k][0])" } else { '#FF2E4A' }
+    $b.Template = [Windows.Markup.XamlReader]::Parse("<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='Button'><Border CornerRadius='15' Background='$c' BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='{TemplateBinding BorderThickness}'/></ControlTemplate>")
+    $b.Add_Click({
+        if ($this.Tag -eq "$($AppSettings.Accent)" -or (-not $AppSettings.Accent -and $this.Tag -eq 'Red')) { return }
+        Set-AppSetting 'Accent' $this.Tag; Show-AccentRow
+        if ((Show-Dialog 'New color saved' "Hype Tweaks uses $($this.Tag.ToLower()) after a restart." @('Restart now', 'Later') 'success') -eq 'Restart now') { Restart-App }
+    })
+    [void]$ui.ThemeRow.Children.Add($b)
+}
+function Show-AccentRow {
+    $cur = if ($AppSettings.Accent) { "$($AppSettings.Accent)" } else { 'Red' }
+    foreach ($b in $ui.ThemeRow.Children) { $b.BorderBrush = 'White'; $b.BorderThickness = $(if ($b.Tag -eq $cur) { 2.5 } else { 0 }) }
+}
+
+# ---------------------------------------------------------------- startup extras: tray alerts, announcement, key-expiry reminder
+$Window.Add_ContentRendered({
+    if ($SelfTest -or $ScreenshotDir) { return }
+    if ($AppSettings.Alerts) { Set-Tray $true }
+    Invoke-Bg $AnnWork "https://raw.githubusercontent.com/$UpdateRepo/main/announcement.txt" { param($out) Show-Announcement $out }
+    if ($License -and $License.Type -ne 'Lifetime' -and $License.Expires) {
+        $left = $License.Expires - [DateTime]::UtcNow; $today = (Get-Date).ToString('yyyy-MM-dd')
+        if ($left.TotalDays -gt 0 -and $left.TotalDays -lt 2 -and $AppSettings.ExpiryWarned -ne $today) {
+            Set-AppSetting 'ExpiryWarned' $today
+            [void](Show-Dialog 'Your key runs out soon' "About $(if ($left.TotalHours -ge 24) { '1 day' } else { "$([int][math]::Ceiling($left.TotalHours)) hour(s)" }) left. Get a new key from the seller before then so the app keeps working." @('OK') 'warn')
+        }
+    }
+})
+$Window.Add_Closed({ Stop-Overlay; Set-Tray $false })
+
 # ---------------------------------------------------------------- events
 $ui.BtnChangeKey.Add_Click({ [void](Request-License 'Enter a new key. If you cancel, your current key stays active.' 'Cancel') })
 $Pages = @{ NavDash = 'PageDash'; NavPerf = 'PagePerf'; NavInput = 'PageInput'; NavNet = 'PageNet'; NavPriv = 'PagePriv'; NavWin = 'PageWin'
             NavClean = 'PageClean'; NavStart = 'PageStart'; NavBoost = 'PageBoost'; NavDebloat = 'PageDebloat'; NavBench = 'PageBench'; NavMon = 'PageMon'; NavSettings = 'PageSettings'
             NavDisplay = 'PageDisplay'; NavPad = 'PagePad'; NavApps = 'PageApps'; NavTools = 'PageTools'; NavFans = 'PageFans'; NavFixer = 'PageFixer'
-            NavProfiles = 'PageProfiles'; NavColor = 'PageColor'; NavTasks = 'PageTasks'; NavRec = 'PageRec'; NavMouse = 'PageMouse'; NavKeys = 'PageKeys' }
+            NavProfiles = 'PageProfiles'; NavColor = 'PageColor'; NavTasks = 'PageTasks'; NavRec = 'PageRec'; NavMouse = 'PageMouse'; NavKeys = 'PageKeys'
+            NavGpu = 'PageGpu'; NavAudio = 'PageAudio'; NavSvc = 'PageSvc'; NavStorage = 'PageStorage'; NavSec = 'PageSec'; NavLib = 'PageLib'; NavFpsTool = 'PageFpsTool'; NavHist = 'PageHist' }
+$PageWords = @{ NavFpsTool = 'overlay fps counter presentmon frame test 1% lows frametime'; NavLib = 'games steam epic riot battle.net config settings file'; NavStorage = 'ssd hdd trim drive disk page file space wear'
+    NavSec = 'defender antivirus firewall tpm secure boot exclusion'; NavGpu = 'gpu nvidia amd clocks overclock afterburner pcie power'; NavAudio = 'sound headset headphones volume'
+    NavSvc = 'services background'; NavHist = 'history undo log changes'; NavClean = 'junk temp cache space'; NavTasks = 'process end task'; NavBench = 'benchmark score'
+    NavNet = 'ping dns tcp wifi ethernet server region'; NavBoost = 'priority'; NavRec = 'recommended best settings'; NavSettings = 'theme color accent alerts setup code' }
 foreach ($n in $Pages.Keys) {
     $ui[$n].Add_Checked({
         if ($ui.TxtSearch.Text) { $ui.TxtSearch.Text = '' }   # leaving search puts the cards back
@@ -5227,6 +6341,8 @@ foreach ($n in $Pages.Keys) {
             'NavProfiles' { Show-Profiles } 'NavColor' { Show-Color } 'NavTasks' { $Tasks.Refresh(); Update-TaskStats; $TaskTimer.Start() }
             'NavMon' { if (-not $script:UpdChecked) { $script:UpdChecked = $true; Start-UpdateCheck } }
             'NavRec' { Show-Rec } 'NavMouse' { Show-Mouse } 'NavKeys' { Show-FilterKeys } 'NavPerf' { Show-Fps }
+            'NavGpu' { Show-Gpu } 'NavAudio' { Show-Audio } 'NavStorage' { if (-not $script:DiskShown) { $script:DiskShown = $true; Show-Storage } } 'NavSec' { if (-not $script:SecShown) { $script:SecShown = $true; Show-Security } }
+            'NavLib' { if ($null -eq $script:LibGames) { Start-LibScan } else { Show-Lib } } 'NavFpsTool' { Show-FpsTool } 'NavHist' { Show-History }
         }
     })
 }
@@ -5254,7 +6370,7 @@ $ui.BtnClose.ToolTip = 'Minimize (to quit: right-click the taskbar icon > Close 
 if ($Minimized) { $Window.WindowState = 'Minimized' }
 $Window.Add_StateChanged({ $ui.Root.Margin = New-Object Windows.Thickness($(if ($Window.WindowState -eq 'Maximized') { 7 } else { 0 })) })
 
-foreach ($b in 'BtnRecPerf', 'BtnRecDisplay', 'BtnRecInput', 'BtnRecMouse', 'BtnRecKeys', 'BtnRecNet', 'BtnRecTcp', 'BtnRecPad', 'BtnRecPriv', 'BtnRecWin') {
+foreach ($b in 'BtnRecPerf', 'BtnRecDisplay', 'BtnRecInput', 'BtnRecMouse', 'BtnRecKeys', 'BtnRecNet', 'BtnRecTcp', 'BtnRecPad', 'BtnRecAudio', 'BtnRecDisk', 'BtnRecSvc', 'BtnRecPriv', 'BtnRecWin') {
     $ui[$b].Add_Click({
         $cat = $this.Tag; $set = @($Tweaks | Where-Object { $_.Cat -eq $cat -and $_.Rec })
         $todo = @($set | Where-Object { -not (Test-Tweak $_) }); if (-not $todo) { Set-Status 'Everything recommended here is already on.'; return }
@@ -5420,7 +6536,7 @@ $CleanKeys = @($CleanItems.Keys)
 $script:CleanSizes = @{}
 foreach ($k in $CleanKeys) {
     $it = $CleanItems[$k]
-    $sp = [Windows.Markup.XamlReader]::Parse(@"
+    $sp = [HT.Theme]::Parse(@"
 <StackPanel xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Margin='0,0,24,0'>
  <Border Width='38' Height='38' CornerRadius='10' Background='#1E1E22' HorizontalAlignment='Left'><TextBlock Text='&#x$('{0:X}' -f $it[2]);' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='17' Foreground='#FF4A62' HorizontalAlignment='Center' VerticalAlignment='Center'/></Border>
  <TextBlock Text='$(ConvertTo-XmlText $it[0])' FontWeight='SemiBold' Margin='0,10,0,0'/>
@@ -5711,6 +6827,7 @@ function Show-Settings {
     $ui.TxtUpdVer.Text = "$AppName v$AppVersion"
     if (-not $script:AppUpdChecked) { $ui.TxtAppUpd.Text = 'Not checked yet this session.' }
     $ui.SwAutoUpd.IsChecked = [bool]$AppSettings.AutoUpdate; $ui.SwRestore.IsChecked = [bool]$AppSettings.Restore; $ui.SwConfirm.IsChecked = [bool]$AppSettings.Confirm
+    $ui.SwAlerts.IsChecked = [bool]$AppSettings.Alerts; Show-AccentRow
     $ui.SwStartWin.IsChecked = [bool](Get-ScheduledTask -TaskName $StartTask -ErrorAction SilentlyContinue)
     $ui.SwStartWin.IsEnabled = Test-RunningExe
     if (-not (Test-RunningExe)) { $ui.TxtStartWin.Text = 'Available in the .exe version.' }
@@ -5815,7 +6932,7 @@ if ($SelfTest) {
     if ($null -eq (Get-PowerSetting '2a737441-1930-4402-8d77-b2bebba308a3' '48e6b7a6-50f5-4782-a5d4-53bb8f07e226')) { throw 'power setting read failed' }
     $ids = $Tweaks | ForEach-Object Id; if (($ids | Select-Object -Unique).Count -ne $ids.Count) { throw 'duplicate tweak id' }
     # search moves cards and puts every one back
-    $placed = { ($ui.SearchList.Children.Count) + (('Perf', 'Display', 'Input', 'Mouse', 'Keys', 'Net', 'Tcp', 'Pad', 'Priv', 'Win', 'Fan' | ForEach-Object { $ui["List$_"].Children.Count }) | Measure-Object -Sum).Sum }
+    $placed = { @($ui.SearchList.Children | Where-Object { $_ -isnot [Windows.Controls.WrapPanel] }).Count + (('Perf', 'Display', 'Input', 'Mouse', 'Keys', 'Net', 'Tcp', 'Pad', 'Audio', 'Disk', 'Svc', 'Priv', 'Win', 'Fan' | ForEach-Object { $ui["List$_"].Children.Count }) | Measure-Object -Sum).Sum }
     $ui.TxtSearch.Text = 'mouse'
     if ($ui.SearchList.Children.Count -lt 2 -or (& $placed) -ne $Cards.Count) { throw 'search failed' }
     $ui.TxtSearch.Text = ''
@@ -6019,6 +7136,65 @@ if ($SelfTest) {
     $KeyUi.TxtKey.Text = " $lk`n"; if (-not $KeyUi.BtnActivate.IsEnabled -or $KeyUi.TierLifetime.Opacity -ne 1 -or $KeyUi.TierDay.Opacity -eq 1) { throw 'lifetime key not shown' }
     $License = @{ Type = 'Week'; Expires = [DateTime]::UtcNow.AddDays(3.5) }; Show-License
     if ($ui.LicLeft.Text -ne '3d 12h 0m left' -and $ui.LicLeft.Text -ne '3d 11h 59m left' -or [math]::Round($ui.LicBar.Value) -ne 50) { throw "settings license wrong: $($ui.LicLeft.Text) $($ui.LicBar.Value)" }
+    # 1.13: history, game configs, setup codes, frame stats, live FPS reader, theme, exclusions, per-game flags, new pages
+    Add-History 'st' 'Self-test tweak' 'Applied'; if (@(Read-History)[-1].Id -ne 'st') { throw 'history' }; Show-History; if (-not $ui.HistList.Children.Count) { throw 'history page' }
+    foreach ($fx in @(
+        @(@{ Fmt = 'ini'; Set = [ordered]@{ bUseVSync = 'False' } }, "[S]`r`nbUseVSync=True`r`nbUseVSyncX=True", "[S]`r`nbUseVSync=False`r`nbUseVSyncX=True"),
+        @(@{ Fmt = 'quoted'; Set = [ordered]@{ 'setting.mat_vsync' = '0' } }, "`t`"setting.mat_vsync`"`t`t`"1`"`n`t`"setting.mat_vsync_mode`"`t`"1`"", "`t`"setting.mat_vsync`"`t`t`"0`"`n`t`"setting.mat_vsync_mode`"`t`"1`""),
+        @(@{ Fmt = 'ow'; Set = [ordered]@{ VerticalSyncEnabled = '0' } }, "VerticalSyncEnabled = `"1`"", "VerticalSyncEnabled = `"0`""),
+        @(@{ Fmt = 'colon'; Set = [ordered]@{ enableVsync = 'false' } }, "version:3465`nenableVsync:true", "version:3465`nenableVsync:false"))) {
+        $r = Set-CfgText $fx[1] $fx[0]; if ($r[0] -cne $fx[2] -or $r[1] -ne 1) { throw "game config $($fx[0].Fmt): $($r[0])" }
+        if ((Set-CfgText $r[0] $fx[0])[1] -ne 0) { throw "game config $($fx[0].Fmt) changed twice" }
+    }
+    if ((Set-CfgText 'nothing=here' @{ Fmt = 'ini'; Set = [ordered]@{ bUseVSync = 'False' } })[0] -ne 'nothing=here') { throw 'game config added a key' }
+    $tf = Join-Path $env:TEMP 'ht-cfg-test.ini'; Remove-Item "$tf.hypebak" -ErrorAction SilentlyContinue
+    [IO.File]::WriteAllText($tf, "[S]`r`nbUseVSync=True`r`n", (New-Object Text.UnicodeEncoding($false, $true))); $orig = [IO.File]::ReadAllBytes($tf)
+    $fc = @{ Name = 'Test'; Proc = 'zzz-no-such-game'; Fmt = 'ini'; Files = { $tf }; Set = [ordered]@{ bUseVSync = 'False' } }
+    if ((Invoke-GameCfg $fc) -ne 1 -or (Read-TextKeep $tf)[0] -notmatch 'bUseVSync=False' -or [IO.File]::ReadAllBytes($tf)[0] -ne 0xFF -or -not (Test-Path "$tf.hypebak")) { throw 'game config write' }
+    if ((Invoke-GameCfg $fc) -ne 0) { throw 'game config applied twice' }
+    [void](Undo-GameCfg $fc); if ((Compare-Object $orig ([IO.File]::ReadAllBytes($tf))) -or (Test-Path "$tf.hypebak")) { throw 'game config restore' }
+    Remove-Item $tf
+    $code = Get-SetupCode; $want = @($Cards | Where-Object { $_.Sw.IsChecked }).Count; if (@(Read-SetupCode $code).Count -ne $want -or $code -notmatch '^HT1-') { throw "setup code round trip ($want)" }
+    foreach ($bad in 'HT1-', 'xyz', 'HT1-!!!!', 'HT1-AAAA', ('HT1-' + 'A' * 9000)) { $n = try { @(Read-SetupCode $bad).Count } catch { 0 }; if ($n) { throw "bad setup code accepted: $($bad.Substring(0, [math]::Min(12, $bad.Length)))" } }
+    $csv = Join-Path $env:TEMP 'ht-fps-test.csv'
+    (@('Application,ProcessID,MsBetweenPresents') + @(1..990 | ForEach-Object { 'game.exe,1,10.0' }) + @(1..10 | ForEach-Object { 'game.exe,1,50.0' })) | Set-Content $csv
+    $fst = Get-FrameStats $csv; if ($fst.Frames -ne 1000 -or [math]::Abs($fst.Avg - 96.2) -gt 0.05 -or $fst.Low1 -ne 20 -or $fst.Low01 -ne 20) { throw "frame stats: $($fst | ConvertTo-Json -Compress)" }
+    (@('Application,ProcessID,MsCPUBusy,MsCPUWait') + @(1..100 | ForEach-Object { 'game.exe,1,4,6' })) | Set-Content $csv
+    if ((Get-FrameStats $csv).Avg -ne 100) { throw 'frame stats (PresentMon 2 columns)' }
+    Remove-Item $csv
+    $fs = New-Object HT.FpsStream; $fs.Feed('Application,ProcessID,MsBetweenPresents', [string[]](1..600 | ForEach-Object { 'g.exe,42,4.000' }))
+    if ([math]::Abs($fs.Fps(42) - 250) -gt 1.5 -or $fs.Fps(7) -ne -1) { throw "live fps: $($fs.Fps(42))" }
+    $tm = @{}; foreach ($k in [HT.Theme]::Map.Keys) { $tm[$k] = [HT.Theme]::Map[$k] }; [HT.Theme]::Map.Clear(); [HT.Theme]::Map['FF2E4A'] = '2E7BFF'
+    $th = [HT.Theme]::Apply("<B Background='#ff2e4a' X='#22FF2E4A' Y='#FF7A8F'/>"); [HT.Theme]::Map.Clear(); foreach ($k in $tm.Keys) { [HT.Theme]::Map[$k] = $tm[$k] }
+    foreach ($k in @($Accents.Keys)) { if ($Accents[$k] -and @($Accents[$k]).Count -ne $AccentKeys.Count) { throw "accent $k" } }
+    if ($th -ne "<B Background='#2E7BFF' X='#222E7BFF' Y='#FF7A8F'/>") { throw "theme: $th" }
+    $xd = Join-Path $env:TEMP 'ht-excl-test'; New-Item $xd -ItemType Directory -Force | Out-Null
+    if ((Test-ExclusionPath 'C:\') -or (Test-ExclusionPath $env:windir) -or (Test-ExclusionPath "$env:windir\System32") -or (Test-ExclusionPath $env:USERPROFILE) -or (Test-ExclusionPath $env:ProgramFiles) -or (Test-ExclusionPath 'Z:\nope') -or -not (Test-ExclusionPath $xd)) { throw 'exclusion safety' }
+    Remove-Item $xd
+    $fx = 'C:\HypeTweaksSelfTest\game.exe'
+    Set-RegValue $LayersKey $fx '~ RUNASADMIN' 'String'; Set-FsoOff $fx $true
+    if ((Get-RegValue $LayersKey $fx).Value -ne '~ RUNASADMIN DISABLEDXMAXIMIZEDWINDOWEDMODE' -or -not (Test-FsoOff $fx)) { throw 'fso flag on' }
+    Set-FsoOff $fx $false; if ((Get-RegValue $LayersKey $fx).Value -ne '~ RUNASADMIN') { throw 'fso flag off' }
+    Remove-ItemProperty -LiteralPath $LayersKey -Name $fx; Set-FsoOff $fx $true; Set-FsoOff $fx $false; if (Get-RegValue $LayersKey $fx) { throw 'fso flag left behind' }
+    Set-GpuPref $fx $true; if (-not (Test-GpuPref $fx)) { throw 'gpu pref' }; Set-GpuPref $fx $false; if (Get-RegValue $GpuPrefKey $fx) { throw 'gpu pref left behind' }
+    foreach ($t in @($Tweaks | Where-Object Cat -eq 'Svc')) { if ($t.Svcs -and @($t.Regs).Count -ne @($t.Svcs).Count) { throw "service tweak $($t.Id)" } }
+    $ui.TxtSearch.Text = 'storage'; if ($ui.SearchList.Children[0] -isnot [Windows.Controls.WrapPanel]) { throw 'page search' }; $ui.TxtSearch.Text = ''
+    Show-Audio; if (-not $ui.TxtAudioDev.Text) { throw 'audio page' }
+    Show-StorageResult (& $DiskWork); if ($ui.DiskList.Children.Count -lt 2 -or -not $ui.TxtPage.Text) { throw 'storage page' }
+    Show-SecResult (& $SecWork); if ($ui.SecList.Children.Count -lt 5) { throw 'security page' }
+    Show-GpuResult 'NVIDIA GeForce RTX 4060 Laptop GPU, 566.36, 61, [N/A], [N/A], [N/A], 210, 3105, 405, 8001, 3, 412, 8188, P8, [N/A], 4, 8, 8'
+    if ($GpuT.Fan[0].Text -ne 'n/a' -or $GpuT.Pcie[0].Text -ne 'n/a' -or $GpuT.Temp[0].Text -ne '61°C' -or $GpuT.Core[0].Text -ne '210 MHz' -or $ui.TxtGpuNote.Text) { throw "gpu n/a: $($GpuT.Fan[0].Text) $($GpuT.Pcie[0].Text) $($ui.TxtGpuNote.Text)" }
+    Show-GpuResult $(if ($NvSmi) { & $GpuWork $NvSmi } else { '' }); if ($ui.GpuGrid.Children.Count -ne 8 -or $GpuT.Load[0].Text -eq '--') { throw 'graphics card page' }
+    $script:LibGames = @((& $LibWork $BoostGames | ConvertFrom-Json) | ForEach-Object { $_ }) | Where-Object { $_ }; Show-Lib
+    Show-GamePing (& $GamePingWork ([ordered]@{ 'US East (Virginia)' = 'us-east-1'; 'Europe (Frankfurt)' = 'eu-central-1' })); if ($ui.GamePingList.Children.Count -ne 2 -or $ui.GamePingList.Children[0].Children[2].Text -notmatch '^\d+ ms$') { throw 'game ping' }
+    $fk = Join-Path $env:TEMP 'ht-fake-pm.exe'; [IO.File]::WriteAllBytes($fk, [byte[]](0x4D, 0x5A, 1, 2, 3))
+    if (& $PmLockCode $fk $PmDl.Digest) { throw 'fake PresentMon accepted' }
+    if ((& $FrameTestWork @{ Pm = $fk; Digest = $PmDl.Digest; Lock = "$PmLockCode"; Proc = 'x.exe'; Sec = 1; Csv = "$env:TEMP\ht-none.csv" }) -notmatch 'changed') { throw 'frame test ran a fake PresentMon' }
+    $hk = (Get-FileHash $fk -Algorithm SHA256).Hash.ToLower(); $l = & $PmLockCode $fk "sha256:$hk"; if (-not $l) { throw 'checked open' }
+    try { [IO.File]::WriteAllText($fk, 'swap'); throw 'not locked' } catch [IO.IOException] { } finally { $l.Close() }; Remove-Item $fk
+    Show-FpsTool; Start-Overlay; Update-Overlay; $ovt = $script:OvText.Text; Stop-Overlay; if (-not $ovt -or $script:Overlay) { throw 'overlay' }
+    "1.13: storage $($ui.DiskList.Children.Count) rows, security $($ui.TxtSecSum.Text), gpu $($GpuT.Temp[0].Text) $($GpuT.Core[0].Text) $($GpuT.Pcie[0].Text), library $(@($script:LibGames).Count) games ($((@($script:LibGames) | Select-Object -First 6 | ForEach-Object { "$($_.Name) [$(if ($_.Exe) { Split-Path $_.Exe -Leaf })]" }) -join '; ')), game configs $(@($GameCfgs | Where-Object { Get-CfgFiles $_ }).Count), ping $((@($ui.GamePingList.Children) | ForEach-Object { $_.Children[2].Text }) -join '/'), overlay '$ovt', services $(@($Tweaks | Where-Object Cat -eq 'Svc').Count)"
+    Remove-Item (Join-Path $DataDir 'history.json') -ErrorAction SilentlyContinue
     "SELFTEST OK: $($Tweaks.Count) tweaks, $(@(Get-StartupItems).Count) startup items, XAML loaded"
     exit 0
 }
@@ -6047,8 +7223,8 @@ if ($ScreenshotDir) {
     $ke = New-Object Windows.Media.Imaging.PngBitmapEncoder; $ke.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($kb))
     $kf = [IO.File]::Create((Join-Path $ScreenshotDir 'KeyWindow.png')); $ke.Save($kf); $kf.Close(); $kw.Close()
     $Window.WindowStartupLocation = 'Manual'; $Window.Left = -5000; $Window.Top = 0
-    $script:Shots = @('NavDash', 'NavPerf', 'NavMon', 'NavClean', 'NavSettings', 'NavDisplay', 'NavNet', 'NavPad', 'NavApps', 'NavTools', 'NavFixer', 'NavInput', 'NavProfiles', 'NavColor', 'NavTasks', 'NavBench', 'NavDebloat', 'NavFans', 'NavRec', 'NavMouse', 'NavKeys', 'NavBoost', 'Tcp', 'Curves', 'Health', 'MonMore', 'CleanMore', 'Speed', 'Sys', 'Upd'); $script:ShotIdx = -1
-    $ShotScroll = @{ Tcp = 'NavNet', 'ListTcp'; Curves = 'NavPad', 'CurveLine'; Health = 'NavDash', 'HealthList'; MonMore = 'NavMon', 'BtnDrvFind'; CleanMore = 'NavClean', 'BtnCleanAll' }   # page, element scrolled into view
+    $script:Shots = @('NavDash', 'NavPerf', 'NavMon', 'NavClean', 'NavSettings', 'NavDisplay', 'NavNet', 'NavPad', 'NavApps', 'NavTools', 'NavFixer', 'NavInput', 'NavProfiles', 'NavColor', 'NavTasks', 'NavBench', 'NavDebloat', 'NavFans', 'NavRec', 'NavMouse', 'NavKeys', 'NavBoost', 'NavGpu', 'NavAudio', 'NavSvc', 'NavStorage', 'NavSec', 'NavLib', 'NavFpsTool', 'NavHist', 'Tcp', 'GamePing', 'LibCfg', 'SetGen', 'Curves', 'Health', 'MonMore', 'CleanMore', 'Speed', 'Sys', 'Upd'); $script:ShotIdx = -1
+    $ShotScroll = @{ SetGen = 'NavSettings', 'ThemeRow'; GamePing = 'NavNet', 'GamePingList'; LibCfg = 'NavLib', 'GameCfgList'; Tcp = 'NavNet', 'ListTcp'; Curves = 'NavPad', 'CurveLine'; Health = 'NavDash', 'HealthList'; MonMore = 'NavMon', 'BtnDrvFind'; CleanMore = 'NavClean', 'BtnCleanAll' }   # page, element scrolled into view
     $st = New-Object Windows.Threading.DispatcherTimer; $st.Interval = [TimeSpan]::FromSeconds(4)
     $st.Add_Tick({
         if ($script:ShotIdx -ge 0) {
