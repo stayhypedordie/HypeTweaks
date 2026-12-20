@@ -3,7 +3,8 @@
 param([switch]$SelfTest, [string]$ScreenshotDir)   # -ScreenshotDir: test-only, renders pages to PNG off-screen
 
 $AppName    = 'Hype Tweaks'
-$AppVersion = '1.3'                          # bump for each release; the GitHub release tag must be v<this>
+$ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web downloads, module loads) pops up as its own window
+$AppVersion = '1.4'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -76,6 +77,185 @@ public static int PollRate(int i, int ms) {
     uint last = p.Packet; int n = 0; var sw = System.Diagnostics.Stopwatch.StartNew();
     while (sw.ElapsedMilliseconds < ms) if (XInputGetState(i, out p) == 0 && p.Packet != last) { n++; last = p.Packet; }
     return (int)(n * 1000L / ms);
+}
+// ---- controller extras
+[StructLayout(LayoutKind.Sequential)] public struct Battery { public byte Type, Level; }
+[DllImport("xinput1_4.dll")] static extern int XInputGetBatteryInformation(int i, byte dev, out Battery b);
+public static bool PadState(int i, out Pad p) { return XInputGetState(i, out p) == 0; }
+// {type, level}: type 0 disconnected, 1 wired, 2 alkaline, 3 NiMH, 255 unknown; level 0 empty .. 3 full
+public static int[] PadBattery(int i) { Battery b; if (XInputGetBatteryInformation(i, 0, out b) != 0) return new[] { 0, 0 }; return new int[] { b.Type, b.Level }; }
+
+// ---- screen color: gamma ramp (any GPU, main screen). brightness/contrast -1..1, gamma 0.3..3, temp -1 (warm)..1 (cool)
+[DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
+[DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
+[DllImport("gdi32.dll")] static extern bool SetDeviceGammaRamp(IntPtr dc, ushort[] ramp);
+public static ushort[] GammaRamp(double bright, double contrast, double gamma, double temp) {
+    var r = new ushort[768];
+    double[] mul = { temp < 0 ? 1 : 1 - 0.25 * temp, 1 - 0.08 * Math.Abs(temp), temp > 0 ? 1 : 1 + 0.35 * temp };   // R, G, B
+    for (int i = 0; i < 256; i++) {
+        double v = Math.Pow(i / 255.0, 1 / gamma);
+        v = (v - 0.5) * (1 + contrast) + 0.5 + bright * 0.5;
+        for (int c = 0; c < 3; c++) r[c * 256 + i] = (ushort)(Math.Max(0, Math.Min(1, v * mul[c])) * 65535);
+    }
+    return r;
+}
+public static bool SetGamma(double bright, double contrast, double gamma, double temp) {
+    IntPtr dc = GetDC(IntPtr.Zero);
+    try { return SetDeviceGammaRamp(dc, GammaRamp(bright, contrast, gamma, temp)); } finally { ReleaseDC(IntPtr.Zero, dc); }
+}
+
+// ---- NVIDIA driver (NVAPI): digital vibrance and global driver settings. Every call is looked up by id; missing = not NVIDIA.
+[DllImport("nvapi64.dll", EntryPoint = "nvapi_QueryInterface")] static extern IntPtr NvQI(uint id);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvV();
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvP(IntPtr a);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvIOutP(int i, out IntPtr h);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvDvcGet(IntPtr h, uint o, ref DvcInfo d);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvDvcSet(IntPtr h, uint o, uint level);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvOutP(out IntPtr a);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvPOutP(IntPtr a, out IntPtr b);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int DSet(IntPtr s, IntPtr p, byte[] setting);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int DGet(IntPtr s, IntPtr p, uint id, byte[] setting);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int DDel(IntPtr s, IntPtr p, uint id);
+[StructLayout(LayoutKind.Sequential)] public struct DvcInfo { public uint Version, Current, Min, Max; }
+static T Nv<T>(uint id) where T : class { IntPtr f = IntPtr.Zero; try { f = NvQI(id); } catch { } return f == IntPtr.Zero ? null : (T)(object)Marshal.GetDelegateForFunctionPointer(f, typeof(T)); }
+static bool nvReady;
+public static bool NvInit() {
+    if (nvReady) return true;
+    try { var init = Nv<NvV>(0x0150E828); nvReady = init != null && init() == 0; } catch { nvReady = false; }
+    return nvReady;
+}
+static IntPtr[] NvDisplays() {
+    var list = new System.Collections.Generic.List<IntPtr>(); var en = Nv<NvIOutP>(0x9ABDD40D);
+    if (en != null) { IntPtr h; for (int i = 0; i < 8 && en(i, out h) == 0; i++) list.Add(h); }
+    return list.ToArray();
+}
+// vibrance as NVIDIA Control Panel shows it: 50 (default) .. 100 (%); -1 = not available
+public static int GetVibrance() {
+    if (!NvInit()) return -1; var get = Nv<NvDvcGet>(0x4085DE45); var d = NvDisplays();
+    if (get == null || d.Length == 0) return -1;
+    var info = new DvcInfo { Version = (uint)Marshal.SizeOf(typeof(DvcInfo)) | 0x10000 };
+    if (get(d[0], 0, ref info) != 0 || info.Max == 0) return -1;
+    return 50 + (int)Math.Round(50.0 * info.Current / info.Max);
+}
+public static bool SetVibrance(int pct) {
+    if (!NvInit()) return false; var get = Nv<NvDvcGet>(0x4085DE45); var set = Nv<NvDvcSet>(0x172409B4);
+    if (get == null || set == null) return false; bool ok = false;
+    foreach (var h in NvDisplays()) {
+        var info = new DvcInfo { Version = (uint)Marshal.SizeOf(typeof(DvcInfo)) | 0x10000 };
+        if (get(h, 0, ref info) != 0) continue;
+        uint lvl = (uint)Math.Round(Math.Max(0, Math.Min(50, pct - 50)) / 50.0 * info.Max);
+        ok |= set(h, 0, lvl) == 0;
+    }
+    return ok;
+}
+// global driver profile (what NVIDIA Control Panel > Manage 3D settings > Global shows). NVDRS_SETTING v1 is 12320 bytes.
+const int SettingSize = 12320;
+static int Drs(Func<IntPtr, IntPtr, int> work, bool save) {
+    if (!NvInit()) return -2;
+    var create = Nv<NvOutP>(0x0694D52E); var load = Nv<NvP>(0x375DBD6B); var baseP = Nv<NvPOutP>(0xDA8466A0);
+    var saveF = Nv<NvP>(0xFCBC7E14); var destroy = Nv<NvP>(0xDAD9CFF8);
+    if (create == null || load == null || baseP == null || saveF == null || destroy == null) return -2;
+    IntPtr s; int r = create(out s); if (r != 0) return r;
+    try {
+        IntPtr p; if ((r = load(s)) != 0 || (r = baseP(s, out p)) != 0) return r;
+        if ((r = work(s, p)) != 0) return r;
+        return save ? saveF(s) : 0;
+    } finally { destroy(s); }
+}
+// {status, value, userSet}: status 0 ok, -160 not set (driver default), -2 no NVIDIA driver
+public static long[] NvGet(uint id) {
+    var b = new byte[SettingSize]; BitConverter.GetBytes((uint)SettingSize | 0x10000).CopyTo(b, 0);
+    var get = Nv<DGet>(0x73BF8338);
+    int r = get == null ? -2 : Drs((s, p) => get(s, p, id, b), false);
+    return new long[] { r, BitConverter.ToUInt32(b, 8220), r == 0 && BitConverter.ToUInt32(b, 4112) == 0 ? 1 : 0 };
+}
+public static int NvSet(uint id, uint value) {
+    var set = Nv<DSet>(0x577DD202); if (set == null) return -2;
+    var b = new byte[SettingSize]; BitConverter.GetBytes((uint)SettingSize | 0x10000).CopyTo(b, 0);
+    BitConverter.GetBytes(id).CopyTo(b, 4100); BitConverter.GetBytes(value).CopyTo(b, 8220);   // type 0 = DWORD
+    return Drs((s, p) => set(s, p, b), true);
+}
+public static int NvReset(uint id) {   // back to the driver default
+    var del = Nv<DDel>(0xE4A26362); if (del == null) return -2;
+    return Drs((s, p) => { int r = del(s, p, id); return r == -160 ? 0 : r; }, true);
+}
+
+// display modes of the main screen: "W x H @ Hz" for the current color depth, biggest first
+public static string[] ListModes() {
+    var cur = new DevMode(); cur.Size = (short)Marshal.SizeOf(cur); EnumDisplaySettings(null, -1, ref cur);
+    var seen = new System.Collections.Generic.List<int[]>(); var m = new DevMode(); m.Size = cur.Size;
+    for (int i = 0; EnumDisplaySettings(null, i, ref m); i++) {
+        if (m.Bpp != cur.Bpp || m.Width < 800) continue;
+        if (!seen.Exists(x => x[0] == m.Width && x[1] == m.Height && x[2] == m.Hz)) seen.Add(new[] { m.Width, m.Height, m.Hz });
+    }
+    seen.Sort((a, b) => a[0] != b[0] ? b[0] - a[0] : a[1] != b[1] ? b[1] - a[1] : b[2] - a[2]);
+    return seen.ConvertAll(x => x[0] + " x " + x[1] + " @ " + x[2] + " Hz").ToArray();
+}
+public static int[] CurrentMode() { var d = new DevMode(); d.Size = (short)Marshal.SizeOf(d); EnumDisplaySettings(null, -1, ref d); return new[] { d.Width, d.Height, d.Hz }; }
+public static int SetMode(int w, int h, int hz) {   // 0 = done; tested first so an unsupported mode is never applied
+    var dm = new DevMode(); dm.Size = (short)Marshal.SizeOf(dm);
+    if (!EnumDisplaySettings(null, -1, ref dm)) return -1;
+    dm.Width = w; dm.Height = h; dm.Hz = hz; dm.Fields = 0x80000 | 0x100000 | 0x400000;
+    if (ChangeDisplaySettings(ref dm, 2) != 0) return -2;   // CDS_TEST
+    return ChangeDisplaySettings(ref dm, 1);
+}
+'@
+
+# Task Manager rows: updated in place so the list does not flicker or lose its scroll position
+Add-Type -ReferencedAssemblies PresentationFramework, WindowsBase, System.Xaml -ErrorAction SilentlyContinue -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Collections.ObjectModel; using System.ComponentModel; using System.Diagnostics; using System.Windows.Data;
+namespace HT {
+public class ProcRow : INotifyPropertyChanged {
+    public event PropertyChangedEventHandler PropertyChanged;
+    void On(string n) { var h = PropertyChanged; if (h != null) h(this, new PropertyChangedEventArgs(n)); }
+    public int Id { get; set; }
+    public string Name { get; set; }
+    double cpu; long mem;
+    public double Cpu { get { return cpu; } set { if (cpu != value) { cpu = value; On("Cpu"); On("CpuText"); } } }
+    public long Mem { get { return mem; } set { if (mem != value) { mem = value; On("Mem"); On("MemText"); } } }
+    public string CpuText { get { return cpu.ToString("0.0") + " %"; } }
+    public string MemText { get { return (mem / 1048576.0).ToString("N0") + " MB"; } }
+    internal TimeSpan LastCpu; internal bool Seen;
+}
+public class TaskList {
+    public ObservableCollection<ProcRow> Rows { get; private set; }
+    public ICollectionView View { get; private set; }
+    string filter = "";
+    readonly Dictionary<int, ProcRow> byId = new Dictionary<int, ProcRow>();
+    readonly Stopwatch sw = Stopwatch.StartNew();
+    public TaskList() {
+        Rows = new ObservableCollection<ProcRow>();
+        View = CollectionViewSource.GetDefaultView(Rows);
+        View.Filter = o => filter.Length == 0 || ((ProcRow)o).Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0 || ((ProcRow)o).Id.ToString() == filter;
+        SortBy("Cpu");
+    }
+    public void SortBy(string prop) {
+        View.SortDescriptions.Clear();
+        View.SortDescriptions.Add(new SortDescription(prop, prop == "Name" ? ListSortDirection.Ascending : ListSortDirection.Descending));
+        var live = View as ICollectionViewLiveShaping;
+        if (live != null && live.CanChangeLiveSorting) { live.LiveSortingProperties.Clear(); live.LiveSortingProperties.Add(prop); live.IsLiveSorting = true; }
+    }
+    public void SetFilter(string f) { filter = (f ?? "").Trim(); View.Refresh(); }
+    // CPU % = processor time used since the last refresh, as a share of all cores (like Task Manager)
+    public void Refresh() {
+        double ms = sw.Elapsed.TotalMilliseconds; sw.Restart(); int cores = Environment.ProcessorCount;
+        foreach (var r in Rows) r.Seen = false;
+        foreach (var p in Process.GetProcesses()) {
+            using (p) {
+                if (p.Id == 0) continue;
+                ProcRow r; bool isNew = !byId.TryGetValue(p.Id, out r);
+                if (!isNew && r.Name != p.ProcessName) { Rows.Remove(r); isNew = true; }   // PID reused by a new process
+                if (isNew) r = new ProcRow { Id = p.Id, Name = p.ProcessName };
+                TimeSpan t = TimeSpan.Zero; try { t = p.TotalProcessorTime; } catch { }
+                if (!isNew && ms > 0 && t >= r.LastCpu) r.Cpu = Math.Round(Math.Min(100, (t - r.LastCpu).TotalMilliseconds / ms / cores * 100), 1);
+                r.LastCpu = t; try { r.Mem = p.WorkingSet64; } catch { }
+                r.Seen = true;
+                if (isNew) { byId[p.Id] = r; Rows.Add(r); }
+            }
+        }
+        for (int i = Rows.Count - 1; i >= 0; i--) if (!Rows[i].Seen) { byId.Remove(Rows[i].Id); Rows.RemoveAt(i); }
+    }
+}
 }
 '@
 
@@ -326,6 +506,21 @@ $BtRegs  = Get-UsbPowerRegs (Get-PnpDevice -PresentOnly -Class Bluetooth -ErrorA
 $MsiRegs = @(Get-PnpDevice -PresentOnly -Class Display -ErrorAction SilentlyContinue | Where-Object InstanceId -like 'PCI\*' | ForEach-Object {
     Reg "HKLM:\SYSTEM\CurrentControlSet\Enum\$($_.InstanceId)\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" 'MSISupported' 1 })
 $CPU = '54533251-82be-4824-96c1-47b60b740d00'
+# NVIDIA global driver settings (Control Panel > Manage 3D settings > Global). The backup holds the old value, or "was default".
+function New-NvTweak([hashtable]$T, [uint32]$Setting, [uint32]$Value) {
+    $T.Nv = @($Setting, $Value)
+    $T.Check  = { param($t) $r = [HT.Native]::NvGet($t.Nv[0]); $r[0] -eq 0 -and $r[1] -eq $t.Nv[1] }
+    $T.Apply  = { param($t)
+        $r = [HT.Native]::NvGet($t.Nv[0])
+        if ($r[0] -eq -2) { throw 'This needs an NVIDIA graphics card with its driver installed.' }
+        $e = [HT.Native]::NvSet($t.Nv[0], $t.Nv[1]); if ($e -ne 0) { throw "The NVIDIA driver refused the change (error $e)." }
+        if ($r[2]) { [long]$r[1] } else { -1 } }   # -1 = it was on the driver default
+    $T.Revert = { param($prev, $t)
+        $e = if ($prev -lt 0) { [HT.Native]::NvReset($t.Nv[0]) } else { [HT.Native]::NvSet($t.Nv[0], [uint32]$prev) }
+        if ($e -ne 0) { throw "The NVIDIA driver refused the change (error $e)." } }
+    $T
+}
+$NvOk = [HT.Native]::NvGet(0x1057EB71)[0] -ne -2
 
 $Tweaks = @(
     # ---- Performance
@@ -560,6 +755,12 @@ $Tweaks = @(
     (New-NicTweak @{ Id='ethflow'; Cat='Net'; Level='Advanced'; Title='Ethernet: disable flow control'
        Desc='Stops the adapter pausing traffic when the router asks it to, which can cause short lag bursts. Your connection drops for a few seconds.' } 14 `
        @(, @('^Flow Control$', '^(Disabled|Off)$')))
+    (New-NicTweak @{ Id='ethlso'; Cat='Net'; Level='Advanced'; Title='Ethernet: disable Large Send Offload'
+       Desc='Stops the adapter bundling outgoing data into big chunks, so small game packets leave right away. Uploads of big files can get a little slower. Your connection drops for a few seconds.' } 14 `
+       @(, @('^Large Send Offload', '^(Disabled|Off)$')))
+    (New-NicTweak @{ Id='wifithrough'; Cat='Net'; Level='Advanced'; Title='Wi-Fi: disable Throughput Booster'
+       Desc='Intel Wi-Fi option that hogs airtime for big downloads at the cost of steady ping. Off is better for gaming. Wi-Fi reconnects for a few seconds.' } 9 `
+       @(, @('^Throughput Booster$', '^(Disabled|Off)$')))
     (New-PowerTweak @{ Id='wifiplan'; Cat='Net'; Rec=$true; Title='Wi-Fi: maximum performance power mode'
        Desc='Stops Windows putting the Wi-Fi adapter into power-save between packets, a common cause of ping spikes (applies when plugged in).' } `
        '19cbb8fa-5279-450e-9fac-8a3d5fedd0c1' '12bbebe6-58d6-4636-95bb-3217ef867c1a' 0)
@@ -572,6 +773,19 @@ $Tweaks = @(
     (New-NicTweak @{ Id='wifiband'; Cat='Net'; Title='Wi-Fi: prefer the 5 GHz band'
        Desc='Connects on 5 GHz instead of crowded 2.4 GHz when your router offers both: less interference, lower ping. Wi-Fi reconnects for a few seconds.' } 9 `
        @(, @('Preferred Band|Band Preference', 'Prefer 5')))
+
+    # ---- NVIDIA graphics driver
+    (New-NvTweak @{ Id='nvpower'; Cat='Perf'; Rec=$NvOk; Title='NVIDIA: prefer maximum performance'
+       Desc='Keeps your NVIDIA GPU at full clocks in games instead of stepping down between frames, for steadier FPS. Same as Power management mode in NVIDIA Control Panel.' } 0x1057EB71 1)
+    (New-NvTweak @{ Id='nvlatency'; Cat='Perf'; Rec=$NvOk; Title='NVIDIA: low latency mode'
+       Desc='The CPU prepares at most one frame ahead of the GPU, which cuts input delay. Same as Low Latency Mode = On in NVIDIA Control Panel. Games with NVIDIA Reflex use Reflex instead.' } 0x007BA09E 1)
+    (New-NvTweak @{ Id='nvtexture'; Cat='Perf'; Title='NVIDIA: texture filtering high performance'
+       Desc='Trades a tiny bit of texture sharpness for a few more FPS. Same as Texture filtering - Quality = High performance in NVIDIA Control Panel.' } 0x00CE2691 0x14)
+
+    # ---- Fans & cooling
+    (New-PowerTweak @{ Id='coolactive'; Cat='Fan'; Rec=$true; Title='Active cooling: fans first'
+       Desc='Tells Windows to speed up the fans before it slows the CPU down when it gets hot, so games keep full speed. Laptops get louder under load (applies when plugged in).' } `
+       $CPU '94d3a615-a899-4ac5-ae2b-e4d8f634367f' 1)
 
     # ---- Controller
     @{ Id='padpower'; Cat='Pad'; Rec=$true; Restart='Replug'; Title='Never let USB controllers sleep'
@@ -603,18 +817,27 @@ $BloatApps = [ordered]@{
 
 # ---------------------------------------------------------------- startup apps + game boost
 function Get-StartupItems {
-    # shortcut: covers the Run keys only (not Startup-folder shortcuts or WOW6432Node); add those if users ask
-    foreach ($s in @(@{ Hive = 'HKCU'; Label = 'This user' }, @{ Hive = 'HKLM'; Label = 'All users' })) {
-        $run = "$($s.Hive):\Software\Microsoft\Windows\CurrentVersion\Run"
-        $ap  = "$($s.Hive):\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
-        $k = Get-Item -LiteralPath $run -ErrorAction SilentlyContinue
-        if (-not $k) { continue }
-        $a = Get-Item -LiteralPath $ap -ErrorAction SilentlyContinue
-        foreach ($n in $k.GetValueNames()) {
-            if (-not $n) { continue }
-            $flag = if ($a) { $a.GetValue($n) } else { $null }
-            [pscustomobject]@{ Name = $n; Command = "$($k.GetValue($n))"; Label = $s.Label; Approved = $ap
-                               Enabled = -not ($flag -is [byte[]] -and ($flag[0] -band 1)) }
+    # the same sources Task Manager lists; shortcut: Store-app startup tasks (Teams, Spotify Store) are not listed, add if users ask
+    $cv = 'Software\Microsoft\Windows\CurrentVersion'; $ap = "$cv\Explorer\StartupApproved"
+    $sources = @(
+        @{ Key = "HKCU:\$cv\Run";                         Approved = "HKCU:\$ap\Run";   Label = 'This user' }
+        @{ Key = "HKLM:\$cv\Run";                         Approved = "HKLM:\$ap\Run";   Label = 'All users' }
+        @{ Key = "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"; Approved = "HKLM:\$ap\Run32"; Label = 'All users' }
+        @{ Folder = [Environment]::GetFolderPath('Startup');       Approved = "HKCU:\$ap\StartupFolder"; Label = 'Startup folder' }
+        @{ Folder = [Environment]::GetFolderPath('CommonStartup'); Approved = "HKLM:\$ap\StartupFolder"; Label = 'Startup folder (all users)' }
+    )
+    foreach ($s in $sources) {
+        $a = Get-Item -LiteralPath $s.Approved -ErrorAction SilentlyContinue
+        $entries = if ($s.Key) {
+            $k = Get-Item -LiteralPath $s.Key -ErrorAction SilentlyContinue
+            if ($k) { foreach ($n in $k.GetValueNames()) { if ($n) { @{ Name = $n; Command = "$($k.GetValue($n))" } } } }
+        } else {
+            Get-ChildItem -LiteralPath $s.Folder -File -ErrorAction SilentlyContinue | Where-Object Name -ne 'desktop.ini' | ForEach-Object { @{ Name = $_.Name; Command = $_.FullName } }
+        }
+        foreach ($e in $entries) {
+            $flag = $null; if ($a) { $flag = $a.GetValue($e.Name) }   # assigned directly: an if-block output would unroll the byte array
+            [pscustomobject]@{ Name = $e.Name; Command = $e.Command; Label = $s.Label; Approved = $s.Approved
+                               Enabled = -not ($flag -and ($flag[0] -band 1)) }   # odd first byte (3, 1, 7) = disabled, as Task Manager writes it
         }
     }
 }
@@ -684,11 +907,13 @@ $SensorWork = {
         } catch { $S.Vram = $null }
         if ($smi) {
             try {   # no console window: this runs every 2 s
-                $psi = New-Object Diagnostics.ProcessStartInfo($smi, '--query-gpu=temperature.gpu --format=csv,noheader,nounits')
+                $psi = New-Object Diagnostics.ProcessStartInfo($smi, '--query-gpu=temperature.gpu,fan.speed --format=csv,noheader,nounits')
                 $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true
                 $p = [Diagnostics.Process]::Start($psi); $o = $p.StandardOutput.ReadToEnd(); $p.WaitForExit()
-                $S.GpuTemp = [double](($o -split "`n")[0].Trim())
-            } catch { $S.GpuTemp = $null }
+                $f = ($o -split "`n")[0] -split ','
+                $S.GpuTemp = [double]$f[0].Trim()
+                $S.GpuFan = if ($f.Count -gt 1 -and $f[1].Trim() -match '^\d+$') { [int]$f[1].Trim() } else { $null }   # [N/A] on some cards
+            } catch { $S.GpuTemp = $null; $S.GpuFan = $null }
         }
         if ($i % 5 -eq 0) {   # ACPI thermal zone: the only CPU-area sensor Windows exposes without a vendor driver
             try {
@@ -748,6 +973,75 @@ $DnsBenchWork = {
     $res | ForEach-Object { '{0,-12} {1,-16} {2,6:N0} ms' -f $_.Name, $_.Server, $_.Ms }
     ''
     "Fastest: $($res[0].Name)"
+}
+# full system details for the System page: JSON of sections, each an ordered list of label -> value
+$SysWork = {
+    $sec = [ordered]@{}
+    $bad = 'Virtual|Basic Display|Remote|Parsec|Mirage|Citrix'
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem; $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+        $up = (Get-Date) - $os.LastBootUpTime
+        $sec.Windows = [ordered]@{ Edition = $os.Caption -replace 'Microsoft ', ''; Version = "$($cv.DisplayVersion) (build $($os.BuildNumber).$($cv.UBR))"
+            Installed = $os.InstallDate.ToString('d'); 'Last start' = "$($os.LastBootUpTime.ToString('g'))  ($($up.Days)d $($up.Hours)h $($up.Minutes)m ago)"
+            'Computer name' = $env:COMPUTERNAME; 'Signed in as' = $env:USERNAME; Architecture = $os.OSArchitecture }
+    } catch { }
+    try {
+        $c = Get-CimInstance Win32_Processor | Select-Object -First 1
+        $sec.Processor = [ordered]@{ Model = $c.Name.Trim(); Cores = "$($c.NumberOfCores) cores / $($c.NumberOfLogicalProcessors) threads"
+            'Clock' = "$($c.MaxClockSpeed) MHz base, $($c.CurrentClockSpeed) MHz now"; 'L2 cache' = '{0:N0} KB' -f $c.L2CacheSize; 'L3 cache' = '{0:N0} MB' -f ($c.L3CacheSize / 1024)
+            Socket = $c.SocketDesignation; Virtualization = $(if ($c.VirtualizationFirmwareEnabled) { 'On in BIOS' } else { 'Off in BIOS, or in use by Hyper-V' }) }
+    } catch { }
+    try {
+        $bb = Get-CimInstance Win32_BaseBoard; $bios = Get-CimInstance Win32_BIOS
+        $sb = try { if (Confirm-SecureBootUEFI -ErrorAction Stop) { 'On' } else { 'Off' } } catch { if ($_.Exception -is [UnauthorizedAccessException]) { 'Unknown (needs admin)' } else { 'Not supported (legacy BIOS mode)' } }
+        $tpm = try { $t = Get-CimInstance -Namespace root/cimv2/Security/MicrosoftTpm -ClassName Win32_Tpm -ErrorAction Stop; if ($t) { "Yes, version $(("$($t.SpecVersion)" -split ',')[0])" } else { 'Not found' } } catch { 'Unknown (needs admin)' }
+        $sec.Motherboard = [ordered]@{ Model = "$($bb.Manufacturer) $($bb.Product)".Trim(); BIOS = "$($bios.Manufacturer) $($bios.SMBIOSBIOSVersion) ($($bios.ReleaseDate.ToString('d')))"
+            'Secure Boot' = $sb; TPM = $tpm }
+    } catch { }
+    try {
+        $m = @(Get-CimInstance Win32_PhysicalMemory); $slots = (Get-CimInstance Win32_PhysicalMemoryArray | Measure-Object MemoryDevices -Sum).Sum
+        $types = @{ 20 = 'DDR'; 21 = 'DDR2'; 24 = 'DDR3'; 26 = 'DDR4'; 34 = 'DDR5' }
+        $mem = [ordered]@{ Total = '{0:N0} GB in {1} of {2} slots' -f (($m | Measure-Object Capacity -Sum).Sum / 1GB), $m.Count, $slots }
+        if ($m) { $mem.Type = "$($types[[int]$m[0].SMBIOSMemoryType]) running at $(($m | Measure-Object ConfiguredClockSpeed -Minimum).Minimum) MT/s (rated $(($m | Measure-Object Speed -Maximum).Maximum))" }
+        foreach ($x in $m) { $mem["$($x.DeviceLocator)"] = '{0:N0} GB  {1}  {2}' -f ($x.Capacity / 1GB), "$($x.Manufacturer)".Trim(), "$($x.PartNumber)".Trim() }
+        $sec.Memory = $mem
+    } catch { }
+    try {
+        $g = [ordered]@{}; $cls = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+        foreach ($v in Get-CimInstance Win32_VideoController | Where-Object { $_.Name -notmatch $bad }) {
+            $vram = (Get-ChildItem $cls -ErrorAction SilentlyContinue | Get-ItemProperty -ErrorAction SilentlyContinue | Where-Object DriverDesc -eq $v.Name | Select-Object -First 1).'HardwareInformation.qwMemorySize'
+            $g[$v.Name] = "Driver $($v.DriverVersion) from $($v.DriverDate.ToString('d'))" + $(if ($vram) { ', {0:N0} GB VRAM' -f ([double]$vram / 1GB) }) +
+                $(if ($v.CurrentHorizontalResolution) { ", $($v.CurrentHorizontalResolution) x $($v.CurrentVerticalResolution) @ $($v.CurrentRefreshRate) Hz" })
+        }
+        $sec.Graphics = $g
+    } catch { }
+    try {
+        $d = [ordered]@{}; $i = 0
+        foreach ($mon in Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorID -ErrorAction Stop) {
+            $n = -join [char[]]@($mon.UserFriendlyName | Where-Object { $_ }); $mf = -join [char[]]@($mon.ManufacturerName | Where-Object { $_ })
+            $d["Screen $((++$i))"] = "$(if ($n) { $n } else { 'Unknown model' }) by $mf, made $($mon.YearOfManufacture)"
+        }
+        if ($d.Count) { $sec.Displays = $d }
+    } catch { }
+    try {
+        $st = [ordered]@{}
+        foreach ($p in Get-PhysicalDisk) { $st[$p.FriendlyName] = '{0:N0} GB {1} {2}, health: {3}' -f ($p.Size / 1GB), $p.BusType, $p.MediaType, $p.HealthStatus }
+        foreach ($v in Get-Volume | Where-Object { $_.DriveLetter -and $_.Size }) { $st["Drive $($v.DriveLetter):"] = '{0:N0} GB free of {1:N0} GB ({2})' -f ($v.SizeRemaining / 1GB), ($v.Size / 1GB), $v.FileSystem }
+        $sec.Storage = $st
+    } catch { }
+    try {
+        $n = [ordered]@{}
+        foreach ($a in Get-NetAdapter -Physical -ErrorAction Stop | Where-Object Status -eq 'Up') {
+            $ip = Get-NetIPConfiguration -InterfaceIndex $a.ifIndex -ErrorAction SilentlyContinue
+            $n[$a.Name] = "$($a.InterfaceDescription), $($a.LinkSpeed)"
+            $n["$($a.Name) address"] = "IP $(@($ip.IPv4Address.IPAddress) -join ', '), gateway $($ip.IPv4DefaultGateway.NextHop), DNS $(@($ip.DNSServer | Where-Object AddressFamily -eq 2 | ForEach-Object ServerAddresses) -join ', ')"
+            $n["$($a.Name) MAC"] = $a.MacAddress
+        }
+        $sec.Network = $n
+    } catch { }
+    try { $au = [ordered]@{}; $i = 0; foreach ($s in Get-CimInstance Win32_SoundDevice) { $au["Device $((++$i))"] = $s.Name }; if ($au.Count) { $sec.Audio = $au } } catch { }
+    try { $b = Get-CimInstance Win32_Battery | Select-Object -First 1; if ($b) { $sec.Battery = [ordered]@{ Charge = "$($b.EstimatedChargeRemaining)%"; Status = $(if ($b.BatteryStatus -eq 2) { 'Plugged in' } else { 'On battery' }) } } } catch { }
+    $sec | ConvertTo-Json -Depth 4 -Compress
 }
 # internet speed test against Cloudflare's public speed endpoints; returns JSON or "ERR: ..."
 $SpeedWork = {
@@ -1046,6 +1340,37 @@ $Xaml = @'
       </ControlTemplate></Setter.Value></Setter>
     </Style>
 
+    <Style TargetType="Slider">
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="IsMoveToPointEnabled" Value="True"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Slider">
+        <Grid Height="22" Background="Transparent">
+          <Border Height="4" CornerRadius="2" Background="#2A1015" VerticalAlignment="Center"/>
+          <Track x:Name="PART_Track">
+            <Track.DecreaseRepeatButton><RepeatButton Command="Slider.DecreaseLarge" Focusable="False"><RepeatButton.Template><ControlTemplate><Border Height="4" CornerRadius="2" VerticalAlignment="Center" Background="{StaticResource AccentBrush}"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton>
+            <Track.IncreaseRepeatButton><RepeatButton Command="Slider.IncreaseLarge" Focusable="False"><RepeatButton.Template><ControlTemplate><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.IncreaseRepeatButton>
+            <Track.Thumb><Thumb><Thumb.Template><ControlTemplate><Ellipse Width="16" Height="16" Fill="White" Effect="{StaticResource Glow}"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+          </Track>
+        </Grid>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="Rows" TargetType="ListBox">
+      <Setter Property="Background" Value="#0C0708"/><Setter Property="BorderBrush" Value="#2E1218"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Foreground" Value="#F0E6E8"/>
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/><Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBox">
+        <Border CornerRadius="12" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="4">
+          <ScrollViewer Focusable="False" CanContentScroll="True" HorizontalScrollBarVisibility="Disabled"><ItemsPresenter/></ScrollViewer></Border>
+      </ControlTemplate></Setter.Value></Setter>
+      <Setter Property="ItemContainerStyle"><Setter.Value><Style TargetType="ListBoxItem">
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Foreground" Value="#F0E6E8"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+          <Border x:Name="Bd" CornerRadius="8" Padding="10,5" Background="Transparent"><ContentPresenter/></Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#1E0B10"/></Trigger>
+            <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="Background" Value="#4A0F1D"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+      </Style></Setter.Value></Setter>
+    </Style>
     <Style TargetType="ScrollBar">
       <Setter Property="Width" Value="8"/><Setter Property="MinWidth" Value="8"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
@@ -1090,15 +1415,17 @@ $Xaml = @'
     <ScrollViewer Grid.Row="1" Margin="0,10,0,34" VerticalScrollBarVisibility="Auto"><StackPanel>
       <TextBlock Text="OPTIMIZE" Style="{StaticResource Label}" Margin="26,0,0,8"/>
       <RadioButton x:Name="NavDash"  Style="{StaticResource Nav}" Tag="&#xE80F;" Content="Dashboard" IsChecked="True"/>
+      <RadioButton x:Name="NavProfiles" Style="{StaticResource Nav}" Tag="&#xE8FD;" Content="Game Profiles"/>
       <RadioButton x:Name="NavMon"   Style="{StaticResource Nav}" Tag="&#xE7F4;" Content="Monitor"/>
       <RadioButton x:Name="NavPerf"  Style="{StaticResource Nav}" Tag="&#xEC4A;" Content="FPS &amp; Performance"/>
-      <RadioButton x:Name="NavDisplay" Style="{StaticResource Nav}" Tag="&#xE7F8;" Content="Display"/><RadioButton x:Name="NavInput" Style="{StaticResource Nav}" Tag="&#xE962;" Content="Input &amp; Latency"/>
+      <RadioButton x:Name="NavDisplay" Style="{StaticResource Nav}" Tag="&#xE7F8;" Content="Display"/><RadioButton x:Name="NavColor" Style="{StaticResource Nav}" Tag="&#xE790;" Content="Color &amp; Quality"/><RadioButton x:Name="NavInput" Style="{StaticResource Nav}" Tag="&#xE962;" Content="Input &amp; Latency"/>
       <RadioButton x:Name="NavNet"   Style="{StaticResource Nav}" Tag="&#xE968;" Content="Network &amp; Wi-Fi"/><RadioButton x:Name="NavPad" Style="{StaticResource Nav}" Tag="&#xE7FC;" Content="Controller"/>
       <RadioButton x:Name="NavPriv"  Style="{StaticResource Nav}" Tag="&#xE72E;" Content="Privacy &amp; Bloat"/>
       <RadioButton x:Name="NavWin"   Style="{StaticResource Nav}" Tag="&#xE770;" Content="Windows &amp; QoL"/>
       <TextBlock Text="TOOLS" Style="{StaticResource Label}" Margin="26,18,0,8"/>
       <RadioButton x:Name="NavClean" Style="{StaticResource Nav}" Tag="&#xE74D;" Content="Cleaner"/>
       <RadioButton x:Name="NavFixer" Style="{StaticResource Nav}" Tag="&#xE90F;" Content="Fixer"/>
+      <RadioButton x:Name="NavTasks" Style="{StaticResource Nav}" Tag="&#xE950;" Content="Task Manager"/>
       <RadioButton x:Name="NavApps"  Style="{StaticResource Nav}" Tag="&#xE895;" Content="Apps &amp; Updates"/><RadioButton x:Name="NavStart" Style="{StaticResource Nav}" Tag="&#xE7E8;" Content="Startup Apps"/>
       <RadioButton x:Name="NavBoost" Style="{StaticResource Nav}" Tag="&#xE945;" Content="Game Boost"/>
       <RadioButton x:Name="NavDebloat" Style="{StaticResource Nav}" Tag="&#xE7B8;" Content="Debloat Apps"/>
@@ -1183,8 +1510,9 @@ $Xaml = @'
 
           <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
-            <Border Style="{StaticResource Card}" Margin="0,0,6,10"><StackPanel>
-              <TextBlock Text="SYSTEM" Style="{StaticResource Label}" Margin="0,0,0,10"/>
+            <Border x:Name="CardSys" Style="{StaticResource Card}" Margin="0,0,6,10" Cursor="Hand" ToolTip="Click for full system details"><StackPanel>
+              <Grid Margin="0,0,0,10"><TextBlock Text="SYSTEM" Style="{StaticResource Label}"/>
+                <TextBlock Text="View all details &#x203A;" Foreground="#FF4A62" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Right"/></Grid>
               <StackPanel x:Name="SysInfo"/>
             </StackPanel></Border>
             <Border Grid.Column="1" Style="{StaticResource Card}" Margin="6,0,0,10"><StackPanel>
@@ -1310,6 +1638,20 @@ $Xaml = @'
           <TextBlock Text="Monitor" Style="{StaticResource H1}"/>
           <TextBlock Text="Live CPU, GPU, memory and temperatures over the last 2 minutes, plus driver and Windows Update checks." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
           <UniformGrid x:Name="MonGrid" Columns="3" Margin="0,0,-10,0"/>
+          <TextBlock Text="FANS &amp; COOLING" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}"><Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,20,0">
+              <TextBlock Text="GPU FAN" Style="{StaticResource Label}"/>
+              <TextBlock x:Name="TxtFanGpu" Text="--" FontSize="26" FontWeight="Bold" Effect="{StaticResource GlowText}"/>
+              <TextBlock Style="{StaticResource Small}" Margin="0,4,0,0" Text="CPU and case fans are run by your motherboard, and Windows has no way to set their speed on its own. For custom fan curves on every fan, use the free FanControl app or your BIOS fan settings. GPU fan curves are set in MSI Afterburner. The switch below makes Windows spin fans up before it slows your CPU."/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+              <Button x:Name="BtnFanControl" Content="Get FanControl (all fans)" Style="{StaticResource Btn}" Margin="0,0,0,8"/>
+              <Button x:Name="BtnAfterburner" Content="Get MSI Afterburner (GPU fan)" Style="{StaticResource Ghost}" Margin="0"/>
+            </StackPanel>
+          </Grid></Border>
+          <StackPanel x:Name="ListFan"/>
           <TextBlock Text="DRIVERS &amp; UPDATES" Style="{StaticResource H2}"/>
           <Border Style="{StaticResource Card}"><StackPanel>
             <Grid>
@@ -1333,6 +1675,137 @@ $Xaml = @'
           <TextBlock Text="One-click repairs for common Windows problems. Run one fix at a time; the result shows in the log." Style="{StaticResource Sub}" Margin="0,4,0,14"/>
           <TextBox x:Name="TxtFixOut" Style="{StaticResource Log}" Height="120" Margin="0,0,0,14" Text="Pick a fix below."/>
           <StackPanel x:Name="FixList"/>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- GAME PROFILES -->
+      <ScrollViewer x:Name="PageProfiles" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,6,32,28">
+          <TextBlock Text="Game Profiles" Style="{StaticResource H1}"/>
+          <TextBlock Text="One click sets your Ethernet and Wi-Fi drivers, NVIDIA graphics driver and Windows game settings for how you play. Switching undoes what the last profile changed, and every change is backed up." Style="{StaticResource Sub}" Margin="0,4,0,8"/>
+          <TextBlock x:Name="TxtProfHw" Style="{StaticResource Small}" Margin="0,0,0,14"/>
+          <StackPanel x:Name="ProfileList"/>
+          <Border Style="{StaticResource Card}" Background="#1A0B0E" BorderBrush="#3D1A20"><TextBlock Style="{StaticResource Small}" Foreground="#E5A9B1"
+            Text="Each setting a profile uses also has its own switch on the Network, FPS &amp; Performance and Display pages, so you can fine-tune after picking a profile. Settings your PC has no hardware for (for example Wi-Fi on a desktop) are skipped."/></Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- COLOR & QUALITY -->
+      <ScrollViewer x:Name="PageColor" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,6,32,28">
+          <TextBlock Text="Color &amp; Quality" Style="{StaticResource H1}"/>
+          <TextBlock Text="Change your screen's colors and resolution and see it live. Every change goes back by itself after 15 seconds unless you click Keep, so you can never get stuck with a bad picture." Style="{StaticResource Sub}" Margin="0,4,0,14"/>
+          <Border x:Name="KeepBar" Visibility="Collapsed" CornerRadius="12" Padding="18,12" Margin="0,0,0,12" Background="#3A0F19" BorderBrush="#FF2E4A" BorderThickness="1" Effect="{StaticResource Glow}"><Grid>
+            <TextBlock x:Name="TxtKeep" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="White" Margin="0,0,200,0" TextWrapping="Wrap"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"><Button x:Name="BtnKeep" Content="Keep" Style="{StaticResource Btn}"/><Button x:Name="BtnRevert" Content="Revert" Style="{StaticResource Ghost}" Margin="0"/></StackPanel>
+          </Grid></Border>
+          <TextBlock Text="PRESETS" Style="{StaticResource H2}" Margin="2,0,0,10"/>
+          <WrapPanel x:Name="PresetPanel" Margin="0,0,0,8"/>
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <Border Style="{StaticResource Card}" Margin="0,0,6,10"><StackPanel>
+              <TextBlock Text="COLOR" Style="{StaticResource Label}" Margin="0,0,0,4"/>
+              <Grid Margin="0,8,0,0"><TextBlock Text="Digital vibrance (saturation)"/><TextBlock x:Name="ValVib" HorizontalAlignment="Right" Foreground="#FF4A62" FontWeight="SemiBold"/></Grid>
+              <Slider x:Name="SlVib" Minimum="50" Maximum="100" Value="50" SmallChange="1" LargeChange="5" IsSnapToTickEnabled="True" TickFrequency="1"/>
+              <Grid Margin="0,8,0,0"><TextBlock Text="Brightness"/><TextBlock x:Name="ValBright" HorizontalAlignment="Right" Foreground="#FF4A62" FontWeight="SemiBold"/></Grid>
+              <Slider x:Name="SlBright" Minimum="-30" Maximum="30" Value="0" SmallChange="1" LargeChange="5" IsSnapToTickEnabled="True" TickFrequency="1"/>
+              <Grid Margin="0,8,0,0"><TextBlock Text="Contrast"/><TextBlock x:Name="ValContrast" HorizontalAlignment="Right" Foreground="#FF4A62" FontWeight="SemiBold"/></Grid>
+              <Slider x:Name="SlContrast" Minimum="-30" Maximum="30" Value="0" SmallChange="1" LargeChange="5" IsSnapToTickEnabled="True" TickFrequency="1"/>
+              <Grid Margin="0,8,0,0"><TextBlock Text="Gamma (shadow detail)"/><TextBlock x:Name="ValGamma" HorizontalAlignment="Right" Foreground="#FF4A62" FontWeight="SemiBold"/></Grid>
+              <Slider x:Name="SlGamma" Minimum="60" Maximum="180" Value="100" SmallChange="1" LargeChange="10" IsSnapToTickEnabled="True" TickFrequency="1"/>
+              <Grid Margin="0,8,0,0"><TextBlock Text="Color temperature (warm - cool)"/><TextBlock x:Name="ValTemp" HorizontalAlignment="Right" Foreground="#FF4A62" FontWeight="SemiBold"/></Grid>
+              <Slider x:Name="SlTemp" Minimum="-50" Maximum="50" Value="0" SmallChange="1" LargeChange="5" IsSnapToTickEnabled="True" TickFrequency="1"/>
+              <TextBlock x:Name="TxtColorNote" Style="{StaticResource Small}" Margin="0,10,0,0"/>
+            </StackPanel></Border>
+            <Border Grid.Column="1" Style="{StaticResource Card}" Margin="6,0,0,10"><StackPanel>
+              <TextBlock Text="PREVIEW" Style="{StaticResource Label}" Margin="0,0,0,10"/>
+              <Border Height="46" CornerRadius="8"><Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                <GradientStop Color="#FF0000" Offset="0"/><GradientStop Color="#FFFF00" Offset="0.17"/><GradientStop Color="#00FF00" Offset="0.33"/><GradientStop Color="#00FFFF" Offset="0.5"/>
+                <GradientStop Color="#0000FF" Offset="0.67"/><GradientStop Color="#FF00FF" Offset="0.83"/><GradientStop Color="#FF0000" Offset="1"/></LinearGradientBrush></Border.Background></Border>
+              <UniformGrid Columns="5" Height="58" Margin="0,8,0,0">
+                <Border Background="#E0AC69" CornerRadius="8" Margin="0,0,4,0"><TextBlock Text="Skin" Foreground="#3A2412" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Bottom" Margin="6,0,0,4"/></Border>
+                <Border Background="#4A90E2" CornerRadius="8" Margin="2,0"><TextBlock Text="Sky" Foreground="White" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Bottom" Margin="6,0,0,4"/></Border>
+                <Border Background="#3FA34D" CornerRadius="8" Margin="2,0"><TextBlock Text="Grass" Foreground="White" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Bottom" Margin="6,0,0,4"/></Border>
+                <Border Background="#FF6B35" CornerRadius="8" Margin="2,0"><TextBlock Text="Sunset" Foreground="White" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Bottom" Margin="6,0,0,4"/></Border>
+                <Border Background="#C81E3A" CornerRadius="8" Margin="4,0,0,0"><TextBlock Text="Enemy" Foreground="White" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Bottom" Margin="6,0,0,4"/></Border>
+              </UniformGrid>
+              <TextBlock Text="Grayscale" Style="{StaticResource Small}" Margin="0,10,0,4"/>
+              <UniformGrid Columns="11" Height="26">
+                <Rectangle Fill="#000000"/><Rectangle Fill="#1A1A1A"/><Rectangle Fill="#333333"/><Rectangle Fill="#4D4D4D"/><Rectangle Fill="#666666"/><Rectangle Fill="#808080"/>
+                <Rectangle Fill="#999999"/><Rectangle Fill="#B3B3B3"/><Rectangle Fill="#CCCCCC"/><Rectangle Fill="#E6E6E6"/><Rectangle Fill="#FFFFFF"/>
+              </UniformGrid>
+              <TextBlock Text="Shadow detail: you should just see all 6 steps (enemies hiding in dark corners)" Style="{StaticResource Small}" Margin="0,10,0,4"/>
+              <UniformGrid Columns="6" Height="30">
+                <Rectangle Fill="#000000"/><Rectangle Fill="#060606"/><Rectangle Fill="#0C0C0C"/><Rectangle Fill="#131313"/><Rectangle Fill="#1A1A1A"/><Rectangle Fill="#222222"/>
+              </UniformGrid>
+            </StackPanel></Border>
+          </Grid>
+          <TextBlock Text="RESOLUTION &amp; REFRESH RATE" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}"><Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="260"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <ListBox x:Name="ModeList" Style="{StaticResource Rows}" Height="200"/>
+            <StackPanel Grid.Column="1" Margin="20,0,0,0">
+              <TextBlock Text="CURRENT" Style="{StaticResource Label}"/>
+              <TextBlock x:Name="TxtModeCur" FontSize="22" FontWeight="SemiBold" Effect="{StaticResource GlowText}"/>
+              <TextBlock Style="{StaticResource Small}" Margin="0,6,0,12" Text="Pick a mode on the left and click Apply. Lower resolution = more FPS but a softer picture; the highest refresh rate is smoothest. If the screen goes black, just wait: it comes back in 15 seconds."/>
+              <WrapPanel>
+                <Button x:Name="BtnModeApply" Content="Apply mode" Style="{StaticResource Btn}" Margin="0,0,8,8"/>
+                <Button x:Name="BtnHdr" Content="HDR settings" Style="{StaticResource Ghost}" Margin="0,0,8,8"/>
+                <Button x:Name="BtnScaling" Content="Scaling (text size)" Style="{StaticResource Ghost}" Margin="0,0,8,8"/>
+                <Button x:Name="BtnNight" Content="Night light" Style="{StaticResource Ghost}" Margin="0,0,0,8"/>
+              </WrapPanel>
+            </StackPanel>
+          </Grid></Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- TASK MANAGER -->
+      <Grid x:Name="PageTasks" Visibility="Collapsed" Margin="32,6,32,14">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+        <StackPanel><TextBlock Text="Task Manager" Style="{StaticResource H1}"/>
+          <TextBlock x:Name="TxtTaskSub" Style="{StaticResource Sub}" Text="Everything running on your PC, updated every 2 seconds. End what you don't need before gaming."/></StackPanel>
+        <Grid Grid.Row="1" Margin="0,14,0,10">
+          <Grid Width="280" HorizontalAlignment="Left">
+            <TextBox x:Name="TxtTaskSearch" Height="34" Padding="34,0,10,0"/>
+            <TextBlock Text="&#xE721;" FontFamily="{StaticResource Icons}" Foreground="#77777F" Margin="12,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+            <TextBlock x:Name="TxtTaskHint" Text="Search name or PID..." Foreground="#5E5E66" Margin="35,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+          </Grid>
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <TextBlock Text="SORT" Style="{StaticResource Label}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+            <Button x:Name="BtnSortCpu" Tag="Cpu" Content="CPU" Style="{StaticResource Btn}" Padding="14,7"/>
+            <Button x:Name="BtnSortMem" Tag="Mem" Content="Memory" Style="{StaticResource Ghost}" Padding="14,7"/>
+            <Button x:Name="BtnSortName" Tag="Name" Content="Name" Style="{StaticResource Ghost}" Padding="14,7" Margin="0"/>
+          </StackPanel>
+        </Grid>
+        <Grid Grid.Row="2" Margin="19,0,23,6">
+          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="80"/><ColumnDefinition Width="80"/><ColumnDefinition Width="100"/><ColumnDefinition Width="160"/></Grid.ColumnDefinitions>
+          <TextBlock Text="NAME" Style="{StaticResource Label}"/><TextBlock Grid.Column="1" Text="PID" Style="{StaticResource Label}"/>
+          <TextBlock Grid.Column="2" Text="CPU" Style="{StaticResource Label}"/><TextBlock Grid.Column="3" Text="MEMORY" Style="{StaticResource Label}"/>
+        </Grid>
+        <ListBox x:Name="TaskList" Grid.Row="3" Style="{StaticResource Rows}">
+          <ListBox.ItemTemplate><DataTemplate><Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="80"/><ColumnDefinition Width="80"/><ColumnDefinition Width="100"/><ColumnDefinition Width="160"/></Grid.ColumnDefinitions>
+            <TextBlock Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" Margin="0,0,10,0"/>
+            <TextBlock Grid.Column="1" Text="{Binding Id}" Foreground="#A8979A" VerticalAlignment="Center"/>
+            <TextBlock Grid.Column="2" Text="{Binding CpuText}" VerticalAlignment="Center"/>
+            <TextBlock Grid.Column="3" Text="{Binding MemText}" VerticalAlignment="Center"/>
+            <StackPanel Grid.Column="4" Orientation="Horizontal" HorizontalAlignment="Right">
+              <Button Content="End" Tag="{Binding}" Style="{StaticResource Ghost}" Padding="12,4" Margin="0,0,6,0" ToolTip="End this process"/>
+              <Button Content="End all" Tag="{Binding Name}" Style="{StaticResource Danger}" Padding="10,4" Margin="0" ToolTip="End every process with this name"/>
+            </StackPanel>
+          </Grid></DataTemplate></ListBox.ItemTemplate>
+        </ListBox>
+      </Grid>
+
+      <!-- SYSTEM DETAILS (opened from the dashboard's System card) -->
+      <ScrollViewer x:Name="PageSys" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,6,32,28">
+          <Grid><StackPanel Margin="0,0,220,0"><TextBlock Text="System details" Style="{StaticResource H1}"/>
+            <TextBlock Text="Everything about your PC's hardware, drivers and Windows." Style="{StaticResource Sub}"/></StackPanel>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+              <Button x:Name="BtnSysCopy" Content="Copy all" Style="{StaticResource Ghost}"/>
+              <Button x:Name="BtnSysBack" Content="Back" Style="{StaticResource Btn}" Margin="0"/></StackPanel></Grid>
+          <StackPanel x:Name="SysDetail" Margin="0,16,0,0"/>
         </StackPanel>
       </ScrollViewer>
 
@@ -1459,7 +1932,8 @@ $Xaml = @'
               <TextBlock Text="LEFT STICK" Style="{StaticResource Label}" HorizontalAlignment="Center" Margin="0,0,0,8"/>
               <Border Width="132" Height="132" CornerRadius="66" Background="#0C0C0E" BorderBrush="#2E2E33" BorderThickness="1"><Canvas Width="130" Height="130">
                 <Line X1="65" Y1="8" X2="65" Y2="122" Stroke="#1E1E22"/><Line X1="8" Y1="65" X2="122" Y2="65" Stroke="#1E1E22"/>
-                <Ellipse x:Name="DotL" Width="16" Height="16" Canvas.Left="57" Canvas.Top="57" Fill="#FF2E4A"><Ellipse.Effect><DropShadowEffect Color="#FF2E4A" BlurRadius="12" ShadowDepth="0"/></Ellipse.Effect></Ellipse>
+                <Ellipse x:Name="DzL" Stroke="#FF4A62" StrokeThickness="1.5" StrokeDashArray="3 2" Fill="#22FF2E4A"/>
+                <Ellipse x:Name="DotL" Width="8" Height="8" Canvas.Left="61" Canvas.Top="61" Fill="#FF2E4A"><Ellipse.Effect><DropShadowEffect Color="#FF2E4A" BlurRadius="12" ShadowDepth="0"/></Ellipse.Effect></Ellipse>
               </Canvas></Border>
               <TextBlock x:Name="TxtDriftL" Style="{StaticResource Small}" HorizontalAlignment="Center" Margin="0,8,0,0"/>
             </StackPanel>
@@ -1467,7 +1941,8 @@ $Xaml = @'
               <TextBlock Text="RIGHT STICK" Style="{StaticResource Label}" HorizontalAlignment="Center" Margin="0,0,0,8"/>
               <Border Width="132" Height="132" CornerRadius="66" Background="#0C0C0E" BorderBrush="#2E2E33" BorderThickness="1"><Canvas Width="130" Height="130">
                 <Line X1="65" Y1="8" X2="65" Y2="122" Stroke="#1E1E22"/><Line X1="8" Y1="65" X2="122" Y2="65" Stroke="#1E1E22"/>
-                <Ellipse x:Name="DotR" Width="16" Height="16" Canvas.Left="57" Canvas.Top="57" Fill="#FF2E4A"><Ellipse.Effect><DropShadowEffect Color="#FF2E4A" BlurRadius="12" ShadowDepth="0"/></Ellipse.Effect></Ellipse>
+                <Ellipse x:Name="DzR" Stroke="#FF4A62" StrokeThickness="1.5" StrokeDashArray="3 2" Fill="#22FF2E4A"/>
+                <Ellipse x:Name="DotR" Width="8" Height="8" Canvas.Left="61" Canvas.Top="61" Fill="#FF2E4A"><Ellipse.Effect><DropShadowEffect Color="#FF2E4A" BlurRadius="12" ShadowDepth="0"/></Ellipse.Effect></Ellipse>
               </Canvas></Border>
               <TextBlock x:Name="TxtDriftR" Style="{StaticResource Small}" HorizontalAlignment="Center" Margin="0,8,0,0"/>
             </StackPanel>
@@ -1485,6 +1960,26 @@ $Xaml = @'
               <TextBlock x:Name="TxtPoll" Style="{StaticResource Small}" Margin="0,8,0,0" Text="Polling rate: move both sticks in circles while it measures (3 s)."/>
             </StackPanel>
           </Grid></Border>
+          <Border Style="{StaticResource Card}" Padding="22,18"><StackPanel>
+            <Grid><TextBlock Text="CONTROLLER" Style="{StaticResource Label}" VerticalAlignment="Center"/>
+              <StackPanel x:Name="PadSlots" Orientation="Horizontal" HorizontalAlignment="Right"/></Grid>
+            <TextBlock x:Name="TxtPadBattery" Style="{StaticResource Small}" Margin="0,6,0,0"/>
+            <Grid Margin="0,14,0,0"><TextBlock Text="Deadzone check" FontWeight="SemiBold"/><TextBlock x:Name="ValDz" HorizontalAlignment="Right" Foreground="#FF4A62" FontWeight="SemiBold"/></Grid>
+            <Slider x:Name="SlDz" Minimum="0" Maximum="30" Value="8" SmallChange="1" LargeChange="5" IsSnapToTickEnabled="True" TickFrequency="1" Margin="0,4,0,0"/>
+            <TextBlock x:Name="TxtDz" Style="{StaticResource Small}" Text="Set this to your game's stick deadzone. The red circle on each stick shows it: let go of the sticks, and the dot must rest inside the circle or the game will see drift."/>
+            <Grid Margin="0,14,0,0"><TextBlock Text="Vibration strength" FontWeight="SemiBold"/><TextBlock x:Name="ValRumble" HorizontalAlignment="Right" Foreground="#FF4A62" FontWeight="SemiBold"/></Grid>
+            <Slider x:Name="SlRumble" Minimum="10" Maximum="100" Value="70" SmallChange="5" LargeChange="10" Margin="0,4,0,8"/>
+            <WrapPanel>
+              <Button x:Name="BtnRumbleL" Content="Test left motor (heavy)" Style="{StaticResource Ghost}" Margin="0,0,8,0"/>
+              <Button x:Name="BtnRumbleR" Content="Test right motor (light)" Style="{StaticResource Ghost}" Margin="0,0,8,0"/>
+              <Button x:Name="BtnRumbleWave" Content="Test both (pulse)" Style="{StaticResource Ghost}" Margin="0"/>
+            </WrapPanel>
+            <WrapPanel Margin="0,12,0,0">
+              <Button x:Name="BtnJoyCpl" Content="Windows game controller settings" Style="{StaticResource Ghost}" Margin="0,0,8,0"/>
+              <Button x:Name="BtnBtSettings" Content="Bluetooth devices" Style="{StaticResource Ghost}" Margin="0,0,8,0"/>
+              <Button x:Name="BtnSteamInput" Content="PlayStation / Switch pads: get DS4Windows" Style="{StaticResource Ghost}" Margin="0"/>
+            </WrapPanel>
+          </StackPanel></Border>
           <StackPanel x:Name="ListPad"/>
           <Border Style="{StaticResource Card}" Background="#1A0B0E" BorderBrush="#3D1A20"><Grid>
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -1584,7 +2079,7 @@ foreach ($node in $xml.SelectNodes('//*[@*[local-name()="Name"]]')) {
     if ($el) { $ui[$n] = $el }
 }
 
-$TagColors = @{ Recommended = '#3A0D14', '#FF7A8C'; Advanced = '#3A2A12', '#FFB648'; Restart = '#232327', '#D6D6DC'; 'Sign out' = '#232327', '#D6D6DC'; Default = '#1E1E22', '#A0A0A8' }
+$TagColors = @{ Recommended = '#3A0D14', '#FF7A8C'; Active = '#FF2E4A', '#FFFFFF'; Advanced = '#3A2A12', '#FFB648'; Restart = '#232327', '#D6D6DC'; 'Sign out' = '#232327', '#D6D6DC'; Default = '#1E1E22', '#A0A0A8' }
 function ConvertTo-XmlText($s) { [Security.SecurityElement]::Escape("$s") }
 
 function New-Card([string]$Title, [string]$Desc, [string[]]$Tags, $Control) {
@@ -1685,9 +2180,9 @@ foreach ($t in $Tweaks) {
 function Update-Search([string]$Q) {
     $Q = $Q.Trim()
     $ui.TxtSearchHint.Visibility = if ($ui.TxtSearch.Text) { 'Collapsed' } else { 'Visible' }
-    foreach ($cat in 'Perf', 'Display', 'Input', 'Net', 'Pad', 'Priv', 'Win') { $ui["List$cat"].Children.Clear() }
+    foreach ($cat in 'Perf', 'Display', 'Input', 'Net', 'Pad', 'Priv', 'Win', 'Fan') { $ui["List$cat"].Children.Clear() }
     $ui.SearchList.Children.Clear()
-    foreach ($p in $Pages.Values) { $ui[$p].Visibility = 'Collapsed' }
+    foreach ($p in @($Pages.Values) + 'PageSys') { $ui[$p].Visibility = 'Collapsed' }
     if (-not $Q) {
         foreach ($c in $Cards) { [void]$ui["List$($c.T.Cat)"].Children.Add($c.Card) }
         $ui.PageSearch.Visibility = 'Collapsed'
@@ -1822,9 +2317,62 @@ function Invoke-TweakSet($Set) {
     } else { Set-Status $msg }
 }
 
+# ---------------------------------------------------------------- game profiles: sets of catalogue tweaks (so each keeps its backup and Undo)
+$Profiles = [ordered]@{
+    Competitive = @{ Title = 'Competitive (lowest latency)'; Tag = 'Shooters, esports'
+        Desc = 'Everything for the lowest, steadiest ping and input delay: Ethernet and Wi-Fi power saving, interrupt moderation, flow control and offloads off, Wi-Fi roaming off, NVIDIA max performance + low latency + fast textures, Game Mode and GPU scheduling on.'
+        On = 'ethpower', 'ethintmod', 'ethflow', 'ethlso', 'wifiplan', 'wifipsave', 'wifiroam', 'wifiband', 'wifithrough', 'nagle', 'netthrottle', 'dosvc', 'nvpower', 'nvlatency', 'nvtexture', 'gamemode', 'gamedvr', 'hags' }
+    Balanced = @{ Title = 'Balanced'; Tag = 'Most games'
+        Desc = 'The safe wins with no downsides: network power saving off, 5 GHz Wi-Fi, no update uploads, NVIDIA max performance + low latency, Game Mode on. Big downloads stay full speed.'
+        On = 'ethpower', 'wifiplan', 'wifipsave', 'wifiband', 'netthrottle', 'dosvc', 'nvpower', 'nvlatency', 'gamemode', 'gamedvr' }
+    Streaming = @{ Title = 'Streaming & downloads'; Tag = 'OBS, Discord, big downloads'
+        Desc = 'Steady connection with full upload and download speed: power saving off but offloads and interrupt moderation kept on (they help throughput), NVIDIA max performance, Game DVR left alone so recording works.'
+        On = 'ethpower', 'wifiplan', 'wifipsave', 'wifiband', 'dosvc', 'nvpower', 'gamemode' }
+}
+$ProfileIds = @($Profiles.Values | ForEach-Object { $_.On } | Select-Object -Unique)
+$ProfileFile = Join-Path $DataDir 'profile.txt'
+function Test-Applicable($t) {   # skip what this PC has no hardware for, instead of reporting it as a failure
+    if ($t.Nic) { return [bool]@(Get-NicMatches $t).Count }
+    if ($t.Nv) { return $NvOk }
+    $true
+}
+function Invoke-Profile([string]$Name) {
+    $on = if ($Name -eq 'Default') { @() } else { $Profiles[$Name].On }
+    $b = Read-Backup
+    $off = @($Tweaks | Where-Object { $ProfileIds -contains $_.Id -and $on -notcontains $_.Id -and $b.ContainsKey($_.Id) })
+    $set = @($Tweaks | Where-Object { $on -contains $_.Id } | Where-Object { Test-Applicable $_ })
+    $label = if ($Name -eq 'Default') { 'Windows default' } else { $Profiles[$Name].Title }
+    $q = "Switch to the $label profile?`n`n$($set.Count) setting(s) will be turned on and $($off.Count) put back to how they were." +
+         "`n`nYour network connection drops for a few seconds while adapter settings change."
+    if ([Windows.MessageBox]::Show($q, $AppName, 'YesNo', 'Question') -ne 'Yes') { return }
+    $fail = @(); foreach ($t in $off) { try { Undo-Tweak $t } catch { $fail += "$($t.Title): $($_.Exception.Message)" } }
+    Invoke-TweakSet $set
+    if ($fail) { [void][Windows.MessageBox]::Show(($fail -join "`n`n"), $AppName, 'OK', 'Warning') }
+    New-Item $DataDir -ItemType Directory -Force | Out-Null; Set-Content $ProfileFile $Name
+    Show-Profiles
+}
+function Show-Profiles {
+    $cur = if (Test-Path $ProfileFile) { (Get-Content $ProfileFile -Raw).Trim() } else { 'Default' }
+    $nics = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object Status -ne 'Not Present')
+    $eth = @($nics | Where-Object NdisPhysicalMedium -eq 14 | ForEach-Object InterfaceDescription); $wifi = @($nics | Where-Object NdisPhysicalMedium -eq 9 | ForEach-Object InterfaceDescription)
+    $ui.TxtProfHw.Text = "Ethernet: $(if ($eth) { $eth -join ', ' } else { 'none' })   |   Wi-Fi: $(if ($wifi) { $wifi -join ', ' } else { 'none' })   |   Graphics driver: $(if ($NvOk) { 'NVIDIA (driver settings available)' } else { 'not NVIDIA (driver settings skipped)' })"
+    $ui.ProfileList.Children.Clear()
+    foreach ($k in @($Profiles.Keys) + 'Default') {
+        $p = if ($k -eq 'Default') { @{ Title = 'Windows default'; Tag = 'Undo profiles'; Desc = 'Puts back every setting a profile changed, exactly as it was before Hype Tweaks touched it.' } } else { $Profiles[$k] }
+        $btn = New-Object Windows.Controls.Button
+        $btn.Style = $Window.FindResource($(if ($k -eq $cur) { 'Ghost' } else { 'Btn' })); $btn.Margin = '0'; $btn.Tag = $k
+        $btn.Content = if ($k -eq $cur) { 'Active' } else { 'Use this profile' }
+        $btn.Add_Click({ Invoke-Profile $this.Tag })
+        $tags = @($p.Tag); if ($k -eq $cur) { $tags += 'Active' }
+        $card = New-Card $p.Title $p.Desc $tags $btn
+        if ($k -eq $cur) { $card.FindName('Strip').Visibility = 'Visible' }
+        [void]$ui.ProfileList.Children.Add($card)
+    }
+}
+
 # ---------------------------------------------------------------- dashboard
-function Add-InfoRow($Panel, $Label, $Value) {
-    $x = "<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Margin='0,0,0,7'><Grid.ColumnDefinitions><ColumnDefinition Width='92'/><ColumnDefinition/></Grid.ColumnDefinitions>" +
+function Add-InfoRow($Panel, $Label, $Value, [int]$LabelWidth = 92) {
+    $x = "<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Margin='0,0,0,7'><Grid.ColumnDefinitions><ColumnDefinition Width='$LabelWidth'/><ColumnDefinition/></Grid.ColumnDefinitions>" +
          "<TextBlock Text='$(ConvertTo-XmlText $Label)' Foreground='#77777F' FontSize='12.5'/><TextBlock Grid.Column='1' Text='$(ConvertTo-XmlText $Value)' TextWrapping='Wrap' FontSize='12.5'/></Grid>"
     [void]$Panel.Children.Add([Windows.Markup.XamlReader]::Parse($x))
 }
@@ -1939,6 +2487,7 @@ function Update-Sensors([double]$Cpu, [double]$RamPct, [string]$RamText) {
         $pct = if ($VramTotal) { 100 * $vr / $VramTotal } else { $null }
         Push-Mon 'Vram' $pct ('{0:N1} GB' -f ($vr / 1GB)) $(if ($VramTotal) { 'of {0:N0} GB dedicated' -f ($VramTotal / 1GB) } else { 'dedicated in use' })
     } else { Push-Mon 'Vram' $null 'n/a' '' }
+    $ui.TxtFanGpu.Text = if ($null -ne $Sensors.GpuFan) { "$($Sensors.GpuFan)%$(if ($Sensors.GpuFan -eq 0) { '  (fans stop when the GPU is cool)' })" } else { 'n/a (shown for NVIDIA GPUs)' }
 }
 
 # ---------------------------------------------------------------- drivers & updates
@@ -2137,12 +2686,14 @@ $PadTimer = New-Object Windows.Threading.DispatcherTimer; $PadTimer.Interval = [
 $PadTimer.Add_Tick({
     if (-not $ui.PagePad.IsVisible) { $this.Stop(); return }   # only polls while the page is open
     $p = New-Object HT.Native+Pad
-    $script:PadIdx = [HT.Native]::FirstPad([ref]$p)
+    $script:PadIdx = if ($script:PadSlot -ge 0) { if ([HT.Native]::PadState($script:PadSlot, [ref]$p)) { $script:PadSlot } else { -1 } } else { [HT.Native]::FirstPad([ref]$p) }
+    if ((++$script:PadTick) % 30 -eq 1) { Show-PadBattery }
     $ui.TxtPadName.Text = if ($PadIdx -ge 0) { "Controller $($PadIdx + 1) connected" } else { 'No controller found. Plug in or pair an Xbox-compatible controller (PlayStation pads need Steam Input or DS4Windows).' }
     foreach ($s in @(@('L', $p.LX, $p.LY), @('R', $p.RX, $p.RY))) {
-        [Windows.Controls.Canvas]::SetLeft($ui["Dot$($s[0])"], 57 + 57 * $s[1] / 32768)
-        [Windows.Controls.Canvas]::SetTop($ui["Dot$($s[0])"], 57 - 57 * $s[2] / 32768)
-        $ui["TxtDrift$($s[0])"].Text = if ($PadIdx -ge 0) { 'Off-center: {0:N1}%' -f [math]::Min(100, [math]::Sqrt([double]$s[1] * $s[1] + [double]$s[2] * $s[2]) / 327.67) } else { '' }
+        [Windows.Controls.Canvas]::SetLeft($ui["Dot$($s[0])"], 61 + 57 * $s[1] / 32768)
+        [Windows.Controls.Canvas]::SetTop($ui["Dot$($s[0])"], 61 - 57 * $s[2] / 32768)
+        $off = [math]::Min(100, [math]::Sqrt([double]$s[1] * $s[1] + [double]$s[2] * $s[2]) / 327.67)
+        $ui["TxtDrift$($s[0])"].Text = if ($PadIdx -ge 0) { 'Off-center: {0:N1}%{1}' -f $off, $(if ($off -gt $ui.SlDz.Value) { '  (outside deadzone)' }) } else { '' }
     }
     $ui.BarLT.Value = $p.LT; $ui.BarRT.Value = $p.RT
     foreach ($n in $PadBits.Keys) {
@@ -2150,12 +2701,55 @@ $PadTimer.Add_Tick({
         if ($PadChips[$n].Tag -ne $on) { $PadChips[$n].Tag = $on; $PadChips[$n].Background = if ($on) { '#FF2E4A' } else { '#18181B' }; $PadChips[$n].Child.Foreground = if ($on) { 'White' } else { '#8A8A92' } }
     }
 })
-$ui.BtnRumble.Add_Click({
+# vibration: L = heavy (low-frequency) motor, R = light motor; Pulses > 1 toggles on/off every 150 ms
+function Start-Rumble([bool]$L, [bool]$R, [int]$Ms = 700, [int]$Pulses = 1) {
     if ($PadIdx -lt 0) { Set-Status 'No controller connected.' $true; return }
-    [HT.Native]::Rumble($PadIdx, 45000, 45000)
-    $t = New-Object Windows.Threading.DispatcherTimer; $t.Interval = [TimeSpan]::FromMilliseconds(700); $t.Tag = $PadIdx
-    $t.Add_Tick({ [HT.Native]::Rumble($this.Tag, 0, 0); $this.Stop() }); $t.Start()
-})
+    $v = [uint16](65535 * $ui.SlRumble.Value / 100)
+    [HT.Native]::Rumble($PadIdx, $(if ($L) { $v } else { 0 }), $(if ($R) { $v } else { 0 }))
+    $t = New-Object Windows.Threading.DispatcherTimer; $t.Interval = [TimeSpan]::FromMilliseconds($(if ($Pulses -gt 1) { 150 } else { $Ms }))
+    $t.Tag = @{ I = $PadIdx; Left = 2 * $Pulses - 1; L = $(if ($L) { $v } else { 0 }); R = $(if ($R) { $v } else { 0 }) }
+    $t.Add_Tick({
+        $g = $this.Tag; $g.Left--
+        if ($g.Left -le 0) { [HT.Native]::Rumble($g.I, 0, 0); $this.Stop(); return }
+        if ($g.Left % 2) { [HT.Native]::Rumble($g.I, 0, 0) } else { [HT.Native]::Rumble($g.I, $g.L, $g.R) }
+    }); $t.Start()
+}
+$ui.BtnRumble.Add_Click({ Start-Rumble $true $true })
+$ui.BtnRumbleL.Add_Click({ Start-Rumble $true $false })
+$ui.BtnRumbleR.Add_Click({ Start-Rumble $false $true })
+$ui.BtnRumbleWave.Add_Click({ Start-Rumble $true $true 0 4 })
+$ui.SlRumble.Add_ValueChanged({ $ui.ValRumble.Text = '{0:N0}%' -f $ui.SlRumble.Value })
+$ui.ValRumble.Text = '{0:N0}%' -f $ui.SlRumble.Value
+function Set-Deadzone {
+    $r = [math]::Max(1, 57 * $ui.SlDz.Value / 100)   # same scale as the dot: 57 px = full stick travel
+    foreach ($e in $ui.DzL, $ui.DzR) { $e.Width = 2 * $r; $e.Height = 2 * $r; [Windows.Controls.Canvas]::SetLeft($e, 65 - $r); [Windows.Controls.Canvas]::SetTop($e, 65 - $r) }
+    $ui.ValDz.Text = '{0:N0}%' -f $ui.SlDz.Value
+}
+$ui.SlDz.Add_ValueChanged({ Set-Deadzone }); Set-Deadzone
+$script:PadSlot = -1; $script:PadTick = 0
+function Show-PadSlots {
+    foreach ($b in $ui.PadSlots.Children) { $b.Style = $Window.FindResource($(if ([int]$b.Tag -eq $script:PadSlot) { 'Btn' } else { 'Ghost' })) }
+}
+foreach ($i in -1..3) {
+    $b = New-Object Windows.Controls.Button; $b.Tag = $i; $b.Padding = '12,5'; $b.Margin = '6,0,0,0'
+    $b.Content = if ($i -lt 0) { 'Auto' } else { "$($i + 1)" }
+    $b.ToolTip = if ($i -lt 0) { 'Use the first controller found' } else { "Use controller $($i + 1) (the light on Xbox controllers shows its number)" }
+    $b.Add_Click({ $script:PadSlot = [int]$this.Tag; Show-PadSlots })
+    [void]$ui.PadSlots.Children.Add($b)
+}
+Show-PadSlots
+function Show-PadBattery {
+    if ($PadIdx -lt 0) { $ui.TxtPadBattery.Text = 'Battery: no controller connected.'; return }
+    $b = [HT.Native]::PadBattery($PadIdx)
+    $ui.TxtPadBattery.Text = switch ($b[0]) {
+        1 { 'Battery: wired, no battery needed.' }
+        { $_ -in 2, 3 } { "Battery: $(@('empty - charge now', 'low', 'medium', 'full')[$b[1]]) ($(if ($b[0] -eq 2) { 'AA batteries' } else { 'rechargeable' }))" }
+        default { 'Battery: unknown (this controller does not report it).' }
+    }
+}
+$ui.BtnJoyCpl.Add_Click({ Start-Process 'joy.cpl' })
+$ui.BtnBtSettings.Add_Click({ Start-Process 'ms-settings:bluetooth' })
+$ui.BtnSteamInput.Add_Click({ Start-Process 'https://ryochan7.github.io/ds4windows-site/' })
 $ui.BtnPoll.Add_Click({
     if ($PadIdx -lt 0) { Set-Status 'No controller connected.' $true; return }
     $ui.BtnPoll.IsEnabled = $false; $ui.TxtPoll.Text = 'Measuring... keep moving both sticks in circles.'
@@ -2368,21 +2962,181 @@ function Show-License {
     $ui.LicBar.Value  = [math]::Min(100, 100 * $left.TotalSeconds / $t[3].TotalSeconds)
 }
 
+# ---------------------------------------------------------------- task manager
+$Tasks = New-Object HT.TaskList
+$ui.TaskList.ItemsSource = $Tasks.View
+$TaskTimer = New-Object Windows.Threading.DispatcherTimer; $TaskTimer.Interval = [TimeSpan]::FromSeconds(2)
+$TaskTimer.Add_Tick({
+    if (-not $ui.PageTasks.IsVisible) { $this.Stop(); return }   # only refreshes while the page is open
+    $Tasks.Refresh()
+    $ui.TxtTaskSub.Text = "$($Tasks.Rows.Count) processes running, updated every 2 seconds. End what you don't need before gaming."
+})
+$ui.TxtTaskSearch.Add_TextChanged({ $ui.TxtTaskHint.Visibility = if ($ui.TxtTaskSearch.Text) { 'Collapsed' } else { 'Visible' }; $Tasks.SetFilter($ui.TxtTaskSearch.Text) })
+foreach ($b in 'BtnSortCpu', 'BtnSortMem', 'BtnSortName') {
+    $ui[$b].Add_Click({
+        $Tasks.SortBy($this.Tag)
+        foreach ($x in 'BtnSortCpu', 'BtnSortMem', 'BtnSortName') { $ui[$x].Style = $Window.FindResource($(if ($ui[$x] -eq $this) { 'Btn' } else { 'Ghost' })) }
+    })
+}
+# ending these crashes or restarts Windows, so they are refused
+$CriticalProcs = 'System', 'Registry', 'smss', 'csrss', 'wininit', 'winlogon', 'services', 'lsass', 'LsaIso', 'svchost', 'dwm', 'fontdrvhost', 'MemCompression', 'Secure System', 'sihost'
+$ui.TaskList.AddHandler([Windows.Controls.Primitives.ButtonBase]::ClickEvent, [Windows.RoutedEventHandler]{
+    param($s, $e)
+    $b = $e.OriginalSource; if ($b -isnot [Windows.Controls.Button]) { return }
+    $one = $b.Tag -is [HT.ProcRow]
+    $name = if ($one) { $b.Tag.Name } else { "$($b.Tag)" }
+    if ($CriticalProcs -contains $name) { Set-Status "$name is a core part of Windows. Ending it would crash or restart your PC, so Hype Tweaks will not." $true; return }
+    $ids = @(if ($one) { $b.Tag.Id } else { Get-Process -Name $name -ErrorAction SilentlyContinue | ForEach-Object Id }) | Where-Object { $_ -ne $PID }
+    if (-not $ids) { Set-Status 'That is Hype Tweaks itself. Close it with the X instead.'; return }
+    $q = if ($one) { "End $name (PID $($ids[0]))?" } else { "End all $($ids.Count) processes named $name?" }
+    if ([Windows.MessageBox]::Show("$q`n`nAnything unsaved in it is lost.", $AppName, 'YesNo', 'Warning') -ne 'Yes') { return }
+    $fail = 0; foreach ($id in $ids) { try { Stop-Process -Id $id -Force -ErrorAction Stop } catch { $fail++ } }
+    Start-Sleep -Milliseconds 300; $Tasks.Refresh()
+    if ($fail) { Set-Status "Ended $($ids.Count - $fail) of $($ids.Count). Windows protects the rest (often antivirus or anti-cheat)." $true }
+    else { Set-Status "Ended $name$(if (-not $one) { " ($($ids.Count) processes)" })." }
+})
+
+# ---------------------------------------------------------------- color & quality
+$ColorFile = Join-Path $DataDir 'color.json'
+$ColorDefault = @{ Vib = 50; Bright = 0; Contrast = 0; Gamma = 100; Temp = 0 }
+$ColorPresets = [ordered]@{
+    'Default'      = $ColorDefault
+    'Vivid'        = @{ Vib = 75; Bright = 0; Contrast = 6; Gamma = 100; Temp = 0 }
+    'Competitive'  = @{ Vib = 70; Bright = 4; Contrast = 4; Gamma = 125; Temp = 5 }
+    'Cinematic'    = @{ Vib = 58; Bright = -2; Contrast = 10; Gamma = 92; Temp = -8 }
+    'Night (warm)' = @{ Vib = 50; Bright = -4; Contrast = 0; Gamma = 100; Temp = -40 }
+}
+$ColorSliders = [ordered]@{ Vib = 'SlVib'; Bright = 'SlBright'; Contrast = 'SlContrast'; Gamma = 'SlGamma'; Temp = 'SlTemp' }
+function Read-ColorFile {
+    $c = $ColorDefault.Clone()
+    if (Test-Path $ColorFile) { try { $j = Get-Content $ColorFile -Raw | ConvertFrom-Json; foreach ($k in $ColorSliders.Keys) { if ($null -ne $j.$k) { $c[$k] = [int]$j.$k } } } catch { } }
+    $c
+}
+$script:ColorKept = Read-ColorFile
+function Get-ColorUi { $c = @{}; foreach ($k in $ColorSliders.Keys) { $c[$k] = [int]$ui[$ColorSliders[$k]].Value }; $c }
+function Set-ColorUi($c) {
+    $script:ColorLoading = $true
+    foreach ($k in $ColorSliders.Keys) { $ui[$ColorSliders[$k]].Value = $c[$k] }
+    $script:ColorLoading = $false
+    Update-ColorLabels
+}
+function Update-ColorLabels {
+    $c = Get-ColorUi
+    $ui.ValVib.Text = "$($c.Vib)%"; $ui.ValBright.Text = '{0:+0;-0;0}' -f $c.Bright; $ui.ValContrast.Text = '{0:+0;-0;0}' -f $c.Contrast
+    $ui.ValGamma.Text = '{0:0.00}' -f ($c.Gamma / 100)
+    $ui.ValTemp.Text = if ($c.Temp -lt 0) { "warmer $(-$c.Temp)" } elseif ($c.Temp -gt 0) { "cooler $($c.Temp)" } else { 'neutral' }
+}
+function Test-ColorDefault($c) { -not @($ColorSliders.Keys | Where-Object { $c[$_] -ne $ColorDefault[$_] }).Count }
+function Set-ScreenColor($c) {
+    $ok = [HT.Native]::SetGamma($c.Bright / 100, $c.Contrast / 100, $c.Gamma / 100, $c.Temp / 100)
+    if ($NvOk) { [void][HT.Native]::SetVibrance($c.Vib) }
+    if (-not $ok) {   # Windows refuses strong gamma curves until GdiIcmGammaRange is raised, which needs one restart
+        try { Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ICM' 'GdiIcmGammaRange' 256 'DWord' } catch { }
+        Set-Status 'Windows blocked a change this strong. The limit is now lifted: restart your PC once to use the full range.' $true
+    }
+}
+# the Keep / Revert bar: one pending change at a time; nothing confirmed in 15 s goes back by itself
+$KeepTimer = New-Object Windows.Threading.DispatcherTimer; $KeepTimer.Interval = [TimeSpan]::FromSeconds(1)
+function Update-KeepBar { $ui.TxtKeep.Text = "Keep this $(if ($script:Keep.Kind -eq 'mode') { 'resolution' } else { 'color setting' })? Going back in $($script:KeepLeft) s." }
+function Start-Keep([string]$Kind, [scriptblock]$Revert, [scriptblock]$Save) {
+    if ($script:Keep -and $script:Keep.Kind -ne $Kind) { & $script:Keep.Save; $script:Keep = $null }   # a different change still waiting is kept
+    if (-not $script:Keep) { $script:Keep = @{ Kind = $Kind; Revert = $Revert; Save = $Save } }
+    $script:KeepLeft = 15; Update-KeepBar; $ui.KeepBar.Visibility = 'Visible'; $KeepTimer.Start()
+}
+function Stop-Keep([bool]$Keep) {
+    if (-not $script:Keep) { return }
+    $k = $script:Keep; $script:Keep = $null; $KeepTimer.Stop(); $ui.KeepBar.Visibility = 'Collapsed'
+    if ($Keep) { & $k.Save; Set-Status 'Kept.' } else { & $k.Revert; Set-Status 'Changed back.' }
+}
+$KeepTimer.Add_Tick({ $script:KeepLeft--; if ($script:KeepLeft -le 0) { Stop-Keep $false } else { Update-KeepBar } })
+$ui.BtnKeep.Add_Click({ Stop-Keep $true })
+$ui.BtnRevert.Add_Click({ Stop-Keep $false })
+$ColorRevert = { Set-ColorUi $script:ColorKept; Set-ScreenColor $script:ColorKept }
+$ColorSave = {
+    $script:ColorKept = Get-ColorUi
+    New-Item $DataDir -ItemType Directory -Force | Out-Null
+    if (Test-ColorDefault $script:ColorKept) { Remove-Item $ColorFile -ErrorAction SilentlyContinue } else { $script:ColorKept | ConvertTo-Json | Set-Content $ColorFile }
+}
+foreach ($n in $ColorSliders.Values) {
+    $ui[$n].Add_ValueChanged({ if ($script:ColorLoading) { return }; Update-ColorLabels; Set-ScreenColor (Get-ColorUi); Start-Keep 'color' $ColorRevert $ColorSave })
+}
+foreach ($k in $ColorPresets.Keys) {
+    $b = New-Object Windows.Controls.Button; $b.Style = $Window.FindResource('Ghost'); $b.Content = $k; $b.Tag = $k; $b.Margin = '0,0,8,8'
+    $b.Add_Click({ $c = $ColorPresets[$this.Tag]; Set-ColorUi $c; Set-ScreenColor $c; Start-Keep 'color' $ColorRevert $ColorSave; Set-Status "Previewing $($this.Tag). Click Keep to keep it." })
+    [void]$ui.PresetPanel.Children.Add($b)
+}
+function Show-Color {
+    if (-not $script:Keep) { Set-ColorUi $script:ColorKept }
+    $ui.SlVib.IsEnabled = $NvOk
+    $ui.TxtColorNote.Text = if ($NvOk) { 'Vibrance uses your NVIDIA driver (same as NVIDIA Control Panel). The other sliders work on any GPU. Settings you keep come back each time Hype Tweaks starts.' }
+        else { 'Digital vibrance needs an NVIDIA GPU (AMD: use Saturation in AMD Software). The other sliders work on any GPU. Settings you keep come back each time Hype Tweaks starts.' }
+    $cur = [HT.Native]::CurrentMode(); $ui.TxtModeCur.Text = "$($cur[0]) x $($cur[1]) @ $($cur[2]) Hz"
+    $modes = @([HT.Native]::ListModes()); $ui.ModeList.ItemsSource = $modes
+    $ui.ModeList.SelectedItem = "$($cur[0]) x $($cur[1]) @ $($cur[2]) Hz"; if ($ui.ModeList.SelectedItem) { $ui.ModeList.ScrollIntoView($ui.ModeList.SelectedItem) }
+}
+$ui.BtnModeApply.Add_Click({
+    $m = [regex]::Match("$($ui.ModeList.SelectedItem)", '^(\d+) x (\d+) @ (\d+) Hz$')
+    if (-not $m.Success) { Set-Status 'Pick a mode in the list first.' $true; return }
+    $script:ModeOld = [HT.Native]::CurrentMode()
+    $r = [HT.Native]::SetMode([int]$m.Groups[1].Value, [int]$m.Groups[2].Value, [int]$m.Groups[3].Value)
+    if ($r -ne 0) { Set-Status "Your screen or driver does not accept that mode (code $r)." $true; return }
+    Show-Color
+    Start-Keep 'mode' { $o = $script:ModeOld; [void][HT.Native]::SetMode($o[0], $o[1], $o[2]); Show-Color } { }
+})
+$ui.BtnHdr.Add_Click({ Start-Process 'ms-settings:display-hdr' })
+$ui.BtnScaling.Add_Click({ Start-Process 'ms-settings:display' })
+$ui.BtnNight.Add_Click({ Start-Process 'ms-settings:nightlight' })
+
+# ---------------------------------------------------------------- system details page
+function Show-SysDetail {
+    foreach ($p in $Pages.Values) { $ui[$p].Visibility = 'Collapsed' }
+    $ui.PageSys.Visibility = 'Visible'; $ui.PageSys.ScrollToTop()
+    $ui.SysDetail.Children.Clear()
+    $t = New-Object Windows.Controls.TextBlock; $t.Text = 'Reading your hardware (about 10 seconds)...'; $t.Style = $Window.FindResource('Small')
+    [void]$ui.SysDetail.Children.Add($t)
+    Invoke-Bg $SysWork $null {
+        param($out)
+        $ui.SysDetail.Children.Clear(); $script:SysText = ''
+        $j = try { $out | ConvertFrom-Json } catch { $null }
+        if (-not $j) { Set-Status "Could not read system details: $out" $true; return }
+        foreach ($sec in $j.PSObject.Properties) {
+            $panel = New-Object Windows.Controls.StackPanel
+            $h = New-Object Windows.Controls.TextBlock; $h.Text = $sec.Name.ToUpper(); $h.Style = $Window.FindResource('Label'); $h.Margin = '0,0,0,10'
+            [void]$panel.Children.Add($h)
+            $script:SysText += "$($sec.Name)`r`n"
+            foreach ($row in $sec.Value.PSObject.Properties) { Add-InfoRow $panel $row.Name "$($row.Value)" 170; $script:SysText += "  $($row.Name): $($row.Value)`r`n" }
+            $card = New-Object Windows.Controls.Border; $card.Style = $Window.FindResource('Card'); $card.Child = $panel
+            [void]$ui.SysDetail.Children.Add($card)
+        }
+        Set-Status 'System details loaded.'
+    }
+}
+$ui.CardSys.Add_MouseLeftButtonUp({ Show-SysDetail })
+$ui.BtnSysBack.Add_Click({ $ui.PageSys.Visibility = 'Collapsed'; $ui.PageDash.Visibility = 'Visible' })
+$ui.NavDash.Add_Click({ if ($ui.PageSys.IsVisible) { $ui.PageSys.Visibility = 'Collapsed'; $ui.PageDash.Visibility = 'Visible' } })
+$ui.BtnSysCopy.Add_Click({ if ($script:SysText) { [Windows.Clipboard]::SetText($script:SysText); Set-Status 'System details copied. Paste them anywhere (Discord, a support ticket...).' } })
+
+# ---------------------------------------------------------------- fans
+$ui.BtnFanControl.Add_Click({ Start-Process 'https://getfancontrol.com/' })
+$ui.BtnAfterburner.Add_Click({ Start-Process 'https://www.msi.com/Landing/afterburner/graphics-cards' })
+
 # ---------------------------------------------------------------- events
 $ui.BtnChangeKey.Add_Click({ [void](Request-License 'Enter a new key. If you cancel, your current key stays active.' 'Cancel') })
 $Pages = @{ NavDash = 'PageDash'; NavPerf = 'PagePerf'; NavInput = 'PageInput'; NavNet = 'PageNet'; NavPriv = 'PagePriv'; NavWin = 'PageWin'
             NavClean = 'PageClean'; NavStart = 'PageStart'; NavBoost = 'PageBoost'; NavDebloat = 'PageDebloat'; NavBench = 'PageBench'; NavMon = 'PageMon'; NavSettings = 'PageSettings'
-            NavDisplay = 'PageDisplay'; NavPad = 'PagePad'; NavApps = 'PageApps'; NavTools = 'PageTools'; NavFixer = 'PageFixer' }
+            NavDisplay = 'PageDisplay'; NavPad = 'PagePad'; NavApps = 'PageApps'; NavTools = 'PageTools'; NavFixer = 'PageFixer'
+            NavProfiles = 'PageProfiles'; NavColor = 'PageColor'; NavTasks = 'PageTasks' }
 foreach ($n in $Pages.Keys) {
     $ui[$n].Add_Checked({
         if ($ui.TxtSearch.Text) { $ui.TxtSearch.Text = '' }   # leaving search puts the cards back
-        foreach ($p in $Pages.Values) { $ui[$p].Visibility = 'Collapsed' }
+        foreach ($p in @($Pages.Values) + 'PageSys') { $ui[$p].Visibility = 'Collapsed' }
         $page = $ui[$Pages[$this.Name]]
         $page.Visibility = 'Visible'
         $page.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Object Windows.Media.Animation.DoubleAnimation(0.0, 1.0, (New-Object Windows.Duration([TimeSpan]::FromMilliseconds(200))))))
         switch ($this.Name) {
             'NavStart' { Show-Startup } 'NavBoost' { Show-Boost } 'NavNet' { Show-Dns } 'NavDebloat' { Show-Debloat }
             'NavClean' { Show-AutoClean } 'NavBench' { $ui.TxtBenchOut.Text = Format-Bench (Read-Bench) } 'NavSettings' { Show-License } 'NavDisplay' { Show-Display } 'NavPad' { $PadTimer.Start() } 'NavApps' { Show-Apps } 'NavInput' { Show-Timer }
+            'NavProfiles' { Show-Profiles } 'NavColor' { Show-Color } 'NavTasks' { $Tasks.Refresh(); $TaskTimer.Start() }
             'NavMon' { if (-not $script:UpdChecked) { $script:UpdChecked = $true; Start-UpdateCheck } }
         }
     })
@@ -2608,8 +3362,9 @@ $Window.Add_ContentRendered({
     $script:RestoreRunning = $true
     Invoke-Bg $RestoreWork @{ SkipIfRecent = $true } { param($out) $script:RestoreRunning = $false; Show-RestoreResult $out }
     if (-not $ScreenshotDir) { Invoke-Bg $UpdateCheckWork $UpdateRepo { param($out) Show-UpdateOffer $out } }
+    if (-not $ScreenshotDir -and -not (Test-ColorDefault $script:ColorKept)) { Set-ScreenColor $script:ColorKept }
 })
-$Window.Add_Closed({ $LiveTimer.Stop(); $Sensors.Run = $false })
+$Window.Add_Closed({ $LiveTimer.Stop(); $Sensors.Run = $false; if ($script:Keep) { & $script:Keep.Revert } })
 
 # ---------------------------------------------------------------- auto-update from GitHub releases
 $ui.TxtVersion.Text = "v$AppVersion  $([char]0xB7)  every change can be undone"
@@ -2636,6 +3391,14 @@ $UpdateDownloadWork = {
 function Test-NewerVersion([string]$Tag, [string]$Current) {
     $v = $null; [version]::TryParse($Tag.TrimStart('v', 'V'), [ref]$v) -and $v -gt [version]$Current
 }
+# the running exe is locked: a hidden helper waits for process $WaitPid to exit, swaps in the new file and starts it.
+# Retries the swap for up to 20 s, because antivirus often holds a just-closed exe for a moment.
+function Start-SwapHelper([int]$WaitPid, [string]$New, [string]$Exe) {
+    $q = { param($p) "'" + $p.Replace("'", "''") + "'" }
+    $cmd = "Wait-Process -Id $WaitPid -ErrorAction SilentlyContinue; for (`$i = 0; `$i -lt 40; `$i++) { try { Move-Item -LiteralPath $(& $q $New) -Destination $(& $q $Exe) -Force -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 500 } }; Start-Process -FilePath $(& $q $Exe)"
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))   # computed first: inline in -ArgumentList it would not parse
+    Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-EncodedCommand', $enc
+}
 function Show-UpdateOffer([string]$Out) {
     if (-not $Out) { return }
     $r = $Out | ConvertFrom-Json
@@ -2650,10 +3413,7 @@ function Show-UpdateOffer([string]$Out) {
     Invoke-Bg $UpdateDownloadWork @{ Url = $r.Url; Digest = $r.Digest; Dest = $script:UpdNew } {
         param($out)
         if ($out -ne 'OK') { Set-Status "Update failed: $out" $true; return }
-        # the running exe is locked: a hidden helper waits for this process to exit, swaps the file and starts the new version
-        $q = { param($p) "'" + $p.Replace("'", "''") + "'" }
-        $cmd = "Wait-Process -Id $PID -ErrorAction SilentlyContinue; Start-Sleep 1; Move-Item -LiteralPath $(& $q $script:UpdNew) -Destination $(& $q $script:UpdExe) -Force; Start-Process -FilePath $(& $q $script:UpdExe)"
-        Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-EncodedCommand', [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
+        try { [void](Start-SwapHelper $PID $script:UpdNew $script:UpdExe) } catch { Set-Status "Update failed: $($_.Exception.Message)" $true; return }
         $Window.Close()
     }
 }
@@ -2678,7 +3438,7 @@ if ($SelfTest) {
     if ($null -eq (Get-PowerSetting '2a737441-1930-4402-8d77-b2bebba308a3' '48e6b7a6-50f5-4782-a5d4-53bb8f07e226')) { throw 'power setting read failed' }
     $ids = $Tweaks | ForEach-Object Id; if (($ids | Select-Object -Unique).Count -ne $ids.Count) { throw 'duplicate tweak id' }
     # search moves cards and puts every one back
-    $placed = { ($ui.SearchList.Children.Count) + (('Perf', 'Display', 'Input', 'Net', 'Pad', 'Priv', 'Win' | ForEach-Object { $ui["List$_"].Children.Count }) | Measure-Object -Sum).Sum }
+    $placed = { ($ui.SearchList.Children.Count) + (('Perf', 'Display', 'Input', 'Net', 'Pad', 'Priv', 'Win', 'Fan' | ForEach-Object { $ui["List$_"].Children.Count }) | Measure-Object -Sum).Sum }
     $ui.TxtSearch.Text = 'mouse'
     if ($ui.SearchList.Children.Count -lt 2 -or (& $placed) -ne $Cards.Count) { throw 'search failed' }
     $ui.TxtSearch.Text = ''
@@ -2728,9 +3488,41 @@ if ($SelfTest) {
     if ($ui.ToolGrid.Children.Count -ne 8) { throw 'tool links missing' }
     "new pages: $($hz[0]) of $($hz[1]) Hz, $($apps.Count) installed apps, $(@(Get-NicMatches $nic).Count) ethernet match(es), $(@($PadRegs).Count / 3) usb controller(s), $(@($BtRegs).Count / 3) bluetooth adapter(s), usb3 link power $(Get-PowerSetting '2a737441-1930-4402-8d77-b2bebba308a3' 'd4e98f31-5ffe-4ce1-be31-1b38b384c009')"
     if ($Cards.Count -ne $Tweaks.Count) { throw 'card count mismatch' }
+    # 1.4: startup flags, task list, system details, screen color, display modes, profiles, controller
+    $si = @(Get-StartupItems); if (-not $si.Count -or @($si | Where-Object { $_.Enabled -isnot [bool] }).Count) { throw 'startup items' }
+    "startup: $($si.Count) items, $(@($si | Where-Object { -not $_.Enabled }).Count) disabled"
+    $tl = New-Object HT.TaskList; $tl.Refresh(); Start-Sleep -Milliseconds 300; $tl.Refresh()
+    if ($tl.Rows.Count -lt 20 -or -not @($tl.Rows | Where-Object Id -eq $PID).Count) { throw "task list: $($tl.Rows.Count) rows" }
+    $tl.SetFilter("$PID"); if (@($tl.View).Count -ne 1) { throw 'task filter' }; $tl.SortBy('Mem'); $tl.SortBy('Name')
+    $sys = & $SysWork | ConvertFrom-Json
+    foreach ($k in 'Windows', 'Processor', 'Memory', 'Graphics', 'Storage') { if (-not $sys.$k) { throw "system details: no $k" } }
+    "system details: $(@($sys.PSObject.Properties).Count) sections"
+    if (-not [HT.Native]::SetGamma(0, 0, 1, 0)) { throw 'gamma ramp' }
+    $r = [HT.Native]::GammaRamp(0.1, 0.1, 1.2, -0.3); if ($r.Count -ne 768 -or $r[255] -lt $r[128] -or $r[767] -ge $r[255]) { throw 'gamma math' }
+    $cm = [HT.Native]::CurrentMode(); if (@([HT.Native]::ListModes()) -notcontains "$($cm[0]) x $($cm[1]) @ $($cm[2]) Hz") { throw 'display modes' }
+    foreach ($p in $Profiles.Values) { foreach ($id in $p.On) { if (-not ($Tweaks | Where-Object Id -eq $id)) { throw "profile uses unknown tweak $id" } } }
+    Show-Profiles; if ($ui.ProfileList.Children.Count -ne $Profiles.Count + 1) { throw 'profile cards' }
+    Show-Color; if (-not $ui.ModeList.Items.Count) { throw 'color page' }
+    if ($ui.PadSlots.Children.Count -ne 5 -or $ui.ListFan.Children.Count -ne 1) { throw 'controller slots / fan card' }
+    # keep bar: a second kind of change keeps the first; Revert runs only the pending one
+    $script:kt = @()
+    Start-Keep 'a' { $script:kt += 'revert a' } { $script:kt += 'save a' }; Start-Keep 'b' { $script:kt += 'revert b' } { $script:kt += 'save b' }; Stop-Keep $false
+    if (($script:kt -join ',') -ne 'save a,revert b' -or $script:Keep -or $ui.KeepBar.Visibility -ne 'Collapsed') { throw "keep bar: $($script:kt -join ',')" }
+    "nvidia: $(if ($NvOk) { "driver settings readable, vibrance $([HT.Native]::GetVibrance())%" } else { 'not present' })"
     # updater: version compare, and the release lookup does not throw
     if (-not (Test-NewerVersion 'v1.4' '1.3') -or (Test-NewerVersion 'v1.3' '1.3') -or (Test-NewerVersion 'v1.10' '1.9') -eq $false -or (Test-NewerVersion 'junk' '1.3')) { throw 'version compare failed' }
     "latest release: $(& $UpdateCheckWork $UpdateRepo)"
+    # updater download: the real release file passes its checksum, a wrong checksum is caught and the file removed
+    $rel = (& $UpdateCheckWork $UpdateRepo) | ConvertFrom-Json; $df = Join-Path $env:TEMP 'hypetweaks-dl-test.exe'
+    if ((& $UpdateDownloadWork @{ Url = $rel.Url; Digest = $rel.Digest; Dest = $df }) -ne 'OK') { throw 'update download failed' }
+    if ((& $UpdateDownloadWork @{ Url = $rel.Url; Digest = 'sha256:' + ('0' * 64); Dest = $df }) -notlike 'ERR*checksum*' -or (Test-Path $df)) { throw 'bad download not caught' }
+    # updater swap: waits for the app to exit, replaces the exe (path with a space and an apostrophe) and starts it
+    $ud = Join-Path $env:TEMP "hype upd'test"; Remove-Item $ud -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $ud | Out-Null
+    $ux = Join-Path $ud 'Hype Tweaks.exe'; Copy-Item "$env:windir\System32\whoami.exe" $ux; Copy-Item "$env:windir\System32\hostname.exe" "$ux.new"
+    $sleeper = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 2'
+    $hp = Start-SwapHelper $sleeper.Id "$ux.new" $ux; [void]$hp.WaitForExit(40000)
+    if ((Get-FileHash $ux).Hash -ne (Get-FileHash "$env:windir\System32\hostname.exe").Hash -or (Test-Path "$ux.new")) { throw 'update swap failed' }
+    Remove-Item $ud -Recurse -Force -ErrorAction SilentlyContinue
     # dns box, fixer wiring, timer resolution, speed test
     if ((Get-DnsList '1.1.1.1, 8.8.8.8;2606:4700::1111 1 999.1.1.1 abc').Count -ne 3) { throw "dns list: $(Get-DnsList '1.1.1.1, 8.8.8.8;2606:4700::1111 1 999.1.1.1 abc')" }
     if ($ui.FixList.Children.Count -ne $Fixes.Count) { throw 'fixer cards missing' }
@@ -2790,7 +3582,7 @@ if ($ScreenshotDir) {
     $ke = New-Object Windows.Media.Imaging.PngBitmapEncoder; $ke.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($kb))
     $kf = [IO.File]::Create((Join-Path $ScreenshotDir 'KeyWindow.png')); $ke.Save($kf); $kf.Close(); $kw.Close()
     $Window.WindowStartupLocation = 'Manual'; $Window.Left = -5000; $Window.Top = 0
-    $script:Shots = @('NavDash', 'NavPerf', 'NavMon', 'NavClean', 'NavSettings', 'NavDisplay', 'NavNet', 'NavPad', 'NavApps', 'NavTools', 'NavFixer', 'NavInput'); $script:ShotIdx = -1
+    $script:Shots = @('NavDash', 'NavPerf', 'NavMon', 'NavClean', 'NavSettings', 'NavDisplay', 'NavNet', 'NavPad', 'NavApps', 'NavTools', 'NavFixer', 'NavInput', 'NavProfiles', 'NavColor', 'NavTasks', 'Sys'); $script:ShotIdx = -1
     $st = New-Object Windows.Threading.DispatcherTimer; $st.Interval = [TimeSpan]::FromSeconds(4)
     $st.Add_Tick({
         if ($script:ShotIdx -ge 0) {
@@ -2802,7 +3594,7 @@ if ($ScreenshotDir) {
         }
         $script:ShotIdx++
         if ($script:ShotIdx -ge $script:Shots.Count) { $this.Stop(); $Window.Close(); return }
-        $ui[$script:Shots[$script:ShotIdx]].IsChecked = $true
+        if ($script:Shots[$script:ShotIdx] -eq 'Sys') { $ui.NavDash.IsChecked = $true; Show-SysDetail; $this.Interval = [TimeSpan]::FromSeconds(14) } else { $ui[$script:Shots[$script:ShotIdx]].IsChecked = $true }
     })
     $Window.Add_ContentRendered({ $st.Start() })
 }
