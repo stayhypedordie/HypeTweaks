@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.33'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.34'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -4003,8 +4003,7 @@ $Xaml = @'
           </Grid></Border>
           <TextBlock Text="LINK TO MP3 / MP4" Style="{StaticResource H2}"/>
           <Border Style="{StaticResource Card}" Padding="24,20"><StackPanel>
-            <Grid><TextBlock Style="{StaticResource Small}" Margin="0,0,130,0" Text="Paste a link from YouTube, TikTok, X, SoundCloud or most other sites and save it as an MP3 song or MP4 video in your Downloads folder. Uses yt-dlp, a free open-source downloader (one-time install with FFmpeg and Deno, about 250 MB). Only download what you have the right to."/>
-              <ContentControl x:Name="MediaInstall" HorizontalAlignment="Right" VerticalAlignment="Top"/></Grid>
+            <TextBlock Style="{StaticResource Small}" Text="Paste a link from YouTube, TikTok, X, SoundCloud or most other sites and save it as an MP3 song or MP4 video in your Downloads folder. Uses yt-dlp, the free open-source downloader, with FFmpeg and Deno, fetched once from their official GitHub pages. Only download what you have the right to."/>
             <Grid Margin="0,12,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
               <TextBox x:Name="TxtMediaUrl" Height="34" Padding="10,0" VerticalContentAlignment="Center" ToolTip="Paste a video or song link, e.g. https://www.youtube.com/watch?v=..."/>
               <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="8,0,0,0">
@@ -5853,27 +5852,65 @@ $ui.BtnWinUtil.Add_Click({
 })
 $ui.BtnWinUtilWeb.Add_Click({ Start-Process explorer.exe 'https://github.com/ChrisTitusTech/winutil' })
 
-# ---------------------------------------------------------------- link to MP3 / MP4 (yt-dlp from winget, which brings FFmpeg and Deno along)
-$ui.MediaInstall.Content = New-DlButton 'yt-dlp' 'yt-dlp.yt-dlp'
-function Find-YtDlp {   # winget adds its Links folder to the saved PATH, which this already-running process has not seen yet
-    $env:Path = @([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User')) -join ';'
-    (Get-Command yt-dlp.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
-}
+# ---------------------------------------------------------------- link to MP3 / MP4: yt-dlp, with FFmpeg and Deno (YouTube needs a JS runtime)
+# Kept in the app's own folder, downloaded from each project's GitHub releases and checked against their published SHA-256:
+# no winget, so it works the same in the admin app as anywhere else.
+$MediaDir = Join-Path $DataDir 'yt-dlp'
+$MediaParts = @(   # Test: the file that marks it done (written last); Keep: which zip entries to keep
+    @{ Test = 'yt-dlp.exe'; MB = 22; Url = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe'; Sums = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS' }
+    @{ Test = 'deno.exe'; MB = 42; Keep = '^deno\.exe$'; Url = 'https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip'; Sums = 'https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip.sha256sum' }
+    @{ Test = 'ffmpeg.exe'; MB = 88; Keep = '/bin/[^/]+$'; Url = 'https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip'; Sums = 'https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/checksums.sha256' }
+)
+function Test-MediaReady([string]$Dir = $MediaDir) { -not @($MediaParts | Where-Object { -not (Test-Path (Join-Path $Dir $_.Test)) }).Count }
 function Get-DownloadsDir {
     $d = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders' -ErrorAction SilentlyContinue).'{374DE290-123F-4565-9164-39C4925E467B}'
     if ($d) { [Environment]::ExpandEnvironmentVariables($d).TrimEnd('\') } else { Join-Path $env:USERPROFILE 'Downloads' }
 }
-$ui.TxtMedia.Text = "Files save to $(Get-DownloadsDir)"
 function Get-MediaArgs([string]$Url, [string]$Kind, [string]$Dir) {   # $null for anything that is not a plain web link: it goes into a command line
     if ($Url -notmatch '^https?://[^\s"\\]+$' -or $Dir -match '["]') { return }
     $fmt = if ($Kind -eq 'mp3') { '-x --audio-format mp3 --audio-quality 0' } else { '-S "vcodec:h264,res,acodec:aac" --merge-output-format mp4 --remux-video mp4' }   # H.264 + AAC plays everywhere
+    # --encoding utf-8: else non-English titles come back garbled and the saved file is not found
     "$fmt --encoding utf-8 --embed-metadata --no-playlist --newline --no-colors --progress --print after_move:filepath -P ""$Dir"" -o ""%(title).150B.%(ext)s"" -- $Url"
 }
+function Get-SumFor([string]$Sums, [string]$Name) {   # the SHA-256 listed for $Name; a one-file list (Deno's) has just the one
+    $m = [regex]::Match($Sums, "(?im)^([0-9a-f]{64})\s+\*?$([regex]::Escape($Name))\s*$")
+    if ($m.Success) { $m.Groups[1].Value } elseif (@([regex]::Matches($Sums, '\b[0-9a-fA-F]{64}\b')).Count -eq 1) { [regex]::Match($Sums, '\b[0-9a-fA-F]{64}\b').Value }
+}
 $MediaWork = { param($h)
+    $ErrorActionPreference = 'Stop'
+    if ($h.Setup) {
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            . ([scriptblock]::Create($h.SumFn))
+            [void](New-Item -ItemType Directory -Force $h.Dir)
+            $need = @($h.Parts | Where-Object { -not (Test-Path (Join-Path $h.Dir $_.Test)) }); $total = ($need | ForEach-Object { $_.MB } | Measure-Object -Sum).Sum; $done = 0
+            foreach ($pt in $need) {
+                $name = $pt.Url.Split('/')[-1]; $tmp = Join-Path $h.Dir "$name.download"; $h.Stage = 'Setting up (one time, about 150 MB)'
+                try {
+                    $rq = [Net.WebRequest]::Create($pt.Url); $rq.UserAgent = 'HypeTweaks'; $rs = $rq.GetResponse(); $len = $rs.ContentLength
+                    $in = $rs.GetResponseStream(); $out = [IO.File]::Create($tmp); $buf = New-Object byte[] 262144; $n = 0L
+                    try { while (($r = $in.Read($buf, 0, $buf.Length)) -gt 0) { if ($h.Cancel) { throw 'cancelled' }; $out.Write($buf, 0, $r); $n += $r; if ($len -gt 0) { $h.Pct = 100 * ($done + $pt.MB * $n / $len) / $total } } }
+                    finally { $out.Close(); $in.Close(); $rs.Close() }
+                    $wc = New-Object Net.WebClient; $wc.Headers['User-Agent'] = 'HypeTweaks'; $want = Get-SumFor $wc.DownloadString($pt.Sums) $name
+                    if (-not $want -or (Get-FileHash $tmp -Algorithm SHA256).Hash -ne $want) { throw "$name did not match its published checksum" }
+                    if ($pt.Keep) {
+                        $z = [IO.Compression.ZipFile]::OpenRead($tmp)
+                        try { foreach ($e in @($z.Entries | Where-Object { $_.Name -and $_.FullName -match $pt.Keep } | Sort-Object { $_.Name -eq $pt.Test })) { [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $h.Dir $e.Name), $true) } }
+                        finally { $z.Dispose() }
+                        if (-not (Test-Path (Join-Path $h.Dir $pt.Test))) { throw "$name did not contain $($pt.Test)" }
+                    } else { Move-Item $tmp (Join-Path $h.Dir $pt.Test) -Force }
+                } finally { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
+                $done += $pt.MB
+            }
+        } catch { if ($h.Cancel) { return "EXIT 1`nERROR: cancelled" }; return "EXIT 1`nERROR: setup failed: $($_.Exception.Message)" }
+        $h.Pct = 0
+    }
     $run = { param($a)
-        $psi = New-Object Diagnostics.ProcessStartInfo $h.Exe, $a
+        $psi = New-Object Diagnostics.ProcessStartInfo (Join-Path $h.Dir 'yt-dlp.exe'), $a
         $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
         $psi.StandardOutputEncoding = [Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
+        $psi.EnvironmentVariables['PATH'] = "$($h.Dir);$($psi.EnvironmentVariables['PATH'])"   # yt-dlp finds FFmpeg and Deno next to it
         $p = [Diagnostics.Process]::Start($psi); $h.Proc = $p; $err = $p.StandardError.ReadToEndAsync()
         while ($null -ne ($l = $p.StandardOutput.ReadLine())) {
             if ($l -match '^\[download\]\s+([\d.]+)%') { $h.Pct = [double]$Matches[1]; $h.Stage = if ($h.Pct -ge 100) { 'Saving' } else { 'Downloading' } }
@@ -5881,7 +5918,7 @@ $MediaWork = { param($h)
         }
         $p.WaitForExit(); @{ Code = $p.ExitCode; Err = $err.Result }
     }
-    $r = & $run $h.Args
+    $h.Stage = 'Starting'; $r = & $run $h.Args
     if ($r.Code -ne 0 -and -not $h.Cancel -and $r.Err -notmatch 'Unsupported URL|Private video|unavailable|not available|404|Sign in') {   # sites change often: a newer yt-dlp usually fixes it
         $h.Stage = 'Updating yt-dlp'; [void](& $run '-U'); $h.Pct = 0; $r = & $run $h.Args
     }
@@ -5889,11 +5926,10 @@ $MediaWork = { param($h)
 }
 function Start-MediaDownload([string]$Kind) {
     if ($script:MediaJob) { return }
-    $exe = Find-YtDlp
-    if (-not $exe) { Start-AppInstall $ui.MediaInstall.Content; Set-Status "Installing yt-dlp first (one time). Press $($Kind.ToUpper()) again when it says Installed." ; return }
     $dir = Get-DownloadsDir; $a = Get-MediaArgs $ui.TxtMediaUrl.Text.Trim() $Kind $dir
     if (-not $a) { Set-Status 'Paste a full link that starts with https://' $true; return }
-    $script:MediaJob = [hashtable]::Synchronized(@{ Exe = $exe; Args = $a; Pct = 0; Stage = 'Starting'; Kind = $Kind.ToUpper(); Dir = $dir; T0 = Get-Date })
+    $script:MediaJob = [hashtable]::Synchronized(@{ Dir = $MediaDir; Parts = $MediaParts; Setup = -not (Test-MediaReady); SumFn = "function Get-SumFor {$((Get-Command Get-SumFor).Definition)}"
+        Args = $a; Pct = 0; Stage = 'Starting'; Kind = $Kind.ToUpper(); Out = $dir; T0 = Get-Date })
     $ui.BtnMp3.IsEnabled = $ui.BtnMp4.IsEnabled = $false; $ui.BtnMediaCancel.Visibility = 'Visible'; $ui.MediaBar.Value = 0; $ui.MediaBar.Visibility = 'Visible'
     $script:MediaTimer.Start()
     Invoke-Bg $MediaWork $script:MediaJob {
@@ -5901,19 +5937,20 @@ function Start-MediaDownload([string]$Kind) {
         $h = $script:MediaJob; $script:MediaJob = $null; $script:MediaTimer.Stop()
         $ui.BtnMp3.IsEnabled = $ui.BtnMp4.IsEnabled = $true; $ui.BtnMediaCancel.Visibility = 'Collapsed'; $ui.MediaBar.Visibility = 'Collapsed'
         if ($h.Cancel) {   # yt-dlp's leftovers: .part / .ytdl and the separate video and audio pieces (title.f137.mp4)
-            Get-ChildItem -LiteralPath $h.Dir -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $h.T0 -and $_.Name -match '\.(part|ytdl)$|\.f\d+\.\w+(\.part)?$' } | Remove-Item -ErrorAction SilentlyContinue
+            Get-ChildItem -LiteralPath $h.Out -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $h.T0 -and $_.Name -match '\.(part|ytdl)$|\.f\d+\.\w+(\.part)?$' } | Remove-Item -ErrorAction SilentlyContinue
             $ui.TxtMedia.Text = 'Cancelled.'; Set-Status 'Download cancelled.'
         }
         elseif ($out -match '^EXIT 0' -and $h.File -and (Test-Path -LiteralPath $h.File)) {
             $script:MediaLast = $h.File; $ui.TxtMedia.Text = "Saved: $($h.File)"; $ui.TxtMediaUrl.Text = ''; Set-Status "$($h.Kind) saved to $(Split-Path $h.File)."
         } else {
-            $why = (($out -split "`n")[1] -replace '^ERROR:\s*(\[[^\]]+\]\s*)?') ; if (-not $why) { $why = 'yt-dlp could not get this link.' }
+            $why = "$(@($out -split "`n" | Where-Object { $_ -match '^ERROR' })[-1])" -replace '^ERROR:\s*(\[[^\]]+\]\s*)?'; if (-not $why) { $why = 'yt-dlp could not get this link.' }
             $ui.TxtMedia.Text = "Could not download: $why"; Set-Status "$($h.Kind) failed: $why" $true
         }
     }
 }
+$ui.TxtMedia.Text = "Files save to $(Get-DownloadsDir)$(if (-not (Test-MediaReady)) { '. The first download sets up yt-dlp, FFmpeg and Deno (about 150 MB, one time).' })"
 $script:MediaTimer = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromMilliseconds(250) }
-$script:MediaTimer.Add_Tick({ $h = $script:MediaJob; if (-not $h) { return }; $ui.MediaBar.Value = $h.Pct; $ui.TxtMedia.Text = "$($h.Stage)... $(if ($h.Stage -eq 'Downloading') { "$([int]$h.Pct)%" })" })
+$script:MediaTimer.Add_Tick({ $h = $script:MediaJob; if (-not $h) { return }; $ui.MediaBar.Value = $h.Pct; $ui.TxtMedia.Text = "$($h.Stage)... $(if ($h.Stage -match '^(Downloading|Setting)') { "$([int]$h.Pct)%" })" })
 $ui.BtnMp3.Add_Click({ Start-MediaDownload 'mp3' })
 $ui.BtnMp4.Add_Click({ Start-MediaDownload 'mp4' })
 $ui.TxtMediaUrl.Add_KeyDown({ if ($_.Key -eq 'Return') { Start-MediaDownload 'mp4' } })
@@ -8128,7 +8165,7 @@ $Pages = @{ NavUninst = 'PageUninst'; NavRecApps = 'PageRecApps'; NavMacro = 'Pa
             NavDisplay = 'PageDisplay'; NavPad = 'PagePad'; NavApps = 'PageApps'; NavTools = 'PageTools'; NavFans = 'PageFans'; NavFixer = 'PageFixer'
             NavProfiles = 'PageProfiles'; NavColor = 'PageColor'; NavTasks = 'PageTasks'; NavRec = 'PageRec'; NavMouse = 'PageMouse'; NavKeys = 'PageKeys'
             NavGpu = 'PageGpu'; NavAudio = 'PageAudio'; NavSvc = 'PageSvc'; NavStorage = 'PageStorage'; NavSec = 'PageSec'; NavLib = 'PageLib'; NavFpsTool = 'PageFpsTool'; NavHist = 'PageHist'; NavHwid = 'PageHwid'; NavSpecs = 'PageSpecs'; NavStretch = 'PageStretch'; NavOc = 'PageOc' }
-$PageWords = @{ NavUninst = 'uninstall uninstaller remove delete program leftovers revo force registry'; NavRecApps = 'recommended apps best browser launcher steam epic discord vencord obs install programs software'; NavMacro = 'macro auto clicker autoclicker anti afk idle kick record play keys mouse'; NavSpotify = 'spotify music song play pause skip next shuffle'; NavAbout = 'about help guide what does every tool explain'; NavFixer = 'repair fix sfc dism bluetooth winsock network reset search start menu sound audio printer'; NavFpsTool = 'overlay fps counter presentmon frame test 1% lows frametime'; NavLib = 'games hub library launch play steam epic riot battle.net config settings file'; NavStorage = 'ssd hdd trim drive disk page file space wear'
+$PageWords = @{ NavUninst = 'uninstall uninstaller remove delete program leftovers revo force registry'; NavTools = 'mp3 mp4 youtube tiktok video audio song music download downloader converter link yt-dlp tools'; NavRecApps = 'recommended apps best browser launcher steam epic discord vencord obs install programs software'; NavMacro = 'macro auto clicker autoclicker anti afk idle kick record play keys mouse'; NavSpotify = 'spotify music song play pause skip next shuffle'; NavAbout = 'about help guide what does every tool explain'; NavFixer = 'repair fix sfc dism bluetooth winsock network reset search start menu sound audio printer'; NavFpsTool = 'overlay fps counter presentmon frame test 1% lows frametime'; NavLib = 'games hub library launch play steam epic riot battle.net config settings file'; NavStorage = 'ssd hdd trim drive disk page file space wear'
     NavSec = 'defender antivirus firewall tpm secure boot exclusion'; NavGpu = 'gpu nvidia amd clocks overclock afterburner pcie power'; NavAudio = 'sound headset headphones volume mixer per app booster eq equalizer bass footsteps loud'
     NavSvc = 'services background'; NavHist = 'history undo log changes'; NavHwid = 'hwid serial number hardware id uuid mac address motherboard disk'; NavSpecs = 'larp specs spec names rename manufacturer maker model oem brand cpu processor gpu graphics card ssd drive task manager fake'; NavStretch = 'stretched stretch res resolution 4:3 1440x1080 black bars native scaling centered refresh rate'; NavOc = 'overclock oc xmp expo pbo undervolt power limit afterburner'; NavClean = 'junk temp cache space'; NavTasks = 'process end task'; NavBench = 'benchmark score report card share'; NavStart = 'boot time startup speed'; NavKeys = 'key tester chatter keyboard'; NavDisplay = 'dead pixel test ufo ghosting motion'; NavColor = 'oled black deep contrast dark mode'; NavMouse = 'polling rate hz dpi acceleration sensitivity converter cm 360 valorant cs2 fortnite r6 siege marvel rivals'
     NavNet = 'ping dns tcp wifi ethernet server region mac address changer spoof'; NavBoost = 'priority'; NavRec = 'recommended best settings'; NavSettings = 'theme color accent alerts setup code customize size scale background hex start page hide' }
@@ -9316,7 +9353,7 @@ $AboutInfo = [ordered]@{
     NavSpecs = 'Rename your processor, graphics cards, drives, PC maker and model as Windows shows them.'
     NavUninst = 'Removes programs completely: runs their uninstaller, then finds and deletes the files and registry entries they leave behind.'
     NavRecApps = 'Our pick of the best apps for each job, like browsers, game launchers, Discord, recording and PC tools, with why and one-click install.'
-    NavTools = 'Trusted tools and apps installed in one click from their official sources.'
+    NavTools = 'Link to MP3 / MP4 downloader, plus trusted tools and apps installed in one click from their official sources.'
     NavAbout = 'This page.'
     NavSettings = 'Your key, updates, hotkeys, Discord status, cloud backup, accent color, app size, intro animation and sidebar layout.'
 }
@@ -9977,7 +10014,9 @@ if ($SelfTest) {
     if (@($script:DlButtons | Where-Object { $_.Tag.Id -notmatch '^[\w.+-]+$' }).Count) { throw 'bad winget id' }   # ids go into a command line
     foreach ($bad in 'https://x.com/a" --exec calc', 'https://x.com/a\', 'file:///C:/x', 'notaurl', 'https://a b') { if (Get-MediaArgs $bad 'mp3' 'C:\D') { throw "media link let through: $bad" } }
     $ma = Get-MediaArgs 'https://www.youtube.com/watch?v=jNQXAC9IVRw&t=1' 'mp4' 'C:\D'; if ($ma -notmatch '-P "C:\\D" .* -- https://www\.youtube\.com/watch\?v=jNQXAC9IVRw&t=1$' -or $ma -notmatch 'merge-output-format mp4' -or $ma -notmatch '--encoding utf-8' -or (Get-MediaArgs 'https://a.b/c' 'mp3' 'C:\D') -notmatch '^-x --audio-format mp3 ') { throw "media args: $ma" }
-    if (-not (Test-Path (Get-DownloadsDir)) -or $ui.MediaInstall.Content.Tag.Id -ne 'yt-dlp.yt-dlp') { throw 'media tool' }; "media: yt-dlp at '$(Find-YtDlp)'"
+    if (-not (Test-Path (Get-DownloadsDir)) -or $MediaParts.Count -ne 3 -or @($MediaParts | Where-Object { $_.Url -notmatch '^https://github\.com/' -or $_.Sums -notmatch '^https://github\.com/' }).Count) { throw 'media tool' }
+    $hx = 'a' * 64; $hy = 'b' * 64; if ((Get-SumFor "$hx  yt-dlp`n$hy  yt-dlp.exe`n" 'yt-dlp.exe') -ne $hy -or (Get-SumFor "`r`nAlgorithm : SHA256`r`nHash      : $($hx.ToUpper())`r`n" 'deno.zip') -ne $hx.ToUpper() -or (Get-SumFor "$hx  a.zip`n$hy  b.zip" 'c.zip')) { throw 'checksum lookup' }
+    "media: tools ready $(Test-MediaReady) in $MediaDir"
     "new pages: $($hz[0]) of $($hz[1]) Hz, $($apps.Count) installed apps, $(@(Get-NicMatches $nic).Count) ethernet match(es), $(@($PadRegs).Count / 3) usb controller(s), $(@($BtRegs).Count / 3) bluetooth adapter(s), usb3 link power $(Get-PowerSetting '2a737441-1930-4402-8d77-b2bebba308a3' 'd4e98f31-5ffe-4ce1-be31-1b38b384c009')"
     if ($Cards.Count -ne $Tweaks.Count) { throw 'card count mismatch' }
     # 1.4: startup flags, task list, system details, screen color, display modes, profiles, controller
