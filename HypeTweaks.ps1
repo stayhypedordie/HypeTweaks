@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.21'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.22'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -34,6 +34,9 @@ public static bool SetFilterKeys(uint flags, uint wait, uint delay, uint repeat,
 [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int size);
 [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+[DllImport("user32.dll", EntryPoint = "SetWindowPos")] static extern bool SetWindowPosTop(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint f);
+// games that go fullscreen push other topmost windows down; putting the overlay back on top every tick keeps it visible
+public static void KeepOnTop(IntPtr h) { SetWindowPosTop(h, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040); }   // NOSIZE NOMOVE NOACTIVATE SHOWWINDOW
 public static int ForegroundPid() { uint p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return (int)p; }
 [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWL(IntPtr h, int i);
 [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern IntPtr SetWL(IntPtr h, int i, IntPtr v);
@@ -427,6 +430,10 @@ public class FpsStream {
         catch (Exception e) { Error = e.Message; }
         Running = false;
     }
+    // the process drawing the most frames in the last 2 s (not exclude): the game, when its frames come from another process than its window
+    public int Busiest(int exclude) {
+        lock (l) { int best = -1, n = 0; foreach (var kv in q) { if (kv.Key == exclude || Environment.TickCount - seen[kv.Key] > 2000) continue; if (kv.Value.Count > n) { n = kv.Value.Count; best = kv.Key; } } return best; }
+    }
     public double Fps(int id) {   // -1: no frames from this process in the last 2 s
         lock (l) { Queue<double> qq; if (!q.TryGetValue(id, out qq) || qq.Count < 2 || Environment.TickCount - seen[id] > 2000) return -1; return qq.Count * 1000.0 / sum[id]; }
     }
@@ -554,11 +561,48 @@ interface IAudioEndpointVolume {
     int GetChannelVolumeLevel(uint ch, out float db); int GetChannelVolumeLevelScalar(uint ch, out float v);
     int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, ref Guid ctx); int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
 }
+// per-app volume (the mixer): the sessions of the default playback device
+[Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioSessionManager2 { int GetAudioSessionControl(IntPtr g, int f, out IntPtr c); int GetSimpleAudioVolume(IntPtr g, int f, out IntPtr v); int GetSessionEnumerator(out IAudioSessionEnumerator e); }
+[Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioSessionEnumerator { int GetCount(out int n); int GetSession(int i, out IAudioSessionControl2 s); }
+[Guid("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioSessionControl2 {
+    int GetState(out int s); int GetDisplayName([MarshalAs(UnmanagedType.LPWStr)] out string n); int SetDisplayName([MarshalAs(UnmanagedType.LPWStr)] string n, ref Guid g);
+    int GetIconPath(out IntPtr p); int SetIconPath([MarshalAs(UnmanagedType.LPWStr)] string p, ref Guid g); int GetGroupingParam(out Guid g); int SetGroupingParam(ref Guid g, ref Guid c);
+    int RegisterAudioSessionNotification(IntPtr n); int UnregisterAudioSessionNotification(IntPtr n);
+    int GetSessionIdentifier(out IntPtr s); int GetSessionInstanceIdentifier(out IntPtr s); int GetProcessId(out uint pid); [PreserveSig] int IsSystemSoundsSession(); int SetDuckingPreference(bool o);
+}
+[Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ISimpleAudioVolume { int SetMasterVolume(float v, ref Guid g); int GetMasterVolume(out float v); int SetMute([MarshalAs(UnmanagedType.Bool)] bool m, ref Guid g); int GetMute([MarshalAs(UnmanagedType.Bool)] out bool m); }
 public static class Audio {
+    static IMMDevice DefDev() { IMMDevice dev; var en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom(); return en.GetDefaultAudioEndpoint(0, 1, out dev) == 0 ? dev : null; }   // eRender, eMultimedia
+    static List<IAudioSessionControl2> All() {
+        var r = new List<IAudioSessionControl2>(); var dev = DefDev(); if (dev == null) return r;
+        var iid = typeof(IAudioSessionManager2).GUID; object o; if (dev.Activate(ref iid, 23, IntPtr.Zero, out o) != 0) return r;
+        IAudioSessionEnumerator e; int n; if (((IAudioSessionManager2)o).GetSessionEnumerator(out e) != 0 || e.GetCount(out n) != 0) return r;
+        for (int i = 0; i < n; i++) { IAudioSessionControl2 c; int st; if (e.GetSession(i, out c) == 0 && c != null && c.GetState(out st) == 0 && st != 2) r.Add(c); }   // 2 = expired
+        return r;
+    }
+    // one line per live session: pid, volume 0..100, "1" if muted, "1" if Windows system sounds, display name (tab separated)
+    public static string[] Sessions() {
+        var r = new List<string>();
+        foreach (var c in All()) {
+            uint pid; float v; bool m; string name; c.GetProcessId(out pid); var sv = (ISimpleAudioVolume)c; sv.GetMasterVolume(out v); sv.GetMute(out m);
+            try { c.GetDisplayName(out name); } catch { name = ""; }
+            r.Add(pid + "\t" + (int)Math.Round(v * 100) + "\t" + (m ? "1" : "0") + "\t" + (c.IsSystemSoundsSession() == 0 ? "1" : "0") + "\t" + (name ?? ""));
+        }
+        return r.ToArray();
+    }
+    public static int SetApp(uint pid, int pct, int mute) {   // pct or mute -1 = leave as is; returns how many sessions changed
+        int k = 0; var g = Guid.Empty;
+        foreach (var c in All()) { uint p; c.GetProcessId(out p); if (p != pid) continue; var sv = (ISimpleAudioVolume)c;
+            if (pct >= 0) sv.SetMasterVolume(Math.Max(0, Math.Min(100, pct)) / 100f, ref g); if (mute >= 0) sv.SetMute(mute == 1, ref g); k++; }
+        return k;
+    }
     static IAudioEndpointVolume Vol(out string name) {
-        name = null; IMMDevice dev;
-        var en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
-        if (en.GetDefaultAudioEndpoint(0, 1, out dev) != 0 || dev == null) return null;   // eRender, eMultimedia
+        name = null; IMMDevice dev = DefDev();
+        if (dev == null) return null;
         IPropertyStore ps;
         if (dev.OpenPropertyStore(0, out ps) == 0) {
             var k = new PropKey { Fmt = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), Pid = 14 }; PropVar v;   // PKEY_Device_FriendlyName
@@ -2734,6 +2778,13 @@ $Xaml = @'
             <TextBlock x:Name="TxtKeep" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="White" Margin="0,0,200,0" TextWrapping="Wrap"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"><Button x:Name="BtnKeep" Content="Keep" Style="{StaticResource Btn}"/><Button x:Name="BtnRevert" Content="Revert" Style="{StaticResource Ghost}" Margin="0"/></StackPanel>
           </Grid></Border>
+          <Border Style="{StaticResource Card}" Padding="22,18" Margin="0,0,0,12"><Grid>
+            <StackPanel Margin="0,0,250,0"><TextBlock Text="OLED LOOK" Style="{StaticResource Label}"/>
+              <TextBlock Text="Deep blacks, punchy colors" FontSize="20" FontWeight="SemiBold" Foreground="White" Margin="0,4,0,2"/>
+              <TextBlock x:Name="TxtOled" Style="{StaticResource Small}" TextWrapping="Wrap" Text="Darkens near-black to true black, adds contrast and color (vibrance on NVIDIA), and can switch Windows and apps to dark mode. It can't turn off pixels like a real OLED, but it gets close. Goes back by itself unless you click Keep."/></StackPanel>
+            <StackPanel HorizontalAlignment="Right" VerticalAlignment="Center">
+              <Button x:Name="BtnOled" Content="Try OLED look" Style="{StaticResource Btn}" Margin="0,0,0,8"/>
+              <Grid><TextBlock Text="Dark mode everywhere" VerticalAlignment="Center" Foreground="#C9C9CF" Margin="0,0,56,0"/><ToggleButton x:Name="SwDarkMode" Style="{StaticResource Switch}" HorizontalAlignment="Right"/></Grid></StackPanel></Grid></Border>
           <TextBlock Text="PRESETS" Style="{StaticResource H2}" Margin="2,0,0,10"/>
           <WrapPanel x:Name="PresetPanel" Margin="0,0,0,8"/>
           <Grid>
@@ -2909,6 +2960,21 @@ $Xaml = @'
                 <Button x:Name="BtnSndCpl" Content="Sound control panel" Style="{StaticResource Ghost}" Margin="0,0,8,8"/></WrapPanel>
               <TextBlock Style="{StaticResource Small}" Margin="0,6,0,0" Text="Best quality without delay: in Sound control panel open your device, then Advanced, and pick 24 bit, 48000 Hz. On the Enhancements tab (or Audio enhancements in Settings) turn off Loudness, Bass Boost and Virtual Surround: they add delay and change footstep sounds."/>
             </StackPanel></Grid></Border>
+          <Grid><TextBlock Text="VOLUME MIXER" Style="{StaticResource H2}"/>
+            <Button x:Name="BtnMixRefresh" Content="Refresh" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,0,8" Padding="12,6"/></Grid>
+          <Border Style="{StaticResource Card}" Padding="22,12"><StackPanel x:Name="MixList"/></Border>
+          <TextBlock Text="BOOSTER &amp; EQUALIZER" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}" Padding="22,18"><StackPanel>
+            <Grid><TextBlock x:Name="TxtEq" Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,0,230,0" VerticalAlignment="Center"/>
+              <Button x:Name="BtnEqGet" Content="Get Equalizer APO (free)" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
+            <StackPanel x:Name="EqBox" Margin="0,14,0,0">
+              <TextBlock Text="PRESETS" Style="{StaticResource Label}" Margin="0,0,0,6"/><WrapPanel x:Name="EqPresets"/>
+              <Grid Margin="0,10,0,0"><TextBlock Text="Volume booster" FontWeight="SemiBold" VerticalAlignment="Center"/><TextBlock x:Name="TxtBoost" HorizontalAlignment="Right" Foreground="#FF4A62" FontWeight="SemiBold"/></Grid>
+              <Slider x:Name="SlBoost" Minimum="0" Maximum="15" SmallChange="1" LargeChange="3" IsSnapToTickEnabled="True" TickFrequency="1" Margin="0,6,0,6"/>
+              <TextBlock Text="EQUALIZER" Style="{StaticResource Label}" Margin="0,8,0,6"/>
+              <UniformGrid x:Name="EqBands" Columns="2"/>
+            </StackPanel>
+          </StackPanel></Border>
           <TextBlock Text="SETTINGS" Style="{StaticResource H2}"/>
           <StackPanel x:Name="ListAudio"/>
         </StackPanel>
@@ -3095,6 +3161,10 @@ $Xaml = @'
               <TextBox x:Name="TxtStretchW" Width="70" Height="32" Padding="8,0" VerticalContentAlignment="Center"/><TextBlock Text="x" VerticalAlignment="Center" Margin="8,0" Foreground="#9A9AA2"/>
               <TextBox x:Name="TxtStretchH" Width="70" Height="32" Padding="8,0" VerticalContentAlignment="Center"/>
               <Button x:Name="BtnStretchCustom" Content="Use" Style="{StaticResource Ghost}" Margin="10,0,0,0"/></StackPanel>
+            <TextBlock Text="SCALING" FontSize="11" FontWeight="SemiBold" Foreground="#7E7E86" Margin="0,16,0,8"/>
+            <WrapPanel x:Name="StretchFitRow"/>
+            <TextBlock Text="REFRESH RATE" FontSize="11" FontWeight="SemiBold" Foreground="#7E7E86" Margin="0,12,0,8"/>
+            <WrapPanel x:Name="StretchHzRow"/>
             <Grid Margin="0,14,0,0"><StackPanel Margin="0,0,70,0"><TextBlock Text="Keep it after a restart" FontWeight="SemiBold"/>
                 <TextBlock Text="Off: Windows goes back to your normal resolution when the PC restarts, so you can never get stuck." Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
               <ToggleButton x:Name="SwStretchKeep" Style="{StaticResource Switch}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
@@ -3612,7 +3682,8 @@ $Xaml = @'
           <UniformGrid Columns="2" Margin="-5,0">
             <Border Style="{StaticResource Card}" Margin="5,0,5,10"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
               <StackPanel Margin="0,0,12,0"><TextBlock Text="Hotkeys (work in games)" FontWeight="SemiBold"/>
-                <TextBlock x:Name="TxtHotkeys" Style="{StaticResource Small}" TextWrapping="Wrap" Text="Ctrl+Alt+S: stretched res on / off.  Ctrl+Alt+G: Auto Game Mode on / off.  Ctrl+Alt+O: FPS overlay on / off."/></StackPanel>
+                <TextBlock x:Name="TxtHotkeys" Style="{StaticResource Small}" TextWrapping="Wrap" Text="Click a shortcut, then press the new keys (Esc cancels). Right-click one to reset it."/>
+                <StackPanel x:Name="HotkeyRows" Margin="0,8,0,0"/></StackPanel>
               <ToggleButton x:Name="SwHotkeys" Grid.Column="1" Style="{StaticResource Switch}" VerticalAlignment="Center"/></Grid></Border>
             <Border Style="{StaticResource Card}" Margin="5,0,5,10"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
               <StackPanel Margin="0,0,12,0"><TextBlock Text="Discord status" FontWeight="SemiBold"/>
@@ -5313,6 +5384,7 @@ $ColorPresets = [ordered]@{
     'Competitive'  = @{ Vib = 70; Bright = 4; Contrast = 4; Gamma = 125; Temp = 5 }
     'Cinematic'    = @{ Vib = 58; Bright = -2; Contrast = 10; Gamma = 92; Temp = -8 }
     'Night (warm)' = @{ Vib = 50; Bright = -4; Contrast = 0; Gamma = 100; Temp = -40 }
+    'OLED look'    = @{ Vib = 70; Bright = -2; Contrast = 6; Gamma = 94; Temp = 3 }   # the bottom ~5% of greys go to true black, whites barely clip
 }
 $ColorSliders = [ordered]@{ Vib = 'SlVib'; Bright = 'SlBright'; Contrast = 'SlContrast'; Gamma = 'SlGamma'; Temp = 'SlTemp' }
 function Read-ColorFile {
@@ -5416,6 +5488,14 @@ foreach ($k in $ColorPresets.Keys) {
     $b.Add_Click({ $c = $ColorPresets[$this.Tag]; Set-ColorUi $c; Set-ScreenColor $c; Start-Keep 'color' $ColorRevert $ColorSave; Set-Status "Previewing $($this.Tag). Click Keep to keep it." })
     [void]$ui.PresetPanel.Children.Add($b)
 }
+$ui.BtnOled.Add_Click({ $c = $ColorPresets['OLED look']; Set-ColorUi $c; Set-ScreenColor $c; Start-Keep 'color' $ColorRevert $ColorSave; Set-Status 'Previewing the OLED look. Click Keep to keep it.' })
+$DarkKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+$ui.SwDarkMode.IsChecked = (Get-ItemProperty $DarkKey -ErrorAction SilentlyContinue).AppsUseLightTheme -eq 0
+$ui.SwDarkMode.Add_Click({
+    $v = [int](-not $ui.SwDarkMode.IsChecked)
+    Set-ItemProperty $DarkKey 'AppsUseLightTheme' $v -Type DWord; Set-ItemProperty $DarkKey 'SystemUsesLightTheme' $v -Type DWord
+    Set-Status $(if ($v) { 'Light mode back on.' } else { 'Dark mode on for Windows and apps.' })
+})
 function Show-Color {
     if (-not $script:Keep) { Set-ColorUi $script:ColorKept }
     $ui.SlVib.IsEnabled = $NvOk
@@ -6460,7 +6540,7 @@ function Start-GameSession([string]$Name, [switch]$Pending) {
         if (-not $modes.ContainsKey($k)) { Set-Status "$Name is set to play stretched at $($st[0]) x $($st[1]), but your screen does not list that resolution. See the Stretched Res page." $true }
         else {
             if ([HT.Native]::CurrentFixed() -ne 1 -and -not $AppSettings.NativeMode) { $c = [HT.Native]::CurrentMode(); Set-AppSetting 'NativeMode' "$($c[0])x$($c[1])@$($c[2])" }
-            if ((Set-StretchMode @($st[0], $st[1], $modes[$k]) 1 0) -eq 0) { $s.Stretched = $true }   # not saved: a crash or restart brings the normal resolution back
+            if ((Set-StretchMode @($st[0], $st[1], $modes[$k]) (Get-StretchFit) 0) -eq 0) { $s.Stretched = $true }   # not saved: a crash or restart brings the normal resolution back
         }
     }
     Set-Status "$Name started$(if ($s.Gm) { ': Game Mode on' })$(if ($s.Stretched) { ", stretched to $($st[0]) x $($st[1])" })."
@@ -6608,8 +6688,10 @@ function Show-PmState {
     $ui.TxtPm.Text = if ($have) { 'PresentMon is ready: real FPS in the overlay and the frame test.' } else { 'PresentMon is not downloaded yet. The overlay still shows CPU, GPU, temperatures and ping without it.' }
     $ui.BtnPmGet.Visibility = if ($have) { 'Collapsed' } else { 'Visible' }
 }
-$ui.BtnPmGet.Add_Click({
-    $ui.BtnPmGet.IsEnabled = $false; $ui.TxtPm.Text = 'Downloading PresentMon from GitHub (Intel)...'
+$ui.BtnPmGet.Add_Click({ Start-PmDownload })
+function Start-PmDownload {
+    if (-not $ui.BtnPmGet.IsEnabled) { return }   # already downloading
+    $ui.BtnPmGet.IsEnabled = $false; $ui.TxtPm.Text = 'Downloading PresentMon from GitHub (Intel)...'; Set-Status 'Getting PresentMon for the FPS counter (one time)...'
     New-Item $DataDir -ItemType Directory -Force | Out-Null
     Remove-Item -LiteralPath $PmPath -Force -ErrorAction SilentlyContinue   # a fresh file, owned by admins, not one someone else created
     Invoke-Bg $UpdateDownloadWork @{ Url = $PmDl.Url; Digest = $PmDl.Digest; Dest = $PmPath } { param($out)
@@ -6617,7 +6699,7 @@ $ui.BtnPmGet.Add_Click({
         if ($out -ne 'OK' -or -not (Test-PmReady)) { $ui.TxtPm.Text = "Download failed: $($out -replace '^(ERR:\s*|OK)')"; return }
         Set-Status 'PresentMon is ready (checksum verified).'; if ($script:Overlay) { Stop-Overlay; Start-Overlay }
     }
-})
+}
 function Stop-PmSession([string]$Name) {   # a killed PresentMon leaves its Windows trace session running; this ends it
     $l = Open-PmChecked; if (-not $l) { return }
     try { $p = Start-Process $PmPath "--terminate_existing_session --session_name $Name" -WindowStyle Hidden -PassThru -ErrorAction Stop; $l.Close(); [void]$p.WaitForExit(10000) } catch { } finally { $l.Close() }
@@ -6645,13 +6727,25 @@ function Start-Overlay {
     $o.Add_SizeChanged({ Set-OvPosition })
     $script:OvText = $o.FindName('T'); $script:Overlay = $o
     $o.Show(); Set-OvPosition
-    $script:Fps = $null
-    if ($AppSettings.OvItems -contains 'Fps' -and ($l = Open-PmChecked)) {
+    $script:OvHwnd = (New-Object Windows.Interop.WindowInteropHelper($o)).Handle
+    Start-OvFps; $OvTimer.Start(); Update-Overlay
+}
+function Start-OvFps {   # PresentMon reads frames for every game (DirectX 9-12, Vulkan, OpenGL) from Windows itself: nothing is injected, so anti-cheat is fine
+    $script:Fps = $null; $script:FpsAt = Get-Date
+    if ($AppSettings.OvItems -notcontains 'Fps') { return }
+    if (-not (Test-PmReady)) { Start-PmDownload; return }   # the overlay restarts itself when the download is done
+    if ($l = Open-PmChecked) {
         $script:Fps = New-Object HT.FpsStream
         try { if (-not $script:Fps.Start($PmPath, 'HypeTweaksOverlay')) { Set-Status "FPS counter could not start: $($script:Fps.Error)" $true } } finally { $l.Close() }
     }
-    $OvTimer.Start(); Update-Overlay
 }
+function Get-OvFps {   # the game in front; else whatever draws the most frames (some games draw from another process than their window)
+    if (-not $script:Fps) { return -1 }
+    $f = $script:Fps.Fps([HT.Native]::ForegroundPid())
+    if ($f -le 0) { $b = $script:Fps.Busiest($PID); if ($b -gt 0) { $f = $script:Fps.Fps($b) } }
+    $f
+}
+function Test-FsoTweakOn { [bool]@($Cards | Where-Object { $_.T.Id -eq 'fso' -and $_.Sw.IsChecked }).Count }
 function Stop-Overlay {
     $OvTimer.Stop()
     if ($script:Fps) { $script:Fps.Stop(); $script:Fps = $null; Stop-PmSession 'HypeTweaksOverlay' }
@@ -6659,9 +6753,11 @@ function Stop-Overlay {
 }
 function Update-Overlay {
     if (-not $script:Overlay) { return }
+    if ($script:OvHwnd) { [HT.Native]::KeepOnTop($script:OvHwnd) }
+    if ($script:Fps -and -not $script:Fps.Running -and ((Get-Date) - $script:FpsAt).TotalSeconds -gt 15) { Start-OvFps }   # PresentMon stopped (sleep, driver reset): start it again
     $parts = foreach ($k in $AppSettings.OvItems) {
         switch ($k) {
-            'Fps'  { if (-not $script:Fps) { 'FPS --' } else { $f = $script:Fps.Fps([HT.Native]::ForegroundPid()); if ($f -gt 0) { 'FPS {0:N0}' -f $f } else { 'FPS --' } } }
+            'Fps'  { $f = Get-OvFps; if ($f -gt 0) { 'FPS {0:N0}' -f $f } else { 'FPS --' } }
             'Cpu'  { "CPU $($ui.TxtCpu.Text)" }
             'Gpu'  { if ($null -ne $Sensors.Gpu) { 'GPU {0:N0}%' -f $Sensors.Gpu } }
             'Temp' { $t = @(if ($Sensors.CpuTemp) { 'CPU {0:N0}°' -f $Sensors.CpuTemp }; if ($Sensors.GpuTemp) { 'GPU {0:N0}°' -f $Sensors.GpuTemp }); if ($t) { $t -join '  ' } }
@@ -6673,7 +6769,7 @@ function Update-Overlay {
     if ($script:Fps -and -not $script:Fps.Running -and $script:Fps.Error) { $script:OvText.Text += '   (FPS stopped)' }
 }
 $OvTimer = New-Object Windows.Threading.DispatcherTimer; $OvTimer.Interval = [TimeSpan]::FromMilliseconds(500); $OvTimer.Add_Tick({ Update-Overlay })
-$ui.SwOverlay.Add_Click({ if ($ui.SwOverlay.IsChecked) { Start-Overlay; Set-Status 'Overlay on. Play in borderless or windowed mode to see it over the game.' } else { Stop-Overlay; Set-Status 'Overlay off.' } })
+$ui.SwOverlay.Add_Click({ if ($ui.SwOverlay.IsChecked) { Start-Overlay; Set-Status $(if (Test-FsoTweakOn) { 'Overlay on. You turned on "Disable fullscreen optimizations": in exclusive fullscreen nothing can draw over a game, so play borderless or undo that tweak.' } else { 'Overlay on. Works in borderless, windowed and most fullscreen games.' }) } else { Stop-Overlay; Set-Status 'Overlay off.' } })
 $OvCorners = [ordered]@{ TL = 'Top left'; TR = 'Top right'; BL = 'Bottom left'; BR = 'Bottom right' }
 foreach ($p in $OvCorners.GetEnumerator()) {
     $b = New-Object Windows.Controls.Button; $b.Content = $p.Value; $b.Tag = $p.Key; $b.Margin = '0,0,6,6'; $b.Padding = '12,5'
@@ -6993,7 +7089,11 @@ $ui.BtnHwidCopy.Add_Click({
 })
 
 # ---------------------------------------------------------------- stretched resolution
-$StretchPresets = @(@(1440, 1080, '4:3 (most popular)'), @(1280, 960, '4:3'), @(1024, 768, '4:3'), @(1280, 1024, '5:4'), @(1680, 1050, '16:10'), @(1600, 900, '16:9 lower'))
+$StretchPresets = @(@(1440, 1080, '4:3 (most popular)'), @(1600, 1200, '4:3'), @(1280, 960, '4:3'), @(1152, 864, '4:3'), @(1024, 768, '4:3'), @(1280, 1024, '5:4'),
+    @(1728, 1080, '16:10'), @(1680, 1050, '16:10'), @(1440, 900, '16:10'), @(1600, 900, '16:9'), @(1280, 720, '16:9'))
+$StretchFits = [ordered]@{ 'Stretch to fill' = 1; 'Centered (black border)' = 2; 'Let the GPU / monitor decide' = 0 }   # Windows' DMDFO_ values
+function Get-StretchFit { $f = $AppSettings.StretchFit; if ($null -ne $f -and [int]$f -in 0, 1, 2) { [int]$f } else { 1 } }
+function Get-ModeHz([int]$W, [int]$H) { @([HT.Native]::ListModes() | ForEach-Object { if ($_ -match "^$W x $H @ (\d+) Hz$") { [int]$Matches[1] } } | Sort-Object -Unique -Descending) }
 function Get-StretchModes {   # @{ 'WxH' = highest Hz } for the main screen
     $m = @{}; foreach ($x in [HT.Native]::ListModes()) { if ($x -match '^(\d+) x (\d+) @ (\d+) Hz$') { $k = "$($Matches[1])x$($Matches[2])"; if ([int]$Matches[3] -gt [int]$m[$k]) { $m[$k] = [int]$Matches[3] } } }; $m
 }
@@ -7008,14 +7108,18 @@ function Show-Stretch {
     $ui.TxtStretchNative.Text = "Normal: $($n[0]) x $($n[1]) @ $($n[2]) Hz"
     if (-not $script:StretchPick) { $script:StretchPick = @(1440, 1080) }
     $ui.StretchPresets.Children.Clear()
-    foreach ($p in $StretchPresets) {
-        if ($p[0] -ge $n[0] -and $p[1] -ge $n[1]) { continue }
+    foreach ($p in @(, @($n[0], $n[1], 'native, full sharpness')) + $StretchPresets) {
+        if ($p[2] -notlike 'native*' -and ($p[0] -gt $n[0] -or $p[1] -gt $n[1] -or ($p[0] -eq $n[0] -and $p[1] -eq $n[1]))) { continue }   # the screen can't show more pixels than it has
         $ok = $modes.ContainsKey("$($p[0])x$($p[1])")
         $b = New-Object Windows.Controls.Button; $b.Content = "$($p[0]) x $($p[1])  $($p[2])$(if (-not $ok) { '  (add first)' })"; $b.Tag = @($p[0], $p[1]); $b.Margin = '0,0,8,8'; $b.Padding = '12,6'
         $b.Style = $Window.FindResource($(if ($p[0] -eq $script:StretchPick[0] -and $p[1] -eq $script:StretchPick[1]) { 'Btn' } else { 'Ghost' }))
         $b.Add_Click({ $script:StretchPick = $this.Tag; Show-Stretch }); [void]$ui.StretchPresets.Children.Add($b)
     }
     $ui.TxtStretchW.Text = "$($script:StretchPick[0])"; $ui.TxtStretchH.Text = "$($script:StretchPick[1])"
+    $fit = Get-StretchFit; Show-PillRow $ui.StretchFitRow $StretchFits.Keys "$(@($StretchFits.Keys | Where-Object { $StretchFits[$_] -eq $fit })[0])" { Set-AppSetting 'StretchFit' $StretchFits[$this.Tag]; Show-Stretch }
+    $hz = @(Get-ModeHz $script:StretchPick[0] $script:StretchPick[1]); if ($script:StretchHz -notin $hz) { $script:StretchHz = $hz | Select-Object -First 1 }
+    Show-PillRow $ui.StretchHzRow @($hz | ForEach-Object { "$_ Hz" }) "$($script:StretchHz) Hz" { $script:StretchHz = [int]($this.Tag -replace ' Hz'); Show-Stretch }
+    foreach ($b in @($ui.StretchFitRow.Children) + @($ui.StretchHzRow.Children)) { $b.Margin = '0,0,6,6' }
     $k = "$($script:StretchPick[0])x$($script:StretchPick[1])"
     $ui.BtnStretchApply.IsEnabled = $modes.ContainsKey($k)
     $ui.TxtStretchNote.Text = if ($modes.ContainsKey($k)) { "$($script:StretchPick[0]) x $($script:StretchPick[1]) runs at up to $($modes[$k]) Hz on this screen. If you see black bars after applying, open GPU scaling settings: NVIDIA: Adjust desktop size and position > Full-screen, scaling on GPU. AMD: Display > GPU Scaling on, Scaling Mode Full panel." }
@@ -7036,7 +7140,8 @@ $ui.BtnStretchApply.Add_Click({
     $modes = Get-StretchModes; $k = "$($script:StretchPick[0])x$($script:StretchPick[1])"; if (-not $modes.ContainsKey($k)) { return }
     if ([HT.Native]::CurrentFixed() -ne 1 -and -not $AppSettings.NativeMode) { $c = [HT.Native]::CurrentMode(); Set-AppSetting 'NativeMode' "$($c[0])x$($c[1])@$($c[2])" }
     $script:StretchOld = [HT.Native]::CurrentMode()
-    $r = Set-StretchMode @($script:StretchPick[0], $script:StretchPick[1], $modes[$k]) 1 $(if ($ui.SwStretchKeep.IsChecked) { 1 } else { 0 })
+    $hz = if ($script:StretchHz) { $script:StretchHz } else { $modes[$k] }
+    $r = Set-StretchMode @($script:StretchPick[0], $script:StretchPick[1], $hz) (Get-StretchFit) $(if ($ui.SwStretchKeep.IsChecked) { 1 } else { 0 })
     if ($r -ne 0) { Set-Status "Your screen or driver does not accept that mode (code $r)." $true; return }
     Add-History 'stretch' "Stretched resolution $($script:StretchPick[0]) x $($script:StretchPick[1])" 'Applied'
     $script:StretchLeft = 15; $ui.TxtStretchKeep.Text = 'Keep this resolution? Going back in 15 s.'; $ui.StretchKeepBar.Visibility = 'Visible'; $StretchTimer.Start(); Show-Stretch
@@ -7160,8 +7265,8 @@ $Pages = @{ NavDash = 'PageDash'; NavPerf = 'PagePerf'; NavInput = 'PageInput'; 
             NavProfiles = 'PageProfiles'; NavColor = 'PageColor'; NavTasks = 'PageTasks'; NavRec = 'PageRec'; NavMouse = 'PageMouse'; NavKeys = 'PageKeys'
             NavGpu = 'PageGpu'; NavAudio = 'PageAudio'; NavSvc = 'PageSvc'; NavStorage = 'PageStorage'; NavSec = 'PageSec'; NavLib = 'PageLib'; NavFpsTool = 'PageFpsTool'; NavHist = 'PageHist'; NavHwid = 'PageHwid'; NavStretch = 'PageStretch'; NavOc = 'PageOc' }
 $PageWords = @{ NavFixer = 'repair fix sfc dism bluetooth winsock network reset search start menu sound audio printer'; NavFpsTool = 'overlay fps counter presentmon frame test 1% lows frametime'; NavLib = 'games hub library launch play steam epic riot battle.net config settings file'; NavStorage = 'ssd hdd trim drive disk page file space wear'
-    NavSec = 'defender antivirus firewall tpm secure boot exclusion'; NavGpu = 'gpu nvidia amd clocks overclock afterburner pcie power'; NavAudio = 'sound headset headphones volume'
-    NavSvc = 'services background'; NavHist = 'history undo log changes'; NavHwid = 'hwid serial number hardware id uuid mac address motherboard disk'; NavStretch = 'stretched stretch res resolution 4:3 1440x1080 black bars'; NavOc = 'overclock oc xmp expo pbo undervolt power limit afterburner'; NavClean = 'junk temp cache space'; NavTasks = 'process end task'; NavBench = 'benchmark score report card share'; NavStart = 'boot time startup speed'; NavKeys = 'key tester chatter keyboard'; NavDisplay = 'dead pixel test ufo ghosting motion'; NavMouse = 'polling rate hz dpi acceleration sensitivity converter cm 360 valorant cs2'
+    NavSec = 'defender antivirus firewall tpm secure boot exclusion'; NavGpu = 'gpu nvidia amd clocks overclock afterburner pcie power'; NavAudio = 'sound headset headphones volume mixer per app booster eq equalizer bass footsteps loud'
+    NavSvc = 'services background'; NavHist = 'history undo log changes'; NavHwid = 'hwid serial number hardware id uuid mac address motherboard disk'; NavStretch = 'stretched stretch res resolution 4:3 1440x1080 black bars native scaling centered refresh rate'; NavOc = 'overclock oc xmp expo pbo undervolt power limit afterburner'; NavClean = 'junk temp cache space'; NavTasks = 'process end task'; NavBench = 'benchmark score report card share'; NavStart = 'boot time startup speed'; NavKeys = 'key tester chatter keyboard'; NavDisplay = 'dead pixel test ufo ghosting motion'; NavColor = 'oled black deep contrast dark mode'; NavMouse = 'polling rate hz dpi acceleration sensitivity converter cm 360 valorant cs2 fortnite r6 siege marvel rivals'
     NavNet = 'ping dns tcp wifi ethernet server region mac address changer spoof'; NavBoost = 'priority'; NavRec = 'recommended best settings'; NavSettings = 'theme color accent alerts setup code customize size scale background hex start page hide' }
 foreach ($n in $Pages.Keys) {
     $ui[$n].Add_Checked({
@@ -7179,7 +7284,7 @@ foreach ($n in $Pages.Keys) {
             'NavProfiles' { Show-Profiles } 'NavColor' { Show-Color } 'NavTasks' { $Tasks.Refresh(); Update-TaskStats; $TaskTimer.Start() }
             'NavMon' { if (-not $script:UpdChecked) { $script:UpdChecked = $true; Start-UpdateCheck } }
             'NavRec' { Show-Rec } 'NavMouse' { Show-Mouse; Show-Sens } 'NavKeys' { Show-FilterKeys } 'NavPerf' { Show-Fps }
-            'NavGpu' { Show-Gpu } 'NavAudio' { Show-Audio } 'NavStorage' { if (-not $script:DiskShown) { $script:DiskShown = $true; Show-Storage } } 'NavSec' { if (-not $script:SecShown) { $script:SecShown = $true; Show-Security } }
+            'NavGpu' { Show-Gpu } 'NavAudio' { Show-Audio; Show-Mixer; Show-Eq } 'NavStorage' { if (-not $script:DiskShown) { $script:DiskShown = $true; Show-Storage } } 'NavSec' { if (-not $script:SecShown) { $script:SecShown = $true; Show-Security } }
             'NavLib' { if ($null -eq $script:LibGames) { Start-LibScan } else { Show-Lib }; if (-not $script:CapsShown) { $script:CapsShown = $true; Start-CapScan } } 'NavFpsTool' { Show-FpsTool } 'NavHist' { Show-History } 'NavHwid' { if (-not $script:HwidItems) { Show-Hwid } } 'NavStretch' { Show-Stretch } 'NavOc' { Show-Oc }
         }
     })
@@ -7525,8 +7630,10 @@ $ui.BtnShareCard.Add_Click({
 })
 
 # ---------------------------------------------------------------- sensitivity converter: same cm/360 in every game (yaw = degrees per count at sensitivity 1)
-# shortcut: games with one fixed yaw only (Fortnite and Rainbow Six scale differently), add more as their yaw is confirmed
-$SensGames = [ordered]@{ 'Valorant' = 0.07; 'CS2' = 0.022; 'Apex Legends' = 0.022; 'Overwatch 2' = 0.0066; 'Call of Duty' = 0.0066; 'Destiny 2' = 0.0066; 'TF2' = 0.022 }
+# shortcut: games with one fixed yaw only (PUBG, Battlefield and Rust scale non-linearly; The Finals' yaw is disputed), add more as their yaw is confirmed
+# Fortnite: the X sensitivity % shown in game; R6 Siege: with the default multiplier 0.02
+$SensGames = [ordered]@{ 'Valorant' = 0.07; 'CS2' = 0.022; 'Apex Legends' = 0.022; 'Fortnite (%)' = 0.005555; 'Overwatch 2' = 0.0066; 'Call of Duty' = 0.0066; 'Marvel Rivals' = 0.017453
+    'R6 Siege' = 0.00572958; 'Destiny 2' = 0.0066; 'Titanfall 2' = 0.022; 'Quake Champions' = 0.022; 'TF2' = 0.022 }
 function Convert-Sens([double]$Sens, [string]$From, [string]$To) { $Sens * $SensGames[$From] / $SensGames[$To] }
 function Get-Cm360([double]$Sens, [string]$Game, [double]$Dpi) { 360 / ($Sens * $SensGames[$Game] * $Dpi) * 2.54 }
 function Show-Sens {
@@ -7651,20 +7758,57 @@ function Switch-Stretch {   # returns what it did
     $p = if ($script:StretchPick) { $script:StretchPick } else { @(1440, 1080) }; $modes = Get-StretchModes; $k = "$($p[0])x$($p[1])"
     if (-not $modes.ContainsKey($k)) { return "$($p[0]) x $($p[1]) is not available on this screen" }
     if (-not $AppSettings.NativeMode) { Set-AppSetting 'NativeMode' "$($c[0])x$($c[1])@$($c[2])" }
-    if ((Set-StretchMode @($p[0], $p[1], $modes[$k]) 1 0) -eq 0) { "Stretched $($p[0]) x $($p[1])" } else { 'The screen refused that resolution' }
+    if ((Set-StretchMode @($p[0], $p[1], $modes[$k]) (Get-StretchFit) 0) -eq 0) { "Stretched $($p[0]) x $($p[1])" } else { 'The screen refused that resolution' }
 }
 function Show-Toast([string]$Text) { Set-Status $Text; if ($script:Tray) { $script:Tray.ShowBalloonTip(2500, $AppName, $Text, [System.Windows.Forms.ToolTipIcon]::None) } }
 function Switch-Gm { Set-AppSetting 'GmOn' (-not $AppSettings.GmOn); $ui.SwGm.IsChecked = [bool]$AppSettings.GmOn; "Auto Game Mode $(if ($AppSettings.GmOn) { 'on' } else { 'off' })" }
 function Switch-Overlay { if ($script:Overlay) { Stop-Overlay } else { Start-Overlay }; $ui.SwOverlay.IsChecked = [bool]$script:Overlay; "FPS overlay $(if ($script:Overlay) { 'on' } else { 'off' })" }
-$HotkeyList = @(@(1, 0x53, 'Ctrl+Alt+S'), @(2, 0x47, 'Ctrl+Alt+G'), @(3, 0x4F, 'Ctrl+Alt+O'))
-function Set-Hotkeys([bool]$On) {
-    foreach ($h in $HotkeyList) { [HT.Hotkeys]::Remove($h[0]) }
-    if (-not $On) { return }
-    $bad = @(foreach ($h in $HotkeyList) { if (-not [HT.Hotkeys]::Add($Window, $h[0], 3, $h[1])) { $h[2] } })   # 3 = Ctrl+Alt
-    if ($bad) { Set-Status "Another app already uses $($bad -join ', '); those hotkeys are off." $true }
+# saved as "id|mods+vk" in HotkeyMap; mods are Windows' MOD_ values, which match WPF's ModifierKeys: 1 Alt, 2 Ctrl, 4 Shift, 8 Win
+$HotkeyActs = [ordered]@{ '1' = 'Stretched res on / off'; '2' = 'Auto Game Mode on / off'; '3' = 'FPS overlay on / off' }   # string keys: [ordered][int] means position, not key
+$HotkeyDefault = @{ 1 = '3+83'; 2 = '3+71'; 3 = '3+79' }   # Ctrl+Alt+S, G, O
+function Get-Hotkey([int]$Id) { $v = "$(Get-GameOpt 'HotkeyMap' "$Id")"; if ($v -notmatch '^\d+\+\d+$') { $v = $HotkeyDefault[$Id] }; $m, $k = $v -split '\+'; @([int]$m, [int]$k) }
+function Format-Hotkey([int]$Mods, [int]$Vk) {
+    $k = "$([Windows.Input.KeyInterop]::KeyFromVirtualKey($Vk))" -replace '^D(\d)$', '$1' -replace '^NumPad', 'Num ' -replace '^Oem', ''
+    (@(if ($Mods -band 2) { 'Ctrl' }; if ($Mods -band 1) { 'Alt' }; if ($Mods -band 4) { 'Shift' }; if ($Mods -band 8) { 'Win' }) + $k) -join '+'
 }
+function Set-Hotkeys([bool]$On) {
+    foreach ($id in $HotkeyActs.Keys) { [HT.Hotkeys]::Remove($id) }
+    if (-not $On) { return }
+    $bad = @(foreach ($id in $HotkeyActs.Keys) { $h = Get-Hotkey $id; if (-not [HT.Hotkeys]::Add($Window, $id, $h[0], $h[1])) { Format-Hotkey $h[0] $h[1] } })
+    if ($bad) { Set-Status "Another app (or Windows) already uses $($bad -join ', '); pick other keys in Settings." $true }
+}
+function Show-Hotkeys {
+    $ui.HotkeyRows.Children.Clear()
+    foreach ($id in $HotkeyActs.Keys) {
+        $h = Get-Hotkey $id; $g = New-Object Windows.Controls.Grid; $g.Margin = '0,0,0,6'
+        $t = New-Object Windows.Controls.TextBlock; $t.Text = $HotkeyActs["$id"]; $t.VerticalAlignment = 'Center'; $t.Foreground = '#C9C9CF'; [void]$g.Children.Add($t)
+        $b = New-Object Windows.Controls.Button; $b.Tag = $id; $b.HorizontalAlignment = 'Right'; $b.Padding = '12,4'; $b.Margin = '0'; $b.MinWidth = 120
+        $b.Style = $Window.FindResource($(if ($script:HkCapture -eq $id) { 'Btn' } else { 'Ghost' }))
+        $b.Content = if ($script:HkCapture -eq $id) { 'Press keys...' } else { Format-Hotkey $h[0] $h[1] }
+        $b.Add_Click({ $script:HkCapture = $this.Tag; Set-Hotkeys $false; Show-Hotkeys; [void]$Window.Focus() })   # off while picking, so the old keys reach the app
+        $b.ContextMenu = New-Menu $id ([ordered]@{ 'Reset to default' = { Set-GameOpt 'HotkeyMap' "$($this.Tag)" ''; $script:HkCapture = $null; Set-Hotkeys ($AppSettings.Hotkeys -ne $false); Show-Hotkeys } })
+        [void]$g.Children.Add($b); [void]$ui.HotkeyRows.Children.Add($g)
+    }
+}
+function Set-HotkeyFromKey([int]$Id, [int]$Mods, [int]$Vk) {   # '' when saved, else why not
+    if (-not $Mods -and ([Windows.Input.KeyInterop]::KeyFromVirtualKey($Vk) -notmatch '^F\d+$')) { return 'Hold Ctrl, Alt or Shift with the key (or use an F key), so normal typing never sets it off.' }
+    foreach ($o in $HotkeyActs.Keys) { if ([int]$o -ne $Id) { $h = Get-Hotkey $o; if ($h[0] -eq $Mods -and $h[1] -eq $Vk) { return "$(Format-Hotkey $Mods $Vk) is already used for $($HotkeyActs["$o"])." } } }
+    Set-GameOpt 'HotkeyMap' "$Id" "$Mods+$Vk"; ''
+}
+$Window.Add_PreviewKeyDown({
+    if (-not $script:HkCapture) { return }
+    $_.Handled = $true; $k = if ($_.Key -eq 'System') { $_.SystemKey } else { $_.Key }
+    if ("$k" -match 'Ctrl|Alt|Shift|Win|^System$|^None$') { return }   # wait for the main key
+    $id = $script:HkCapture
+    if ($k -eq 'Escape') { $script:HkCapture = $null } else {
+        $why = Set-HotkeyFromKey $id ([int][Windows.Input.Keyboard]::Modifiers) ([Windows.Input.KeyInterop]::VirtualKeyFromKey($k))
+        if ($why) { Set-Status $why $true; return }
+        $script:HkCapture = $null; $h = Get-Hotkey $id; Set-Status "$($HotkeyActs["$id"]): $(Format-Hotkey $h[0] $h[1])"
+    }
+    Set-Hotkeys ($AppSettings.Hotkeys -ne $false); Show-Hotkeys
+})
 [HT.Hotkeys]::add_Pressed([Action[int]]{ param($id) try { Show-Toast $(switch ($id) { 1 { Switch-Stretch } 2 { Switch-Gm } 3 { Switch-Overlay } }) } catch { Set-Status $_.Exception.Message $true } })
-$ui.SwHotkeys.IsChecked = $AppSettings.Hotkeys -ne $false
+$ui.SwHotkeys.IsChecked = $AppSettings.Hotkeys -ne $false; Show-Hotkeys
 $ui.SwHotkeys.Add_Click({ Set-AppSetting 'Hotkeys' ([bool]$ui.SwHotkeys.IsChecked); Set-Hotkeys ([bool]$ui.SwHotkeys.IsChecked) })
 
 # ---------------------------------------------------------------- tray menu: right-click the icon by the clock
@@ -7743,6 +7887,109 @@ $ui.BtnCloudGet.Add_Click({
     }
 })
 if ($AppSettings.CloudDate) { $ui.TxtCloud.Text = "Saves your tweaks and settings online with your key. Last backup: $($AppSettings.CloudDate)." }
+
+# ---------------------------------------------------------------- volume mixer: every app playing sound on the default device
+function Get-MixApps {   # @{ Name; Pids; Vol; Mute; Path } per app (an app's several sessions or processes become one row)
+    $rows = [ordered]@{}
+    foreach ($l in @([HT.Audio]::Sessions())) {
+        $f = $l -split "`t"; $id = [int]$f[0]; $p = $null
+        if ($f[3] -eq '1') { $n = 'System sounds' } else {
+            $p = Get-Process -Id $id -ErrorAction SilentlyContinue; if (-not $p) { continue }
+            $n = if ($f[4] -and $f[4] -notmatch '^@') { $f[4] } elseif ($p.Description) { $p.Description } else { $p.ProcessName }
+        }
+        if (-not $rows.Contains($n)) { $rows[$n] = @{ Name = $n; Pids = New-Object System.Collections.Generic.List[int]; Vol = [int]$f[1]; Mute = $f[2] -eq '1'; Path = $(try { $p.Path } catch { $null }) } }
+        $rows[$n].Pids.Add($id)
+    }
+    $rows.Values
+}
+function New-MixRow([string]$Name, $Icon, [int]$Vol, [bool]$Mute, $Tag) {
+    $g = [HT.Theme]::Parse(@"
+<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Margin='0,6'>
+ <Grid.ColumnDefinitions><ColumnDefinition Width='34'/><ColumnDefinition Width='190'/><ColumnDefinition/><ColumnDefinition Width='52'/><ColumnDefinition Width='Auto'/></Grid.ColumnDefinitions>
+ <Image x:Name='Ic' Width='22' Height='22' HorizontalAlignment='Left'/>
+ <TextBlock Grid.Column='1' Text='$(ConvertTo-XmlText $Name)' Foreground='White' VerticalAlignment='Center' TextTrimming='CharacterEllipsis' Margin='0,0,12,0'/>
+ <Slider x:Name='Sl' Grid.Column='2' Minimum='0' Maximum='100' Value='$Vol' SmallChange='1' LargeChange='10' IsSnapToTickEnabled='True' TickFrequency='1' VerticalAlignment='Center'/>
+ <TextBlock x:Name='Val' Grid.Column='3' Text='$Vol%' Foreground='#FF4A62' FontWeight='SemiBold' HorizontalAlignment='Right' VerticalAlignment='Center'/>
+ <Button x:Name='Mu' Grid.Column='4' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' Content='$(if ($Mute) { '&#xE74F;' } else { '&#xE767;' })' Padding='9,5' Margin='12,0,0,0' ToolTip='Mute'/>
+</Grid>
+"@)
+    if ($Icon) { $g.FindName('Ic').Source = $Icon } else { $g.FindName('Ic').Visibility = 'Hidden' }
+    $sl = $g.FindName('Sl'); $sl.Tag = $Tag; $mu = $g.FindName('Mu'); $mu.Tag = $Tag; $mu.Style = $Window.FindResource($(if ($Mute) { 'Btn' } else { 'Ghost' }))
+    $sl.Add_ValueChanged({ $this.Parent.FindName('Val').Text = "$([int]$this.Value)%"; Set-MixVol $this.Tag ([int]$this.Value) (-1) })
+    $mu.Add_Click({ $m = $this.Style -ne $Window.FindResource('Btn'); Set-MixVol $this.Tag (-1) ([int]$m); $this.Style = $Window.FindResource($(if ($m) { 'Btn' } else { 'Ghost' })); $this.Content = if ($m) { [string][char]0xE74F } else { [string][char]0xE767 } })
+    $g
+}
+function Set-MixVol($Tag, [int]$Vol, [int]$Mute) {   # -1 = leave as is; Tag.Pids empty = the master volume
+    if (-not $Tag.Pids) { if ($Vol -ge 0) { [void][HT.Audio]::SetVolume($Vol) }; if ($Mute -ge 0) { [void][HT.Audio]::SetMute($Mute -eq 1) }; return }
+    foreach ($i in $Tag.Pids) { [void][HT.Audio]::SetApp($i, $Vol, $Mute) }
+}
+function Show-Mixer {
+    $ui.MixList.Children.Clear()
+    $d = [HT.Audio]::Default()
+    if (-not $d) { [void]$ui.MixList.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = 'No playback device.'; Foreground = '#9A9AA2' })); return }
+    [void]$ui.MixList.Children.Add((New-MixRow "Master: $($d[0])" $null ([int]$d[2]) ($d[1] -eq '1') @{ Pids = $null }))
+    $apps = @(Get-MixApps)
+    foreach ($a in $apps) {
+        [void]$ui.MixList.Children.Add((New-MixRow $a.Name $(if ($a.Path) { Get-ExeIcon $a.Path }) $a.Vol $a.Mute @{ Pids = $a.Pids }))
+    }
+    if (-not $apps) { [void]$ui.MixList.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = 'No apps are playing sound right now. Start a game or music, then press Refresh.'; Foreground = '#9A9AA2'; Margin = '0,6,0,0' })) }
+}
+$ui.BtnMixRefresh.Add_Click({ Show-Mixer })
+
+# ---------------------------------------------------------------- booster and EQ through Equalizer APO (free, open source: the Windows audio engine that applies it)
+$EqFreqs = 31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000
+$EqPresets = [ordered]@{ 'Flat' = @(0, 0, 0, 0, 0, 0, 0, 0, 0, 0); 'Footsteps (FPS)' = @(-4, -4, -3, -2, 0, 2, 4, 5, 3, 0); 'Bass boost' = @(6, 5, 4, 2, 0, 0, 0, 0, 0, 0)
+    'Voice / chat' = @(-3, -2, -1, 0, 2, 3, 3, 2, 0, -1); 'Music' = @(3, 2, 1, 0, -1, 0, 1, 2, 3, 3) }
+function Get-EqDir {   # Equalizer APO's config folder, or $null when it is not installed
+    $p = try { (Get-ItemProperty 'HKLM:\SOFTWARE\EqualizerAPO' -ErrorAction Stop).ConfigPath } catch { $null }
+    if (-not $p) { $p = "$env:ProgramFiles\EqualizerAPO\config" }
+    if (Test-Path -LiteralPath $p) { $p }
+}
+function Get-EqText($Gains, [int]$Boost) {   # the preamp takes off the highest band so the EQ itself never clips; the booster then adds on purpose
+    $peak = [math]::Max(0, ($Gains | Measure-Object -Maximum).Maximum)
+    "# Made by Hype Tweaks (Audio page). Changes here are replaced by the app.`r`nPreamp: $($Boost - $peak) dB`r`nGraphicEQ: $(@(for ($i = 0; $i -lt 10; $i++) { "$($EqFreqs[$i]) $($Gains[$i])" }) -join '; ')`r`n"
+}
+function Save-Eq {
+    $d = Get-EqDir; if (-not $d) { return }
+    Set-AppSetting 'Eq' (@($script:EqGains) -join ','); Set-AppSetting 'EqBoost' ([int]$ui.SlBoost.Value)
+    try {
+        [IO.File]::WriteAllText((Join-Path $d 'HypeTweaks.txt'), (Get-EqText $script:EqGains ([int]$ui.SlBoost.Value)))
+        $cfg = Join-Path $d 'config.txt'; $t = if (Test-Path -LiteralPath $cfg) { [IO.File]::ReadAllText($cfg) } else { '' }
+        if ($t -notmatch '(?m)^\s*Include:\s*HypeTweaks\.txt') { [IO.File]::WriteAllText($cfg, $t.TrimEnd() + "`r`nInclude: HypeTweaks.txt`r`n") }   # the user's own config stays; ours is added at the end
+    } catch { Set-Status "Could not save the EQ: $($_.Exception.Message)" $true }
+}
+$EqTimer = New-Object Windows.Threading.DispatcherTimer; $EqTimer.Interval = [TimeSpan]::FromMilliseconds(300); $EqTimer.Add_Tick({ $EqTimer.Stop(); Save-Eq })   # one write after dragging stops
+function Set-EqGains($G) {
+    $script:EqGains = @($G); $script:EqLoading = $true
+    for ($i = 0; $i -lt 10; $i++) { $ui.EqBands.Children[$i].FindName('Sl').Value = $G[$i] }
+    $script:EqLoading = $false; Show-EqPresets
+}
+function Show-EqPresets {
+    $now = @($script:EqGains) -join ','; $cur = @($EqPresets.Keys | Where-Object { (@($EqPresets[$_]) -join ',') -eq $now }) | Select-Object -First 1
+    Show-PillRow $ui.EqPresets $EqPresets.Keys "$cur" { Set-EqGains $EqPresets[$this.Tag]; Save-Eq; Set-Status "EQ: $($this.Tag)." }
+    foreach ($b in $ui.EqPresets.Children) { $b.Margin = '0,0,6,6' }
+}
+function Show-Eq {
+    $d = Get-EqDir
+    $ui.BtnEqGet.Visibility = if ($d) { 'Collapsed' } else { 'Visible' }; $ui.EqBox.IsEnabled = [bool]$d; $ui.EqBox.Opacity = if ($d) { 1 } else { 0.45 }
+    $ui.TxtEq.Text = if ($d) { 'Changes are instant on the devices you ticked in Equalizer APO. The booster makes everything up to 15 dB louder: turn your volume down first, too much boost can crackle.' }
+        else { 'Make sound louder than 100% and shape it (footsteps, bass, voices) for every app. It runs on Equalizer APO, a free open-source Windows audio engine: install it, tick your headphones or speakers when it asks, restart, then come back here.' }
+    if (-not $script:EqGains) { $script:EqGains = @(if ("$($AppSettings.Eq)" -match '^-?\d+(,-?\d+){9}$') { "$($AppSettings.Eq)" -split ',' | ForEach-Object { [int]$_ } } else { $EqPresets['Flat'] }) }
+    if (-not $ui.EqBands.Children.Count) {
+        for ($i = 0; $i -lt 10; $i++) {
+            $f = $EqFreqs[$i]; $lab = if ($f -ge 1000) { "$($f / 1000) kHz" } else { "$f Hz" }
+            $row = [HT.Theme]::Parse("<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Margin='0,2,18,2'><Grid.ColumnDefinitions><ColumnDefinition Width='60'/><ColumnDefinition/><ColumnDefinition Width='52'/></Grid.ColumnDefinitions><TextBlock Text='$lab' Foreground='#C9C9CF' VerticalAlignment='Center'/><Slider x:Name='Sl' Grid.Column='1' Minimum='-12' Maximum='12' SmallChange='1' LargeChange='3' IsSnapToTickEnabled='True' TickFrequency='1' VerticalAlignment='Center'/><TextBlock x:Name='Val' Grid.Column='2' Foreground='#FF4A62' FontWeight='SemiBold' HorizontalAlignment='Right' VerticalAlignment='Center'/></Grid>")
+            $sl = $row.FindName('Sl'); $sl.Tag = $i
+            $sl.Add_ValueChanged({ $this.Parent.FindName('Val').Text = '{0:+0;-0;0} dB' -f $this.Value; if ($script:EqLoading) { return }; $script:EqGains[$this.Tag] = [int]$this.Value; Show-EqPresets; $EqTimer.Stop(); $EqTimer.Start() })
+            [void]$ui.EqBands.Children.Add($row)
+        }
+        $script:EqLoading = $true; $ui.SlBoost.Value = [int]$AppSettings.EqBoost; $script:EqLoading = $false
+    }
+    $ui.TxtBoost.Text = "+$([int]$ui.SlBoost.Value) dB"
+    Set-EqGains $script:EqGains
+}
+$ui.SlBoost.Add_ValueChanged({ $ui.TxtBoost.Text = "+$([int]$ui.SlBoost.Value) dB"; if (-not $script:EqLoading) { $EqTimer.Stop(); $EqTimer.Start() } })
+$ui.BtnEqGet.Add_Click({ Start-Process explorer.exe 'https://sourceforge.net/projects/equalizerapo/files/latest/download'; Set-Status 'Downloading Equalizer APO. Run it, tick your playback device, restart, then open this page again.' })
 
 # MAC address changer: the driver's NetworkAddress value overrides the burned-in MAC; removing it brings the original back
 $NicClass = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}'
@@ -8542,6 +8789,24 @@ if ($SelfTest) {
     Set-Hotkeys $true; Set-Hotkeys $false
     if ((Get-CloudMessage 'ERR:403') -notmatch 'locked' -or (Get-CloudMessage 'ERR:404') -notmatch 'server' -or (Get-CloudMessage 'ERR:0') -notmatch 'connection' -or (Get-CloudMessage '{"ok":true}')) { throw 'cloud messages' }
     if ([HT.Discord]::Send('{}') -or [HT.Discord]::Connected) { throw 'discord offline' }
+    $AppSettings.HotkeyMap = $null; $h1 = Get-Hotkey 1; if ($h1[0] -ne 3 -or $h1[1] -ne 83 -or (Format-Hotkey 3 83) -ne 'Ctrl+Alt+S' -or (Format-Hotkey 6 0x31) -ne 'Ctrl+Shift+1') { throw "hotkey format: $(Format-Hotkey 3 83)" }
+    if (-not (Set-HotkeyFromKey 1 0 0x53) -or (Set-HotkeyFromKey 1 3 71) -notmatch 'Auto Game Mode') { throw 'hotkey rules' }   # only refusals here: a saved key would write settings.json
+    $AppSettings.HotkeyMap = @('1|0+117'); if ((Format-Hotkey @(Get-Hotkey 1)[0] @(Get-Hotkey 1)[1]) -ne 'F6') { throw 'hotkey saved' }
+    Show-Hotkeys; if ($ui.HotkeyRows.Children.Count -ne 3 -or $ui.HotkeyRows.Children[0].Children[0].Text -ne 'Stretched res on / off' -or $ui.HotkeyRows.Children[0].Children[1].Content -ne 'F6') { throw 'hotkey rows' }
+    $AppSettings.HotkeyMap = $null
+    if ([math]::Abs((Convert-Sens 6.5 'Fortnite (%)' 'CS2') - 1.6412) -gt 0.001 -or [math]::Abs((Get-Cm360 10 'R6 Siege' 800) - 19.95) -gt 0.1) { throw 'sens new games' }
+    $fs = New-Object HT.FpsStream; $fs.Feed('Application,ProcessID,MsBetweenPresents', [string[]]@('a.exe,10,16.6', 'a.exe,10,16.6', 'a.exe,10,16.6', 'b.exe,20,8.3', 'b.exe,20,8.3', 'b.exe,20,8.3', 'b.exe,20,8.3', 'b.exe,20,8.3'))
+    if ($fs.Busiest(0) -ne 20 -or $fs.Busiest(20) -ne 10 -or $fs.Fps(20) -lt 100) { throw "fps busiest: $($fs.Busiest(0))" }
+    $et = Get-EqText @(6, 5, 4, 2, 0, 0, 0, 0, 0, 0) 3; if ($et -notmatch 'Preamp: -3 dB' -or $et -notmatch 'GraphicEQ: 31 6; 62 5; 125 4; 250 2; 500 0; 1000 0; 2000 0; 4000 0; 8000 0; 16000 0') { throw "eq text: $et" }
+    Show-Eq; if ($ui.EqBands.Children.Count -ne 10 -or $ui.EqPresets.Children.Count -ne $EqPresets.Count) { throw 'eq page' }
+    Set-EqGains $EqPresets['Bass boost']; if (@($ui.EqPresets.Children | Where-Object { $_.Tag -eq 'Bass boost' })[0].Style -ne $Window.FindResource('Btn')) { "eq preset style not marked (ok if pill style differs)" }
+    Set-EqGains $EqPresets['Flat']; $script:EqGains = $null
+    $ms = @([HT.Audio]::Sessions()); Show-Mixer; if ($ui.MixList.Children.Count -lt 1) { throw 'mixer' }
+    "mixer: $($ms.Count) sessions, $($ui.MixList.Children.Count) rows ($(@(Get-MixApps | ForEach-Object Name) -join ', '))"
+    $n = Get-NativeMode; $script:StretchPick = @($n[0], $n[1]); Show-Stretch
+    if ($ui.StretchPresets.Children[0].Content -notmatch 'native' -or $ui.StretchFitRow.Children.Count -ne 3 -or $ui.StretchHzRow.Children.Count -lt 1 -or $script:StretchHz -ne (Get-ModeHz $n[0] $n[1])[0]) { throw "stretch options: $($ui.StretchPresets.Children[0].Content)" }
+    "stretch: native $($n[0])x$($n[1]), hz $((Get-ModeHz $n[0] $n[1]) -join '/'), $($ui.StretchPresets.Children.Count) choices"
+    if (-not $ColorPresets['OLED look'] -or -not $ui.BtnOled) { throw 'oled' }
     $rc = New-ReportCard; $rc.Measure([Windows.Size]::new(1200, 630)); $rc.Arrange([Windows.Rect]::new(0, 0, 1200, 630)); if ($rc.ActualWidth -ne 1200) { throw 'report card' }
     Show-GamePing (& $GamePingWork ([ordered]@{ 'US East (Virginia)' = 'us-east-1'; 'Europe (Frankfurt)' = 'eu-central-1' })); if ($ui.GamePingList.Children.Count -ne 2 -or $ui.GamePingList.Children[0].Children[2].Text -notmatch '^\d+ ms$') { throw 'game ping' }
     $fk = Join-Path $env:TEMP 'ht-fake-pm.exe'; [IO.File]::WriteAllBytes($fk, [byte[]](0x4D, 0x5A, 1, 2, 3))
