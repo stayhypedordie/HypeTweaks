@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.27'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.28'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -2528,7 +2528,7 @@ $Xaml = @'
       <Border.BorderBrush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#1C1C20" Offset="0"/><GradientStop Color="#3A0D14" Offset="0.5"/><GradientStop Color="#1C1C20" Offset="1"/></LinearGradientBrush></Border.BorderBrush></Border>
     <StackPanel Orientation="Horizontal" Margin="22,0,0,0" VerticalAlignment="Center">
       <Border Width="28" Height="28" CornerRadius="8" Background="{StaticResource AccentBrush}" Effect="{StaticResource Glow}">
-        <TextBlock Text="&#xE945;" FontFamily="{StaticResource Icons}" Foreground="White" FontSize="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        <Viewbox Margin='5.5'><Canvas Width='24' Height='24'><Rectangle Canvas.Left='2' Canvas.Top='4' Width='4.6' Height='17' RadiusX='1.4' RadiusY='1.4' Fill='White'/><Rectangle Canvas.Left='6' Canvas.Top='10.6' Width='8' Height='3.8' Fill='White'/><Rectangle Canvas.Left='13.4' Canvas.Top='4' Width='4.6' Height='17' RadiusX='1.4' RadiusY='1.4' Fill='White'/><Rectangle Canvas.Left='9.6' Canvas.Top='3' Width='12.4' Height='4.2' RadiusX='1.4' RadiusY='1.4' Fill='White'/></Canvas></Viewbox><!-- HT logo: the H shares its right stem with the T -->
       </Border>
       <TextBlock FontSize="17" FontWeight="Black" Margin="10,0,0,0" VerticalAlignment="Center"><Run Text="HYPE"/><Run Text=" TWEAKS" Foreground="#FF2E4A"/><TextBlock.Effect><DropShadowEffect Color="#FF1F3D" BlurRadius="14" ShadowDepth="0" Opacity="0.8"/></TextBlock.Effect></TextBlock>
     </StackPanel>
@@ -4175,7 +4175,7 @@ $Xaml = @'
 
           <Border.Effect><DropShadowEffect x:Name="IntroShadow" Color="#FF1F3D" BlurRadius="40" ShadowDepth="0" Opacity="0.95"/></Border.Effect>
 
-          <TextBlock Text="&#xE945;" FontFamily="{StaticResource Icons}" Foreground="White" FontSize="50" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+          <Viewbox Margin='20'><Canvas Width='24' Height='24'><Rectangle Canvas.Left='2' Canvas.Top='4' Width='4.6' Height='17' RadiusX='1.4' RadiusY='1.4' Fill='White'/><Rectangle Canvas.Left='6' Canvas.Top='10.6' Width='8' Height='3.8' Fill='White'/><Rectangle Canvas.Left='13.4' Canvas.Top='4' Width='4.6' Height='17' RadiusX='1.4' RadiusY='1.4' Fill='White'/><Rectangle Canvas.Left='9.6' Canvas.Top='3' Width='12.4' Height='4.2' RadiusX='1.4' RadiusY='1.4' Fill='White'/></Canvas></Viewbox></Border>
 
         <TextBlock x:Name="IntroName" FontSize="46" FontWeight="Black" Foreground="White" Margin="0,30,0,0" HorizontalAlignment="Center" Opacity="0">
 
@@ -5631,7 +5631,7 @@ $KeyXaml = @'
   <StackPanel>
    <StackPanel Orientation="Horizontal">
     <Border Width="28" Height="28" CornerRadius="8" Background="{DynamicResource AccentBrush}">
-     <TextBlock Text="&#xE945;" FontFamily="{DynamicResource Icons}" Foreground="White" FontSize="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+     <Viewbox Margin='5.5'><Canvas Width='24' Height='24'><Rectangle Canvas.Left='2' Canvas.Top='4' Width='4.6' Height='17' RadiusX='1.4' RadiusY='1.4' Fill='White'/><Rectangle Canvas.Left='6' Canvas.Top='10.6' Width='8' Height='3.8' Fill='White'/><Rectangle Canvas.Left='13.4' Canvas.Top='4' Width='4.6' Height='17' RadiusX='1.4' RadiusY='1.4' Fill='White'/><Rectangle Canvas.Left='9.6' Canvas.Top='3' Width='12.4' Height='4.2' RadiusX='1.4' RadiusY='1.4' Fill='White'/></Canvas></Viewbox>
     </Border>
     <TextBlock FontSize="17" FontWeight="Black" Margin="10,0,0,0" VerticalAlignment="Center"><Run Text="HYPE"/><Run Text=" TWEAKS" Foreground="#FF2E4A"/><TextBlock.Effect><DropShadowEffect Color="#FF1F3D" BlurRadius="14" ShadowDepth="0" Opacity="0.8"/></TextBlock.Effect></TextBlock>
    </StackPanel>
@@ -8144,7 +8144,7 @@ function New-ReportCard {
  <Grid>
   <Border><Border.Background><RadialGradientBrush Center='1,0' GradientOrigin='1,0' RadiusX='0.9' RadiusY='1.2'><GradientStop Color='#40FF1F3D' Offset='0'/><GradientStop Color='#00FF1F3D' Offset='1'/></RadialGradientBrush></Border.Background></Border>
   <StackPanel Margin='48,40'>
-   <Grid><StackPanel Orientation='Horizontal'><Border Width='44' Height='44' CornerRadius='12' Background='#FF2E4A'><TextBlock Text='&#xE945;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='22' Foreground='White' HorizontalAlignment='Center' VerticalAlignment='Center'/></Border>
+   <Grid><StackPanel Orientation='Horizontal'><Border Width='44' Height='44' CornerRadius='12' Background='#FF2E4A'><Viewbox Margin='8'><Canvas Width='24' Height='24'><Rectangle Canvas.Left='2' Canvas.Top='4' Width='4.6' Height='17' RadiusX='1.4' RadiusY='1.4' Fill='White'/><Rectangle Canvas.Left='6' Canvas.Top='10.6' Width='8' Height='3.8' Fill='White'/><Rectangle Canvas.Left='13.4' Canvas.Top='4' Width='4.6' Height='17' RadiusX='1.4' RadiusY='1.4' Fill='White'/><Rectangle Canvas.Left='9.6' Canvas.Top='3' Width='12.4' Height='4.2' RadiusX='1.4' RadiusY='1.4' Fill='White'/></Canvas></Viewbox></Border>
      <TextBlock Text='HYPE TWEAKS' FontSize='30' FontWeight='Black' Foreground='White' VerticalAlignment='Center' Margin='14,0,0,0'/><TextBlock Text='  PC REPORT' FontSize='30' FontWeight='Black' Foreground='#FF4A62' VerticalAlignment='Center'/></StackPanel>
     <TextBlock Text='$((Get-Date).ToString('MMMM d, yyyy'))' FontSize='16' Foreground='#7E7E86' HorizontalAlignment='Right' VerticalAlignment='Center'/></Grid>
    <TextBlock Text='$(ConvertTo-XmlText "$CpuName  ·  $GpuName")' FontSize='17' Foreground='#C9C9CF' Margin='0,14,0,18' TextTrimming='CharacterEllipsis'/>

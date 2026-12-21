@@ -29,7 +29,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Install-Module ps2exe -RequiredVersion 1.0.18 -Force -Scope CurrentUser
           Invoke-ps2exe -inputFile .\HypeTweaks.ps1 -outputFile '.\Hype Tweaks.exe' -noConsole -requireAdmin -STA `
-            -title 'Hype Tweaks' -product 'Hype Tweaks' -description 'Hype Tweaks' -version "$v.0.0"
+            -title 'Hype Tweaks' -product 'Hype Tweaks' -description 'Hype Tweaks' -version "$v.0.0" -iconFile .\assets\hypetweaks.ico
           if (-not (Test-Path '.\Hype Tweaks.exe')) { throw 'exe was not built' }
           # the commit message is what the app's update popup shows under "What's new"
           $msg = (Invoke-RestMethod "https://api.github.com/repos/$env:GH_REPO/commits/$env:GITHUB_SHA" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }).commit.message
