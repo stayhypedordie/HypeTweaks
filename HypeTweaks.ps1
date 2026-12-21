@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.20'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.21'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -7683,7 +7683,7 @@ function Update-TrayMenu($M) {
 }
 
 # ---------------------------------------------------------------- Discord status (Rich Presence through the Discord app on this PC)
-$DiscordAppId = ''   # the Discord application ID (discord.com/developers > New Application); empty = feature hidden
+$DiscordAppId = '1584380841558024274'   # the Discord application ID (discord.com/developers > New Application); empty = feature hidden
 function Update-Discord {
     if (-not $DiscordAppId -or -not $AppSettings.Discord) { if ([HT.Discord]::Connected) { [HT.Discord]::Close() }; $script:DiscordLast = $null; return }
     if (-not [HT.Discord]::Connected) {
