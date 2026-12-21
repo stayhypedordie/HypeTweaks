@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.23'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.24'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -2445,6 +2445,7 @@ $Xaml = @'
       <TextBlock Text="TOOLS" Style="{StaticResource Label}" Margin="26,18,0,8"/>
       <RadioButton x:Name="NavLib" Style="{StaticResource Nav}" Tag="&#xE7FC;" Content="Game Hub"/>
       <RadioButton x:Name="NavFpsTool" Style="{StaticResource Nav}" Tag="&#xE9D2;" Content="FPS Overlay &amp; Test"/>
+      <RadioButton x:Name="NavSpotify" Style="{StaticResource Nav}" Tag="&#xE8D6;" Content="Spotify"/>
       <RadioButton x:Name="NavClean" Style="{StaticResource Nav}" Tag="&#xE74D;" Content="Cleaner"/>
       <RadioButton x:Name="NavStorage" Style="{StaticResource Nav}" Tag="&#xEDA2;" Content="Storage"/>
       <RadioButton x:Name="NavFixer" Style="{StaticResource Nav}" Tag="&#xE90F;" Content="Fixer"/>
@@ -2456,7 +2457,7 @@ $Xaml = @'
       <RadioButton x:Name="NavSec" Style="{StaticResource Nav}" Tag="&#xEA18;" Content="Security"/>
       <RadioButton x:Name="NavHist" Style="{StaticResource Nav}" Tag="&#xE81C;" Content="History"/>
       <RadioButton x:Name="NavHwid" Style="{StaticResource Nav}" Tag="&#xE8EC;" Content="Hardware IDs"/>
-      <RadioButton x:Name="NavTools" Style="{StaticResource Nav}" Tag="&#xE896;" Content="Tools &amp; Downloads"/><RadioButton x:Name="NavSettings" Style="{StaticResource Nav}" Tag="&#xE713;" Content="Settings"/>
+      <RadioButton x:Name="NavTools" Style="{StaticResource Nav}" Tag="&#xE896;" Content="Tools &amp; Downloads"/><RadioButton x:Name="NavAbout" Style="{StaticResource Nav}" Tag="&#xE946;" Content="About"/><RadioButton x:Name="NavSettings" Style="{StaticResource Nav}" Tag="&#xE713;" Content="Settings"/>
     </StackPanel></ScrollViewer>
     <Button x:Name="BtnUpdPill" Grid.Row="1" Grid.RowSpan="2" VerticalAlignment="Bottom" Margin="16,0,16,42" Style="{StaticResource BtnBig}" FontSize="13" Padding="12,9" Visibility="Collapsed">
       <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE896;" FontFamily="{StaticResource Icons}" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock x:Name="TxtUpdPill" Text="Update available"/></StackPanel></Button>
@@ -3161,6 +3162,52 @@ $Xaml = @'
       </ScrollViewer>
 
       <!-- GAME LIBRARY -->
+      <ScrollViewer x:Name="PageSpotify" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,6,32,28">
+          <TextBlock Text="Spotify" Style="{StaticResource H1}"/>
+          <TextBlock Text="Control Spotify without leaving Hype Tweaks or your game: see what is playing, play, skip, shuffle, repeat, seek and set its volume." Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,4,0,14"/>
+          <Border Style="{StaticResource Card}" Padding="22"><Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <Border Width="190" Height="190" CornerRadius="14" Background="#1C1C1F" Margin="0,0,26,0" VerticalAlignment="Top" Effect="{StaticResource Glow}"><Grid>
+              <TextBlock Text="&#xE8D6;" FontFamily="{StaticResource Icons}" FontSize="56" Foreground="#3A3A40" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              <Border x:Name="SpArt" CornerRadius="14"/></Grid></Border>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+              <TextBlock x:Name="TxtSpState" Style="{StaticResource Label}"/>
+              <TextBlock x:Name="TxtSpTitle" FontSize="26" FontWeight="Bold" Foreground="White" TextTrimming="CharacterEllipsis" Margin="0,4,0,0"/>
+              <TextBlock x:Name="TxtSpArtist" FontSize="15" Foreground="#C9C9CF" TextTrimming="CharacterEllipsis"/>
+              <TextBlock x:Name="TxtSpAlbum" Style="{StaticResource Small}" TextTrimming="CharacterEllipsis"/>
+              <Grid x:Name="SpTimeRow" Margin="0,14,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="46"/><ColumnDefinition/><ColumnDefinition Width="46"/></Grid.ColumnDefinitions>
+                <TextBlock x:Name="TxtSpPos" Style="{StaticResource Small}" VerticalAlignment="Center"/>
+                <Slider x:Name="SlSpPos" Grid.Column="1" Minimum="0" Maximum="1" IsMoveToPointEnabled="True" VerticalAlignment="Center"/>
+                <TextBlock x:Name="TxtSpLen" Grid.Column="2" Style="{StaticResource Small}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
+              <StackPanel x:Name="SpControls" Orientation="Horizontal" Margin="0,12,0,0">
+                <Button x:Name="BtnSpShuffle" Style="{StaticResource Ghost}" FontFamily="{StaticResource Icons}" Content="&#xE8B1;" ToolTip="Shuffle" Padding="12,9"/>
+                <Button x:Name="BtnSpPrev" Style="{StaticResource Ghost}" FontFamily="{StaticResource Icons}" Content="&#xE892;" ToolTip="Previous" Padding="12,9"/>
+                <Button x:Name="BtnSpPlay" Style="{StaticResource Btn}" FontFamily="{StaticResource Icons}" Content="&#xE768;" ToolTip="Play / pause" Padding="20,11" FontSize="16"/>
+                <Button x:Name="BtnSpNext" Style="{StaticResource Ghost}" FontFamily="{StaticResource Icons}" Content="&#xE893;" ToolTip="Next" Padding="12,9"/>
+                <Button x:Name="BtnSpRepeat" Style="{StaticResource Ghost}" FontFamily="{StaticResource Icons}" Content="&#xE8EE;" ToolTip="Repeat" Padding="12,9"/></StackPanel>
+              <Grid x:Name="SpVolRow" Margin="0,14,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="30"/><ColumnDefinition/><ColumnDefinition Width="50"/></Grid.ColumnDefinitions>
+                <TextBlock Text="&#xE767;" FontFamily="{StaticResource Icons}" Foreground="#9A9AA2" VerticalAlignment="Center"/>
+                <Slider x:Name="SlSpVol" Grid.Column="1" Minimum="0" Maximum="100" IsSnapToTickEnabled="True" TickFrequency="1" VerticalAlignment="Center"/>
+                <TextBlock x:Name="TxtSpVol" Grid.Column="2" Foreground="#FF4A62" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
+              <Button x:Name="BtnSpOpen" Content="Open Spotify" Style="{StaticResource Btn}" HorizontalAlignment="Left" Margin="0,14,0,0" Visibility="Collapsed"/>
+            </StackPanel></Grid></Border>
+          <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Margin="2,4,0,0" Text="Works with the Spotify desktop app, no login needed. The volume here is Spotify's own, separate from your other apps."/>
+        </StackPanel>
+      </ScrollViewer>
+
+      <ScrollViewer x:Name="PageAbout" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,6,32,28">
+          <TextBlock Text="About Hype Tweaks" Style="{StaticResource H1}"/>
+          <TextBlock x:Name="TxtAboutSub" Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,4,0,14"/>
+          <Border Style="{StaticResource Card}" Padding="22,18" Margin="0,0,0,8"><StackPanel>
+            <TextBlock Text="START HERE" Style="{StaticResource Label}"/>
+            <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,6,0,0" FontSize="13.5" Foreground="#D6D6DC" Text="1. Dashboard: press Optimize Now for the safe, recommended tweaks.  2. Game Profiles and the pages under Optimize: fine-tune for how you play.  3. Benchmark before and after to see what changed.  4. Every change is backed up: undo anything from its own Undo button or from History."/>
+          </StackPanel></Border>
+          <StackPanel x:Name="AboutList"/>
+        </StackPanel>
+      </ScrollViewer>
+
       <ScrollViewer x:Name="PageLib" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
         <StackPanel Margin="32,6,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,160,0"><TextBlock Text="Game Hub" Style="{StaticResource H1}"/>
@@ -3820,6 +3867,9 @@ $Xaml = @'
             <Border Style="{StaticResource Card}" Margin="5,0,5,10"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
               <StackPanel Margin="0,0,12,0"><TextBlock Text="Background effects" FontWeight="SemiBold"/><TextBlock Text="The glow and grid behind the pages. Turn off for a plain black background." Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
               <ToggleButton x:Name="SwFx" Grid.Column="1" Style="{StaticResource Switch}" VerticalAlignment="Center"/></Grid></Border>
+            <Border Style="{StaticResource Card}" Margin="5,0,5,10"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <StackPanel Margin="0,0,12,0"><TextBlock Text="Intro animation" FontWeight="SemiBold"/><TextBlock Text="The logo animation when Hype Tweaks opens. Click it to skip." Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
+              <ToggleButton x:Name="SwIntro" Grid.Column="1" Style="{StaticResource Switch}" VerticalAlignment="Center"/></Grid></Border>
             <Border Style="{StaticResource Card}" Margin="5,0,5,10"><StackPanel>
               <TextBlock Text="Your own color" FontWeight="SemiBold"/><TextBlock Text="Any color as a hex code, like #00E5FF. Used after a restart of the app." Style="{StaticResource Small}"/>
               <StackPanel Orientation="Horizontal" Margin="0,10,0,0"><Border x:Name="HexPreview" Width="34" Height="34" CornerRadius="17" Background="#FF2E4A" Margin="0,0,10,0"/>
@@ -3925,6 +3975,41 @@ $Xaml = @'
           <Button x:Name="BtnUpdLater" Content="Later" Style="{StaticResource Ghost}" Margin="0,10,0,0" Padding="16,10"/>
         </StackPanel>
       </Border>
+    </Grid>
+    <Grid x:Name="Intro" Grid.ColumnSpan="2" Grid.RowSpan="3" Panel.ZIndex="1000" Background="#000000" Cursor="Hand">
+
+      <Border x:Name="IntroGlow" Opacity="0" IsHitTestVisible="False"><Border.Background><RadialGradientBrush RadiusX="0.55" RadiusY="0.7"><GradientStop Color="#55FF1F3D" Offset="0"/><GradientStop Color="#18A3001B" Offset="0.45"/><GradientStop Color="#00000000" Offset="1"/></RadialGradientBrush></Border.Background></Border>
+
+      <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+
+        <Border x:Name="IntroLogo" Width="104" Height="104" CornerRadius="28" Background="{StaticResource AccentBrush}" RenderTransformOrigin="0.5,0.5" Opacity="0" HorizontalAlignment="Center">
+
+          <Border.RenderTransform><TransformGroup><ScaleTransform ScaleX="0.3" ScaleY="0.3"/><RotateTransform Angle="-25"/></TransformGroup></Border.RenderTransform>
+
+          <Border.Effect><DropShadowEffect x:Name="IntroShadow" Color="#FF1F3D" BlurRadius="40" ShadowDepth="0" Opacity="0.95"/></Border.Effect>
+
+          <TextBlock Text="&#xE945;" FontFamily="{StaticResource Icons}" Foreground="White" FontSize="50" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+
+        <TextBlock x:Name="IntroName" FontSize="46" FontWeight="Black" Foreground="White" Margin="0,30,0,0" HorizontalAlignment="Center" Opacity="0">
+
+          <TextBlock.RenderTransform><TranslateTransform Y="24"/></TextBlock.RenderTransform>
+
+          <Run Text="HYPE"/><Run Text=" TWEAKS" Foreground="#FF2E4A"/>
+
+          <TextBlock.Effect><DropShadowEffect Color="#FF1F3D" BlurRadius="24" ShadowDepth="0" Opacity="0.7"/></TextBlock.Effect></TextBlock>
+
+        <Border x:Name="IntroLine" Height="3" Width="300" Margin="0,18,0,0" CornerRadius="2" RenderTransformOrigin="0.5,0.5">
+
+          <Border.RenderTransform><ScaleTransform ScaleX="0"/></Border.RenderTransform>
+
+          <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#00FF2E4A" Offset="0"/><GradientStop Color="#FF2E4A" Offset="0.5"/><GradientStop Color="#00FF2E4A" Offset="1"/></LinearGradientBrush></Border.Background></Border>
+
+        <TextBlock x:Name="IntroTag" Text="OPTIMIZE  ·  PLAY  ·  WIN" Foreground="#9A9AA2" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,16,0,0" Opacity="0"/>
+
+      </StackPanel>
+
+      <TextBlock x:Name="IntroVer" Foreground="#55FFFFFF" FontSize="11" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,22" Opacity="0"/>
+
     </Grid>
   </Grid>
 </Window>
@@ -6997,7 +7082,7 @@ function Set-Tray([bool]$On) {
         $t.Add_MouseClick({ if ($_.Button -eq 'Left') { $Window.Show(); $Window.WindowState = 'Normal'; [void]$Window.Activate() } })
         $t.ContextMenuStrip = New-Object System.Windows.Forms.ContextMenuStrip; $t.ContextMenuStrip.Add_Opening({ Update-TrayMenu $this })
         $script:Tray = $t
-    } elseif (-not $On -and $script:Tray) { $script:Tray.Visible = $false; $script:Tray.Dispose(); $script:Tray = $null }
+    } elseif (-not $On -and $script:Tray -and $Window.IsVisible) { $script:Tray.Visible = $false; $script:Tray.Dispose(); $script:Tray = $null }   # never take the icon away while the window is hidden in it
 }
 function Send-Alert([string]$Key, [string]$Title, [string]$Text) {
     if (-not $script:Tray) { return }
@@ -7377,12 +7462,12 @@ $ui.BtnOcRefresh.Add_Click({ Show-Oc })
 
 # ---------------------------------------------------------------- events
 $ui.BtnChangeKey.Add_Click({ [void](Request-License 'Enter a new key. If you cancel, your current key stays active.' 'Cancel') })
-$Pages = @{ NavDash = 'PageDash'; NavPerf = 'PagePerf'; NavInput = 'PageInput'; NavNet = 'PageNet'; NavPriv = 'PagePriv'; NavWin = 'PageWin'
+$Pages = @{ NavSpotify = 'PageSpotify'; NavAbout = 'PageAbout'; NavDash = 'PageDash'; NavPerf = 'PagePerf'; NavInput = 'PageInput'; NavNet = 'PageNet'; NavPriv = 'PagePriv'; NavWin = 'PageWin'
             NavClean = 'PageClean'; NavStart = 'PageStart'; NavBoost = 'PageBoost'; NavDebloat = 'PageDebloat'; NavBench = 'PageBench'; NavMon = 'PageMon'; NavSettings = 'PageSettings'
             NavDisplay = 'PageDisplay'; NavPad = 'PagePad'; NavApps = 'PageApps'; NavTools = 'PageTools'; NavFans = 'PageFans'; NavFixer = 'PageFixer'
             NavProfiles = 'PageProfiles'; NavColor = 'PageColor'; NavTasks = 'PageTasks'; NavRec = 'PageRec'; NavMouse = 'PageMouse'; NavKeys = 'PageKeys'
             NavGpu = 'PageGpu'; NavAudio = 'PageAudio'; NavSvc = 'PageSvc'; NavStorage = 'PageStorage'; NavSec = 'PageSec'; NavLib = 'PageLib'; NavFpsTool = 'PageFpsTool'; NavHist = 'PageHist'; NavHwid = 'PageHwid'; NavStretch = 'PageStretch'; NavOc = 'PageOc' }
-$PageWords = @{ NavFixer = 'repair fix sfc dism bluetooth winsock network reset search start menu sound audio printer'; NavFpsTool = 'overlay fps counter presentmon frame test 1% lows frametime'; NavLib = 'games hub library launch play steam epic riot battle.net config settings file'; NavStorage = 'ssd hdd trim drive disk page file space wear'
+$PageWords = @{ NavSpotify = 'spotify music song play pause skip next shuffle'; NavAbout = 'about help guide what does every tool explain'; NavFixer = 'repair fix sfc dism bluetooth winsock network reset search start menu sound audio printer'; NavFpsTool = 'overlay fps counter presentmon frame test 1% lows frametime'; NavLib = 'games hub library launch play steam epic riot battle.net config settings file'; NavStorage = 'ssd hdd trim drive disk page file space wear'
     NavSec = 'defender antivirus firewall tpm secure boot exclusion'; NavGpu = 'gpu nvidia amd clocks overclock afterburner pcie power'; NavAudio = 'sound headset headphones volume mixer per app booster eq equalizer bass footsteps loud'
     NavSvc = 'services background'; NavHist = 'history undo log changes'; NavHwid = 'hwid serial number hardware id uuid mac address motherboard disk'; NavStretch = 'stretched stretch res resolution 4:3 1440x1080 black bars native scaling centered refresh rate'; NavOc = 'overclock oc xmp expo pbo undervolt power limit afterburner'; NavClean = 'junk temp cache space'; NavTasks = 'process end task'; NavBench = 'benchmark score report card share'; NavStart = 'boot time startup speed'; NavKeys = 'key tester chatter keyboard'; NavDisplay = 'dead pixel test ufo ghosting motion'; NavColor = 'oled black deep contrast dark mode'; NavMouse = 'polling rate hz dpi acceleration sensitivity converter cm 360 valorant cs2 fortnite r6 siege marvel rivals'
     NavNet = 'ping dns tcp wifi ethernet server region mac address changer spoof'; NavBoost = 'priority'; NavRec = 'recommended best settings'; NavSettings = 'theme color accent alerts setup code customize size scale background hex start page hide' }
@@ -7399,7 +7484,7 @@ foreach ($n in $Pages.Keys) {
         switch ($this.Name) {
             'NavStart' { Show-Startup; Show-Boot } 'NavBoost' { Show-Boost } 'NavNet' { Show-Dns; Show-Mac } 'NavDebloat' { Show-Debloat }
             'NavClean' { Show-AutoClean; Show-Disk; if (-not $script:CleanScanned) { $script:CleanScanned = $true; Start-Clean $true } } 'NavBench' { Show-Bench (Read-Bench) } 'NavTools' { Update-DlInstalled } 'NavFans' { Show-Fans; Update-DlInstalled } 'NavSettings' { Show-Settings; Show-Customize } 'NavDisplay' { Show-Display } 'NavPad' { $PadTimer.Start() } 'NavApps' { Show-Apps } 'NavInput' { Show-Timer }
-            'NavProfiles' { Show-Profiles } 'NavColor' { Show-Color } 'NavTasks' { $Tasks.Refresh(); Update-TaskStats; $TaskTimer.Start() }
+            'NavProfiles' { Show-Profiles } 'NavColor' { Show-Color } 'NavSpotify' { Update-Spotify; $SpTimer.Start() } 'NavAbout' { Show-About } 'NavTasks' { $Tasks.Refresh(); Update-TaskStats; $TaskTimer.Start() }
             'NavMon' { if (-not $script:UpdChecked) { $script:UpdChecked = $true; Start-UpdateCheck } }
             'NavRec' { Show-Rec } 'NavMouse' { Show-Mouse; Show-Sens } 'NavKeys' { Show-FilterKeys } 'NavPerf' { Show-Fps }
             'NavGpu' { Show-Gpu } 'NavAudio' { Show-Audio; Show-Mixer; Show-Eq } 'NavStorage' { if (-not $script:DiskShown) { $script:DiskShown = $true; Show-Storage } } 'NavSec' { if (-not $script:SecShown) { $script:SecShown = $true; Show-Security } }
@@ -7407,9 +7492,28 @@ foreach ($n in $Pages.Keys) {
         }
     })
 }
+# sidebar order: right-click > Move to top / up / down; saved as the list of sidebar items (pages by name, headings as "label:TEXT")
+$NavPanel = $ui.NavDash.Parent; $NavOrig = @($NavPanel.Children)
+function Get-NavKey($C) { if ($C.Name) { $C.Name } else { "label:$($C.Text)" } }
+function Set-NavOrder {   # items missing from the saved list (new pages in an update) keep their normal place
+    $saved = @(@($AppSettings.NavOrder) | Where-Object { $_ }); $list = New-Object System.Collections.ArrayList
+    foreach ($k in $saved) { $c = @($NavOrig | Where-Object { (Get-NavKey $_) -eq $k })[0]; if ($c -and -not $list.Contains($c)) { [void]$list.Add($c) } }
+    for ($i = 0; $i -lt $NavOrig.Count; $i++) { if (-not $list.Contains($NavOrig[$i])) { $list.Insert([math]::Min($i, $list.Count), $NavOrig[$i]) } }
+    $NavPanel.Children.Clear(); foreach ($c in $list) { [void]$NavPanel.Children.Add($c) }
+}
+function Move-Nav([string]$Name, [int]$Dir) {   # -1 up, 1 down, -100 to the very top
+    $kids = $NavPanel.Children; $nav = $ui[$Name]; $i = $kids.IndexOf($nav)
+    $top = 0; while ($top -lt $kids.Count -and $kids[$top] -isnot [Windows.Controls.RadioButton]) { $top++ }
+    $j = if ($Dir -eq -100) { $top } else { $j = $i; do { $j += $Dir } while ($j -ge $top -and $j -lt $kids.Count -and $kids[$j].Visibility -ne 'Visible'); $j }   # hidden pages are stepped over
+    if ($j -lt $top -or $j -ge $kids.Count -or $j -eq $i) { return }
+    $kids.RemoveAt($i); $kids.Insert($j, $nav)
+    Set-AppSetting 'NavOrder' @($kids | ForEach-Object { Get-NavKey $_ }); $nav.BringIntoView()
+}
+
 # sidebar right-click: start page and hiding; saved size, background and hidden pages apply right away
 foreach ($n in $Pages.Keys) {
     $ui[$n].ContextMenu = New-Menu $n ([ordered]@{
+        'Move to top' = { Move-Nav $this.Tag -100 }; 'Move up' = { Move-Nav $this.Tag -1 }; 'Move down' = { Move-Nav $this.Tag 1 }; 'Reset sidebar order' = { Set-AppSetting 'NavOrder' $null; Set-NavOrder; Set-Status 'Sidebar back to its normal order.' }; '-1' = $null
         'Open this page at start' = { Set-AppSetting 'StartPage' $this.Tag; Set-Status "Hype Tweaks now opens on $($ui[$this.Tag].Content)."; Show-Customize }
         'Hide from sidebar' = {
             if ($this.Tag -in 'NavDash', 'NavSettings') { Set-Status 'Dashboard and Settings always stay in the sidebar.' $true; return }
@@ -7417,7 +7521,7 @@ foreach ($n in $Pages.Keys) {
             Update-NavHidden; Show-Customize; Set-Status "$($ui[$this.Tag].Content) hidden. Settings > Customize > Show all brings it back." } })
 }
 if ($Scales.Contains("$($AppSettings.Scale)")) { Set-AppScale $Scales["$($AppSettings.Scale)"] }
-Set-Fx ($AppSettings.Fx -ne $false); Update-NavHidden
+Set-Fx ($AppSettings.Fx -ne $false); Update-NavHidden; Set-NavOrder
 $ui.BtnCheckUpd.Add_Click({ Start-UpdateCheck })
 $ui.BtnOpenWU.Add_Click({ Start-Process 'ms-settings:windowsupdate' })
 $ui.BtnDevMgr.Add_Click({ Start-Process 'devmgmt.msc' })
@@ -7437,7 +7541,10 @@ $Window.Add_SourceInitialized({
     $border = 0x004A2EFF; [void][HT.Native]::DwmSetWindowAttribute($h, 34, [ref]$border, 4)
 })
 $ui.BtnMin.Add_Click({ $Window.WindowState = 'Minimized' })
-$ui.BtnClose.Add_Click({ $Window.WindowState = 'Minimized' })   # X only minimizes; quit with right-click on the taskbar icon > Close window, or Alt+F4
+$ui.BtnClose.Add_Click({   # X hides to the tray icon by the clock; quit from its right-click menu (or Alt+F4)
+    Set-Tray $true; $Window.Hide()
+    if (-not $AppSettings.TrayTold) { Set-AppSetting 'TrayTold' $true; if ($script:Tray) { $script:Tray.ShowBalloonTip(4000, $AppName, 'Still running here. Click the icon to open it, right-click > Quit to close it.', [System.Windows.Forms.ToolTipIcon]::None) } }
+})
 $ui.BtnClose.ToolTip = 'Minimize (to quit: right-click the taskbar icon > Close window)'
 if ($Minimized) { $Window.WindowState = 'Minimized' }
 $Window.Add_StateChanged({ $ui.Root.Margin = New-Object Windows.Thickness($(if ($Window.WindowState -eq 'Maximized') { 7 } else { 0 })) })
@@ -8123,6 +8230,171 @@ $ui.BtnAppOut.Add_Click({ Start-Process 'ms-settings:apps-volume'; Set-Status 'I
 $ui.BtnEqDevRefresh.Add_Click({ Show-EqDevices })
 $Window.Add_Closed({ $Eq.Stop() })
 
+# ---------------------------------------------------------------- Spotify: Windows' media controls (the ones behind the volume popup), so no Spotify login is needed
+function Wait-WinRt($Op, [type]$T) { $task = $script:AsTask.MakeGenericMethod($T).Invoke($null, @($Op)); if ($task.Wait(1500)) { $task.Result } }
+function Initialize-Media {
+    if ($null -ne $script:MediaMgr) { return [bool]$script:MediaMgr }
+    try {
+        Add-Type -AssemblyName System.Runtime.WindowsRuntime
+        $script:AsTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
+        $script:MgrType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
+        $script:PropType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType = WindowsRuntime]
+        $script:StreamType = [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType = WindowsRuntime]
+        $script:RepeatType = [Windows.Media.MediaPlaybackAutoRepeatMode, Windows.Media, ContentType = WindowsRuntime]
+        $script:AsStream = [System.IO.WindowsRuntimeStreamExtensions].GetMethod('AsStreamForRead', [type[]]@([Windows.Storage.Streams.IInputStream, Windows.Storage.Streams, ContentType = WindowsRuntime]))   # called directly: PowerShell can't match the COM stream to it
+        $script:MediaMgr = Wait-WinRt ($script:MgrType::RequestAsync()) $script:MgrType
+        if (-not $script:MediaMgr) { $script:MediaMgr = $false }
+    } catch { $script:MediaMgr = $false }
+    [bool]$script:MediaMgr
+}
+function Get-SpSession { if (Initialize-Media) { @($script:MediaMgr.GetSessions() | Where-Object { $_.SourceAppUserModelId -match 'Spotify' })[0] } }
+function Format-Clock([TimeSpan]$T) { '{0}:{1:00}' -f [int][math]::Floor($T.TotalMinutes), $T.Seconds }
+function Update-Spotify {
+    if ($ui.PageSpotify.Visibility -ne 'Visible') { $SpTimer.Stop() }
+    $s = Get-SpSession; $run = [bool](Get-Process Spotify -ErrorAction SilentlyContinue)
+    $ui.BtnSpOpen.Visibility = if ($s) { 'Collapsed' } else { 'Visible' }
+    foreach ($e in $ui.SpControls, $ui.SpTimeRow, $ui.SpVolRow) { $e.Visibility = if ($s) { 'Visible' } else { 'Collapsed' } }
+    if (-not $s) {
+        $ui.TxtSpState.Text = if (-not (Initialize-Media)) { "THIS WINDOWS VERSION CAN'T SHARE MEDIA CONTROLS" } elseif ($run) { 'SPOTIFY IS OPEN' } else { 'SPOTIFY IS NOT OPEN' }
+        $ui.TxtSpTitle.Text = if ($run) { 'Play something in Spotify' } else { 'Open Spotify to control it here' }; $ui.TxtSpArtist.Text = ''; $ui.TxtSpAlbum.Text = ''
+        $ui.SpArt.Background = $null; $script:SpKey = $null; return
+    }
+    $p = Wait-WinRt ($s.TryGetMediaPropertiesAsync()) $script:PropType; $i = $s.GetPlaybackInfo(); $tl = $s.GetTimelineProperties(); $c = $i.Controls
+    $playing = "$($i.PlaybackStatus)" -eq 'Playing'
+    $ui.TxtSpState.Text = if ($playing) { 'NOW PLAYING' } else { 'PAUSED' }
+    if ($p) { $ui.TxtSpTitle.Text = "$($p.Title)"; $ui.TxtSpArtist.Text = "$($p.Artist)"; $ui.TxtSpAlbum.Text = "$($p.AlbumTitle)" }
+    $ui.BtnSpPlay.Content = [string][char]$(if ($playing) { 0xE769 } else { 0xE768 })
+    $ui.BtnSpPrev.IsEnabled = $c.IsPreviousEnabled; $ui.BtnSpNext.IsEnabled = $c.IsNextEnabled
+    $ui.BtnSpShuffle.Visibility = if ($c.IsShuffleEnabled) { 'Visible' } else { 'Collapsed' }; $ui.BtnSpRepeat.Visibility = if ($c.IsRepeatEnabled) { 'Visible' } else { 'Collapsed' }
+    $ui.BtnSpShuffle.Style = $Window.FindResource($(if ($i.IsShuffleActive) { 'Btn' } else { 'Ghost' }))
+    $rep = "$($i.AutoRepeatMode)"; $ui.BtnSpRepeat.Style = $Window.FindResource($(if ($rep -in 'List', 'Track') { 'Btn' } else { 'Ghost' })); $ui.BtnSpRepeat.Content = [string][char]$(if ($rep -eq 'Track') { 0xE8ED } else { 0xE8EE })
+    $len = $tl.EndTime; $pos = $tl.Position
+    if ($playing -and $tl.LastUpdatedTime.Year -gt 2000) { $pos += [DateTimeOffset]::Now - $tl.LastUpdatedTime }   # Windows only updates the position now and then
+    if ($pos -gt $len) { $pos = $len }; if ($pos -lt [TimeSpan]::Zero) { $pos = [TimeSpan]::Zero }
+    $ui.SpTimeRow.Visibility = if ($len.TotalSeconds -gt 0) { 'Visible' } else { 'Collapsed' }; $ui.SlSpPos.IsEnabled = $c.IsPlaybackPositionEnabled
+    if (-not $ui.SlSpPos.IsMouseCaptureWithin) { $script:SpLoading = $true; $ui.SlSpPos.Maximum = [math]::Max(1, $len.TotalSeconds); $ui.SlSpPos.Value = $pos.TotalSeconds; $script:SpLoading = $false }
+    $ui.TxtSpPos.Text = Format-Clock $pos; $ui.TxtSpLen.Text = Format-Clock $len
+    $ids = @(Get-Process Spotify -ErrorAction SilentlyContinue).Id; $vol = @([HT.Audio]::Sessions() | ForEach-Object { $f = $_ -split "`t"; if ([int]$f[0] -in $ids) { [int]$f[1] } })[0]
+    $ui.SpVolRow.Visibility = if ($null -ne $vol) { 'Visible' } else { 'Collapsed' }
+    if ($null -ne $vol -and -not $ui.SlSpVol.IsMouseCaptureWithin) { $script:SpLoading = $true; $ui.SlSpVol.Value = $vol; $ui.TxtSpVol.Text = "$vol%"; $script:SpLoading = $false }
+    $key = "$($p.Title)|$($p.Artist)"
+    if ($p -and $key -ne $script:SpKey) {   # album art: only when the song changes
+        $script:SpKey = $key; $ui.SpArt.Background = $null
+        try {
+            $st = Wait-WinRt ($p.Thumbnail.OpenReadAsync()) $script:StreamType
+            if ($st) { $ns = $script:AsStream.Invoke($null, @($st)); $ms = New-Object IO.MemoryStream; $ns.CopyTo($ms); $ns.Dispose(); $ms.Position = 0
+                $bi = New-Object Windows.Media.Imaging.BitmapImage; $bi.BeginInit(); $bi.StreamSource = $ms; $bi.CacheOption = 'OnLoad'; $bi.EndInit(); $ms.Dispose()
+                $ui.SpArt.Background = New-Object Windows.Media.ImageBrush -Property @{ ImageSource = $bi; Stretch = 'UniformToFill' } }
+        } catch { }
+    }
+}
+$SpTimer = New-Object Windows.Threading.DispatcherTimer; $SpTimer.Interval = [TimeSpan]::FromSeconds(1); $SpTimer.Add_Tick({ Update-Spotify })
+function Invoke-Sp([scriptblock]$Do) { $s = Get-SpSession; if ($s) { try { [void](& $Do $s) } catch { Set-Status "Spotify did not accept that: $($_.Exception.Message)" $true } } }
+$ui.BtnSpPlay.Add_Click({ Invoke-Sp { param($s) $s.TryTogglePlayPauseAsync() } })
+$ui.BtnSpNext.Add_Click({ Invoke-Sp { param($s) $s.TrySkipNextAsync() } })
+$ui.BtnSpPrev.Add_Click({ Invoke-Sp { param($s) $s.TrySkipPreviousAsync() } })
+$ui.BtnSpShuffle.Add_Click({ Invoke-Sp { param($s) $s.TryChangeShuffleActiveAsync(-not $s.GetPlaybackInfo().IsShuffleActive) } })
+$ui.BtnSpRepeat.Add_Click({ Invoke-Sp { param($s) $n = switch ("$($s.GetPlaybackInfo().AutoRepeatMode)") { 'None' { 'List' } 'List' { 'Track' } default { 'None' } }; $s.TryChangeAutoRepeatModeAsync([Enum]::Parse($script:RepeatType, $n)) } })
+$ui.SlSpPos.Add_PreviewMouseLeftButtonUp({ $v = $ui.SlSpPos.Value; Invoke-Sp { param($s) $s.TryChangePlaybackPositionAsync([int64]([TimeSpan]::FromSeconds($v).Ticks)) } })
+$ui.SlSpVol.Add_ValueChanged({ $ui.TxtSpVol.Text = "$([int]$ui.SlSpVol.Value)%"; if ($script:SpLoading) { return }; foreach ($id in @(Get-Process Spotify -ErrorAction SilentlyContinue).Id) { [void][HT.Audio]::SetApp($id, [int]$ui.SlSpVol.Value, -1) } })
+$ui.BtnSpOpen.Add_Click({ Start-Process explorer.exe 'spotify:'; Set-Status 'Opening Spotify...' })
+
+# ---------------------------------------------------------------- About: every page, what it does, click to open
+$AboutInfo = [ordered]@{
+    NavDash = 'Live CPU, GPU, RAM and ping, your optimization score, health checks, and Optimize Now: the safe, recommended tweaks in one click. Restore points, revert everything, export and import your setup.'
+    NavRec = 'Only the tweaks that fit your hardware, plus the in-game settings that suit your PC.'
+    NavProfiles = 'One-click profiles that set your network drivers, NVIDIA driver and Windows game settings for how you play. Switching undoes the last profile.'
+    NavMon = 'Live graphs of CPU, GPU, memory, disk, network, clocks and temperatures, plus driver and Windows Update checks.'
+    NavFans = 'Fan speeds and temperatures, your fan software and the cooling profile Windows uses.'
+    NavPerf = 'CPU, GPU and scheduler tweaks for higher, steadier FPS.'
+    NavGpu = 'Live clocks, power, temperature and PCIe link of your graphics card, and tools to tune it.'
+    NavOc = 'Where your CPU, memory and graphics card stand, safe one-click limits (like the GPU power limit), and a step-by-step plan for the rest.'
+    NavDisplay = 'Refresh rate, monitor details, screen tests (dead pixels, motion blur) and frame presentation tweaks for smoother motion.'
+    NavStretch = 'Play at 4:3 or any lower resolution stretched (or native), with scaling and refresh rate choices and per-game settings for Valorant and Fortnite.'
+    NavColor = 'Vibrance, brightness, contrast, gamma and color temperature with live preview, presets including the OLED look, and dark mode.'
+    NavInput = 'Mouse, keyboard and system latency tweaks for responsive input.'
+    NavMouse = 'Raw 1:1 aim, a polling rate test (real Hz) and a sensitivity converter between games.'
+    NavKeys = 'Faster key repeat, no Sticky Keys popups in game, and a key tester that catches keys typing twice.'
+    NavNet = 'Lower ping, a speed test, the fastest DNS, game server ping, a route tracer that finds where lag starts, a MAC address changer and network repairs.'
+    NavPad = 'Test your controller live, check stick drift and polling rate.'
+    NavAudio = 'Volume mixer for every app, a booster and 10-band EQ that run inside Hype Tweaks, and sound tweaks.'
+    NavPriv = 'Turn off tracking, ads and background services that take CPU, RAM and bandwidth.'
+    NavWin = 'Stop surprise restarts and annoyances, and make Windows nicer to use.'
+    NavSvc = 'Windows services you can safely switch off if you do not use them.'
+    NavLib = 'All your games and launchers in one place: play, playtime, news and updates, verify files, screenshots and clips, Auto Game Mode and stretched res per game.'
+    NavFpsTool = 'An FPS overlay that works in your games, plus a frame test that measures average FPS and 1% lows.'
+    NavSpotify = 'Play, pause, skip, shuffle, repeat, seek and set Spotify''s volume without leaving the app.'
+    NavClean = 'Frees disk space safely: temp files, caches and leftovers, with the size of each shown first.'
+    NavStorage = 'Drive health, SSD wear and TRIM, what fills your disk, and the page file.'
+    NavFixer = 'One-click repairs for common Windows problems (network, sound, search, Bluetooth, Windows files).'
+    NavTasks = 'A fast task manager: see what uses CPU and RAM, end it or change its priority.'
+    NavApps = 'Update your programs and uninstall the ones you do not need, through winget.'
+    NavStart = 'Apps that start with Windows (turn them off for a faster boot) and how long your last boots took.'
+    NavBoost = 'Games you add always start with higher CPU priority.'
+    NavDebloat = 'Remove preinstalled Windows apps you never use, in one go.'
+    NavBench = 'Benchmark before and after tweaking to see what really changed, and share a report card.'
+    NavSec = 'A quick check of what keeps your PC safe, and what anti-cheat games need.'
+    NavHist = 'Every change Hype Tweaks made, newest first. Undo any of them here.'
+    NavHwid = 'The serial numbers and IDs of every part (read-only).'
+    NavTools = 'Trusted tools and apps installed in one click from their official sources.'
+    NavAbout = 'This page.'
+    NavSettings = 'Your key, updates, hotkeys, Discord status, cloud backup, accent color, app size, intro animation and sidebar layout.'
+}
+function Show-About {
+    $ui.TxtAboutSub.Text = "Hype Tweaks v$($AppVersion): everything in the app and what it does. Click a tool to open it. Every change can be undone."
+    if ($ui.AboutList.Children.Count) { return }
+    $sec = $null
+    foreach ($c in $NavOrig) {
+        if ($c -is [Windows.Controls.TextBlock]) { $sec = $c.Text; continue }
+        if ($c -isnot [Windows.Controls.RadioButton] -or -not $AboutInfo.Contains($c.Name)) { continue }
+        if ($sec) { [void]$ui.AboutList.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = $sec; Style = $Window.FindResource('H2') })); $grid = New-Object Windows.Controls.Primitives.UniformGrid -Property @{ Columns = 2; Margin = '-5,0' }; [void]$ui.AboutList.Children.Add($grid); $sec = $null }
+        $card = [HT.Theme]::Parse(@"
+<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' CornerRadius='12' Margin='5' Padding='16,14' Background='#111113' BorderThickness='1' Cursor='Hand'>
+ <Border.Style><Style TargetType='Border'><Setter Property='BorderBrush' Value='#1F1F23'/><Style.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter Property='BorderBrush' Value='#FF2E4A'/></Trigger></Style.Triggers></Style></Border.Style>
+ <Grid><Grid.ColumnDefinitions><ColumnDefinition Width='40'/><ColumnDefinition/></Grid.ColumnDefinitions>
+  <Border Width='30' Height='30' CornerRadius='8' Background='#2A1015' VerticalAlignment='Top'><TextBlock Text='$(ConvertTo-XmlText $c.Tag)' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' Foreground='#FF4A62' FontSize='14' HorizontalAlignment='Center' VerticalAlignment='Center'/></Border>
+  <StackPanel Grid.Column='1'><TextBlock Text='$(ConvertTo-XmlText $c.Content)' Foreground='White' FontWeight='SemiBold' FontSize='14'/>
+   <TextBlock Text='$(ConvertTo-XmlText $AboutInfo[$c.Name])' Foreground='#9A9AA2' FontSize='12' TextWrapping='Wrap' Margin='0,3,0,0'/></StackPanel></Grid></Border>
+"@)
+        $card.Tag = $c.Name; $card.Add_MouseLeftButtonUp({ $ui[$this.Tag].IsChecked = $true })
+        [void]$grid.Children.Add($card)
+    }
+}
+
+# ---------------------------------------------------------------- intro animation (click to skip; Settings > Customize turns it off)
+function New-Anim([double]$From, [double]$To, [double]$At, [double]$Len, $Ease) {
+    $a = New-Object Windows.Media.Animation.DoubleAnimation($From, $To, (New-Object Windows.Duration([TimeSpan]::FromSeconds($Len)))); $a.BeginTime = [TimeSpan]::FromSeconds($At)
+    if ($Ease) { $a.EasingFunction = $Ease }; $a
+}
+function Start-Intro {
+    $out = New-Object Windows.Media.Animation.CubicEase -Property @{ EasingMode = 'EaseOut' }; $back = New-Object Windows.Media.Animation.BackEase -Property @{ EasingMode = 'EaseOut'; Amplitude = 0.6 }
+    $ui.IntroVer.Text = "v$AppVersion"; $tg = $ui.IntroLogo.RenderTransform.Children
+    $ui.IntroGlow.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim 0 1 0 0.9 $out))
+    $ui.IntroLogo.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim 0 1 0.05 0.35 $out))
+    $tg[0].BeginAnimation([Windows.Media.ScaleTransform]::ScaleXProperty, (New-Anim 0.3 1 0.05 0.7 $back)); $tg[0].BeginAnimation([Windows.Media.ScaleTransform]::ScaleYProperty, (New-Anim 0.3 1 0.05 0.7 $back))
+    $tg[1].BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, (New-Anim -25 0 0.05 0.7 $back))
+    $pulse = New-Anim 40 80 0.7 0.45 $out; $pulse.AutoReverse = $true; $ui.IntroShadow.BeginAnimation([Windows.Media.Effects.DropShadowEffect]::BlurRadiusProperty, $pulse)
+    $ui.IntroName.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim 0 1 0.55 0.45 $out)); $ui.IntroName.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (New-Anim 24 0 0.55 0.55 $out))
+    $ui.IntroLine.RenderTransform.BeginAnimation([Windows.Media.ScaleTransform]::ScaleXProperty, (New-Anim 0 1 0.95 0.5 $out))
+    $ui.IntroTag.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim 0 1 1.2 0.45 $out)); $ui.IntroVer.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim 0 1 1.2 0.45 $out))
+    $script:IntroTimer = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromSeconds(2.3) }
+    $script:IntroTimer.Add_Tick({ $script:IntroTimer.Stop(); Stop-Intro 0.45 }); $script:IntroTimer.Start()
+}
+function Stop-Intro([double]$Len) {
+    if ($script:IntroTimer) { $script:IntroTimer.Stop() }
+    if ($ui.Intro.Visibility -ne 'Visible' -or $script:IntroEnding) { return }; $script:IntroEnding = $true
+    $f = New-Anim 1 0 0 $Len (New-Object Windows.Media.Animation.CubicEase -Property @{ EasingMode = 'EaseIn' })
+    $f.Add_Completed({ $ui.Intro.Visibility = 'Collapsed'; Show-Welcome }); $ui.Intro.BeginAnimation([Windows.UIElement]::OpacityProperty, $f)
+}
+function Show-Welcome {   # first start only
+    if ($AppSettings.WelcomeSeen) { return }; Set-AppSetting 'WelcomeSeen' $true
+    if ((Show-Dialog "Welcome to $AppName" 'Press Optimize Now on the Dashboard for the safe, recommended tweaks; every change can be undone. The About page explains every tool in the app.' @('Show me around', 'Start') 'success') -eq 'Show me around') { $ui.NavAbout.IsChecked = $true }
+}
+$ui.Intro.Add_MouseLeftButtonDown({ Stop-Intro 0.2 })
+$ui.SwIntro.IsChecked = $AppSettings.Intro -ne $false
+$ui.SwIntro.Add_Click({ Set-AppSetting 'Intro' ([bool]$ui.SwIntro.IsChecked) })
+if ($SelfTest -or $ScreenshotDir -or $Minimized -or $AppSettings.Intro -eq $false) { $ui.Intro.Visibility = 'Collapsed' }
+
 # MAC address changer: the driver's NetworkAddress value overrides the burned-in MAC; removing it brings the original back
 $NicClass = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}'
 function ConvertTo-Mac([string]$s) {   # 12 hex digits, or $null if not a usable unicast address
@@ -8371,6 +8643,7 @@ $Window.Add_ContentRendered({
         $script:RestoreRunning = $true
         Invoke-Bg $RestoreWork @{ SkipIfRecent = $true } { param($out) $script:RestoreRunning = $false; Show-RestoreResult $out }
     } else { $ui.TxtSafety.Text = 'Safety: daily restore point is off (Settings). Tweak backups and Undo still work.' }
+    if ($ui.Intro.Visibility -eq 'Visible') { Start-Intro } elseif (-not $SelfTest -and -not $ScreenshotDir) { Show-Welcome }
     if (-not $ScreenshotDir) { $GameTimer.Start(); if ($null -eq $script:LibGames) { Start-LibScan }; Set-Hotkeys ($AppSettings.Hotkeys -ne $false); $DiscordTimer.Start(); Update-Discord; if ($AppSettings.EqOn) { $why = Start-EqEngine; if ($why) { Set-Status "EQ: $why" $true } } }
     if (-not $ScreenshotDir -and $AppSettings.StartPage -and $ui["$($AppSettings.StartPage)"] -and "$($AppSettings.StartPage)" -ne 'NavDash') { $ui["$($AppSettings.StartPage)"].IsChecked = $true }
     if ("$(Get-Content $UpdTriedFile -ErrorAction SilentlyContinue)".Trim() -eq "v$AppVersion") { Remove-Item $UpdTriedFile -ErrorAction SilentlyContinue; Set-Status "Updated to v$AppVersion. See what's new under Settings > All releases." }
@@ -8941,6 +9214,14 @@ if ($SelfTest) {
     if ($ui.StretchPresets.Children[0].Content -notmatch 'native' -or $ui.StretchFitRow.Children.Count -ne 3 -or $ui.StretchHzRow.Children.Count -lt 1 -or $script:StretchHz -ne (Get-ModeHz $n[0] $n[1])[0]) { throw "stretch options: $($ui.StretchPresets.Children[0].Content)" }
     "stretch: native $($n[0])x$($n[1]), hz $((Get-ModeHz $n[0] $n[1]) -join '/'), $($ui.StretchPresets.Children.Count) choices"
     if (-not $ColorPresets['OLED look'] -or -not $ui.BtnOled) { throw 'oled' }
+    Show-About; $ac = @($ui.AboutList.Children | Where-Object { $_ -is [Windows.Controls.Primitives.UniformGrid] } | ForEach-Object { $_.Children.Count } | Measure-Object -Sum).Sum
+    $missing = @($Pages.Keys | Where-Object { -not $AboutInfo.Contains($_) }); if ($missing -or $ac -ne $AboutInfo.Count) { throw "about: $ac cards, missing $($missing -join ',')" }
+    $keys = @($NavPanel.Children | ForEach-Object { Get-NavKey $_ }); $AppSettings.NavOrder = @($keys[0], 'NavSpotify') + @($keys | Select-Object -Skip 1 | Where-Object { $_ -ne 'NavSpotify' }); Set-NavOrder
+    if ($NavPanel.Children[1].Name -ne 'NavSpotify' -or $NavPanel.Children.Count -ne $NavOrig.Count) { throw "nav order: $($NavPanel.Children[1].Name)" }
+    $AppSettings.NavOrder = $null; Set-NavOrder; if ($NavPanel.Children[1] -ne $NavOrig[1]) { throw 'nav order reset' }
+    Update-Spotify; if (-not $ui.TxtSpState.Text) { throw 'spotify' }; "spotify: $($ui.TxtSpState.Text) $($ui.TxtSpTitle.Text) - $($ui.TxtSpArtist.Text) [$($ui.TxtSpPos.Text)/$($ui.TxtSpLen.Text)] art $([bool]$ui.SpArt.Background)$(if (-not $ui.SpArt.Background -and $ui.TxtSpState.Text -match 'PLAY|PAUSE') { throw 'spotify album art' }) shuffle $($ui.BtnSpShuffle.Visibility) seek $($ui.SlSpPos.IsEnabled) vol $($ui.SpVolRow.Visibility)"
+    if (-not $ui.IntroShadow -or @($ui.IntroLogo.RenderTransform.Children).Count -ne 2 -or -not $ui.IntroLine.RenderTransform -or -not $ui.IntroName.RenderTransform) { throw 'intro parts' }
+    $AppSettings.WelcomeSeen = $true; $ui.Intro.Visibility = 'Visible'; Start-Intro; Stop-Intro 0.01; $ui.Intro.Visibility = 'Collapsed'; $script:IntroEnding = $false
     $rc = New-ReportCard; $rc.Measure([Windows.Size]::new(1200, 630)); $rc.Arrange([Windows.Rect]::new(0, 0, 1200, 630)); if ($rc.ActualWidth -ne 1200) { throw 'report card' }
     Show-GamePing (& $GamePingWork ([ordered]@{ 'US East (Virginia)' = 'us-east-1'; 'Europe (Frankfurt)' = 'eu-central-1' })); if ($ui.GamePingList.Children.Count -ne 2 -or $ui.GamePingList.Children[0].Children[2].Text -notmatch '^\d+ ms$') { throw 'game ping' }
     $fk = Join-Path $env:TEMP 'ht-fake-pm.exe'; [IO.File]::WriteAllBytes($fk, [byte[]](0x4D, 0x5A, 1, 2, 3))
