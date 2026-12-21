@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.22'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.23'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -545,9 +545,11 @@ public class SpeedTest {
 // Windows Core Audio: the default playback device's name, mute and volume (for the Fixer's sound repair)
 [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorCom { }
 [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IMMDeviceEnumerator { int EnumAudioEndpoints(int flow, int mask, out IntPtr devices); int GetDefaultAudioEndpoint(int flow, int role, out IMMDevice dev); }
+interface IMMDeviceEnumerator { int EnumAudioEndpoints(int flow, int mask, out IMMDeviceCollection devices); int GetDefaultAudioEndpoint(int flow, int role, out IMMDevice dev); int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IMMDevice dev); }
+[Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceCollection { int GetCount(out uint n); int Item(uint i, out IMMDevice dev); }
 [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IMMDevice { int Activate(ref Guid iid, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); int OpenPropertyStore(int access, out IPropertyStore store); }
+interface IMMDevice { int Activate(ref Guid iid, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); int OpenPropertyStore(int access, out IPropertyStore store); int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id); }
 [Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IPropertyStore { int GetCount(out int c); int GetAt(int i, out PropKey k); int GetValue(ref PropKey k, out PropVar v); }
 [StructLayout(LayoutKind.Sequential)] struct PropKey { public Guid Fmt; public int Pid; }
@@ -575,6 +577,118 @@ interface IAudioSessionControl2 {
 }
 [Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface ISimpleAudioVolume { int SetMasterVolume(float v, ref Guid g); int GetMasterVolume(out float v); int SetMute([MarshalAs(UnmanagedType.Bool)] bool m, ref Guid g); int GetMute([MarshalAs(UnmanagedType.Bool)] out bool m); }
+// the app's own EQ: capture from one device, EQ + boost + limiter, play on another (WASAPI shared mode; Windows converts rate and channels for us)
+[Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioClient {
+    int Initialize(int share, int flags, long buf, long period, IntPtr fmt, IntPtr session); int GetBufferSize(out uint n); int GetStreamLatency(out long l); int GetCurrentPadding(out uint p);
+    int IsFormatSupported(int share, IntPtr fmt, out IntPtr closest); int GetMixFormat(out IntPtr fmt); int GetDevicePeriod(out long d, out long m);
+    int Start(); int Stop(); int Reset(); int SetEventHandle(IntPtr h); int GetService(ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+}
+[Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioCaptureClient { int GetBuffer(out IntPtr d, out uint n, out uint flags, out ulong pos, out ulong qpc); int ReleaseBuffer(uint n); int GetNextPacketSize(out uint n); }
+[Guid("F294ACFC-3146-4483-A7BF-ADDCA7C260E2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioRenderClient { int GetBuffer(uint n, out IntPtr d); int ReleaseBuffer(uint n, int flags); }
+public class EqEngine {
+    const int Rate = 48000, Ch = 2, Bands = 10;
+    static readonly double[] Freq = { 31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000 };
+    volatile double[] coef = new double[Bands * 5];   // per band b0 b1 b2 a1 a2 (a0 = 1); gain 0 = band skipped
+    volatile bool[] on = new bool[Bands];
+    readonly double[] st = new double[Bands * Ch * 4];   // x1 x2 y1 y2 per band and channel
+    volatile float gain = 1;
+    public volatile string Error; public long In, Out; public volatile bool Running;
+    System.Threading.Thread t; volatile bool stop;
+    // "id<TAB>name" for every working playback (flow 0) or recording (flow 1) device
+    public static string[] Devices(int flow) {
+        var r = new List<string>(); var en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom(); IMMDeviceCollection c; uint n;
+        if (en.EnumAudioEndpoints(flow, 1, out c) != 0 || c.GetCount(out n) != 0) return r.ToArray();
+        for (uint i = 0; i < n; i++) {
+            IMMDevice d; string id; if (c.Item(i, out d) != 0 || d.GetId(out id) != 0) continue;
+            string name = id; IPropertyStore ps;
+            if (d.OpenPropertyStore(0, out ps) == 0) { var k = new PropKey { Fmt = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), Pid = 14 }; PropVar v; if (ps.GetValue(ref k, out v) == 0 && v.Vt == 31) name = Marshal.PtrToStringUni(v.P); }
+            r.Add(id + "\t" + name);
+        }
+        return r.ToArray();
+    }
+    public void Set(double[] gains, double boostDb) {   // RBJ peaking filters, Q 1.4
+        var c = new double[Bands * 5]; var o = new bool[Bands];
+        for (int b = 0; b < Bands && b < gains.Length; b++) {
+            if (gains[b] == 0) continue; o[b] = true;
+            double A = Math.Pow(10, gains[b] / 40), w = 2 * Math.PI * Freq[b] / Rate, al = Math.Sin(w) / (2 * 1.4), cs = Math.Cos(w), a0 = 1 + al / A;
+            c[b * 5] = (1 + al * A) / a0; c[b * 5 + 1] = -2 * cs / a0; c[b * 5 + 2] = (1 - al * A) / a0; c[b * 5 + 3] = -2 * cs / a0; c[b * 5 + 4] = (1 - al / A) / a0;
+        }
+        coef = c; on = o; gain = (float)Math.Pow(10, boostDb / 20);
+    }
+    public void Process(float[] buf, int samples) {   // interleaved stereo; the limiter bends anything over 0.8 so boost never clips
+        var c = coef; var o = on; float g = gain;
+        for (int i = 0; i < samples; i++) {
+            int ch = i % Ch; double x = buf[i];
+            for (int b = 0; b < Bands; b++) {
+                if (!o[b]) continue; int s = (b * Ch + ch) * 4, k = b * 5;
+                double y = c[k] * x + c[k + 1] * st[s] + c[k + 2] * st[s + 1] - c[k + 3] * st[s + 2] - c[k + 4] * st[s + 3];
+                st[s + 1] = st[s]; st[s] = x; st[s + 3] = st[s + 2]; st[s + 2] = y; x = y;
+            }
+            x *= g; double a = Math.Abs(x);
+            if (a > 0.8) x = Math.Sign(x) * (0.8 + 0.2 * Math.Tanh((a - 0.8) / 0.2));
+            buf[i] = (float)x;
+        }
+    }
+    static IAudioClient Client(IMMDeviceEnumerator en, string id) {
+        IMMDevice d; if (en.GetDevice(id, out d) != 0) throw new Exception("That device is gone (unplugged or turned off).");
+        var iid = typeof(IAudioClient).GUID; object o; Check(d.Activate(ref iid, 23, IntPtr.Zero, out o), "open the device"); return (IAudioClient)o;
+    }
+    static void Check(int hr, string what) { if (hr != 0) throw new Exception("Windows could not " + what + " (0x" + hr.ToString("X8") + ")."); }
+    // loopback: capture what plays on a playback device instead of a recording device
+    public bool Start(string inId, bool loopback, string outId) {
+        Stop(); Error = null; In = Out = 0; stop = false;
+        var ready = new System.Threading.ManualResetEvent(false);
+        t = new System.Threading.Thread(() => Run(inId, loopback, outId, ready)); t.IsBackground = true; t.Priority = System.Threading.ThreadPriority.Highest;
+        t.SetApartmentState(System.Threading.ApartmentState.MTA); t.Start();
+        ready.WaitOne(5000); return Running;
+    }
+    void Run(string inId, bool loopback, string outId, System.Threading.ManualResetEvent ready) {
+        IntPtr fmt = Marshal.AllocHGlobal(18); IAudioClient ci = null, co = null;
+        try {
+            Marshal.WriteInt16(fmt, 0, 3); Marshal.WriteInt16(fmt, 2, Ch); Marshal.WriteInt32(fmt, 4, Rate); Marshal.WriteInt32(fmt, 8, Rate * Ch * 4);
+            Marshal.WriteInt16(fmt, 12, Ch * 4); Marshal.WriteInt16(fmt, 14, 32); Marshal.WriteInt16(fmt, 16, 0);   // 32-bit float stereo 48 kHz
+            int conv = unchecked((int)0x88000000);   // AUTOCONVERTPCM | SRC_DEFAULT_QUALITY
+            var en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+            ci = Client(en, inId); Check(ci.Initialize(0, conv | (loopback ? 0x00020000 : 0), 1000000, 0, fmt, IntPtr.Zero), "start recording from the input");
+            co = Client(en, outId); Check(co.Initialize(0, conv, 400000, 0, fmt, IntPtr.Zero), "start playing on the output");
+            object o; var g1 = typeof(IAudioCaptureClient).GUID; Check(ci.GetService(ref g1, out o), "read the input"); var cap = (IAudioCaptureClient)o;
+            var g2 = typeof(IAudioRenderClient).GUID; Check(co.GetService(ref g2, out o), "write to the output"); var ren = (IAudioRenderClient)o;
+            uint outBuf; co.GetBufferSize(out outBuf);
+            var ring = new float[Rate * Ch]; int head = 0, count = 0; var tmp = new float[Rate * Ch];
+            Check(ci.Start(), "start the input"); Check(co.Start(), "start the output"); Running = true; ready.Set();
+            int keep = Rate * 30 / 1000;   // frames: more than this waiting = drop the oldest, so the delay never builds up
+            while (!stop) {
+                uint pk; Check(cap.GetNextPacketSize(out pk), "read the input");
+                while (pk > 0) {
+                    IntPtr d; uint n, fl; ulong a, b; Check(cap.GetBuffer(out d, out n, out fl, out a, out b), "read the input");
+                    int ns = (int)Math.Min(n * Ch, (uint)tmp.Length);
+                    if ((fl & 2) != 0) Array.Clear(tmp, 0, ns); else Marshal.Copy(d, tmp, 0, ns);
+                    cap.ReleaseBuffer(n); In += n; Process(tmp, ns);
+                    for (int i = 0; i < ns; i++) { ring[(head + count) % ring.Length] = tmp[i]; if (count < ring.Length) count++; else head = (head + 1) % ring.Length; }
+                    cap.GetNextPacketSize(out pk);
+                }
+                while (count / Ch > keep * 2) { head = (head + Ch) % ring.Length; count -= Ch; }
+                uint pad; Check(co.GetCurrentPadding(out pad), "write to the output");
+                int frames = Math.Min((int)(outBuf - pad), Math.Max(0, keep - (int)pad)); frames = Math.Min(frames, count / Ch);
+                if (frames > 0) {
+                    IntPtr p; Check(ren.GetBuffer((uint)frames, out p), "write to the output");
+                    int ns = frames * Ch; for (int i = 0; i < ns; i++) { tmp[i] = ring[head]; head = (head + 1) % ring.Length; } count -= ns;
+                    Marshal.Copy(tmp, 0, p, ns); ren.ReleaseBuffer((uint)frames, 0); Out += frames;
+                }
+                System.Threading.Thread.Sleep(2);
+            }
+        } catch (Exception e) { Error = e.Message; }
+        finally {
+            Running = false; ready.Set();
+            try { if (ci != null) ci.Stop(); } catch { } try { if (co != null) co.Stop(); } catch { }
+            Marshal.FreeHGlobal(fmt);
+        }
+    }
+    public void Stop() { stop = true; if (t != null) { t.Join(2000); t = null; } Running = false; }
+}
 public static class Audio {
     static IMMDevice DefDev() { IMMDevice dev; var en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom(); return en.GetDefaultAudioEndpoint(0, 1, out dev) == 0 ? dev : null; }   // eRender, eMultimedia
     static List<IAudioSessionControl2> All() {
@@ -2965,8 +3079,12 @@ $Xaml = @'
           <Border Style="{StaticResource Card}" Padding="22,12"><StackPanel x:Name="MixList"/></Border>
           <TextBlock Text="BOOSTER &amp; EQUALIZER" Style="{StaticResource H2}"/>
           <Border Style="{StaticResource Card}" Padding="22,18"><StackPanel>
-            <Grid><TextBlock x:Name="TxtEq" Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,0,230,0" VerticalAlignment="Center"/>
-              <Button x:Name="BtnEqGet" Content="Get Equalizer APO (free)" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
+            <Grid><StackPanel Margin="0,0,80,0"><TextBlock x:Name="TxtEqState" FontSize="18" FontWeight="SemiBold" Foreground="White"/>
+                <TextBlock x:Name="TxtEq" Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,2,0,0"/></StackPanel>
+              <ToggleButton x:Name="SwEq" Style="{StaticResource Switch}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
+            <TextBlock Text="SOUND FROM (INPUT)" Style="{StaticResource Label}" Margin="0,14,0,6"/><WrapPanel x:Name="EqInRow"/>
+            <TextBlock Text="PLAY TO (OUTPUT)" Style="{StaticResource Label}" Margin="0,8,0,6"/><WrapPanel x:Name="EqOutRow"/>
+            <WrapPanel Margin="0,4,0,0"><Button x:Name="BtnAppOut" Content="Pick which device each app plays on" Style="{StaticResource Ghost}"/><Button x:Name="BtnEqDevRefresh" Content="Refresh devices" Style="{StaticResource Ghost}"/></WrapPanel>
             <StackPanel x:Name="EqBox" Margin="0,14,0,0">
               <TextBlock Text="PRESETS" Style="{StaticResource Label}" Margin="0,0,0,6"/><WrapPanel x:Name="EqPresets"/>
               <Grid Margin="0,10,0,0"><TextBlock Text="Volume booster" FontWeight="SemiBold" VerticalAlignment="Center"/><TextBlock x:Name="TxtBoost" HorizontalAlignment="Right" Foreground="#FF4A62" FontWeight="SemiBold"/></Grid>
@@ -7936,60 +8054,74 @@ function Show-Mixer {
 }
 $ui.BtnMixRefresh.Add_Click({ Show-Mixer })
 
-# ---------------------------------------------------------------- booster and EQ through Equalizer APO (free, open source: the Windows audio engine that applies it)
+# ---------------------------------------------------------------- booster and EQ: the app's own audio engine (HT.EqEngine) takes sound from one device, EQs it and plays it on another
 $EqFreqs = 31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000
 $EqPresets = [ordered]@{ 'Flat' = @(0, 0, 0, 0, 0, 0, 0, 0, 0, 0); 'Footsteps (FPS)' = @(-4, -4, -3, -2, 0, 2, 4, 5, 3, 0); 'Bass boost' = @(6, 5, 4, 2, 0, 0, 0, 0, 0, 0)
     'Voice / chat' = @(-3, -2, -1, 0, 2, 3, 3, 2, 0, -1); 'Music' = @(3, 2, 1, 0, -1, 0, 1, 2, 3, 3) }
-function Get-EqDir {   # Equalizer APO's config folder, or $null when it is not installed
-    $p = try { (Get-ItemProperty 'HKLM:\SOFTWARE\EqualizerAPO' -ErrorAction Stop).ConfigPath } catch { $null }
-    if (-not $p) { $p = "$env:ProgramFiles\EqualizerAPO\config" }
-    if (Test-Path -LiteralPath $p) { $p }
+$Eq = New-Object HT.EqEngine
+function Initialize-EqGains { if (-not $script:EqGains) { $script:EqGains = @(if ("$($AppSettings.Eq)" -match '^-?\d+(,-?\d+){9}$') { "$($AppSettings.Eq)" -split ',' | ForEach-Object { [int]$_ } } else { $EqPresets['Flat'] }) } }
+function Get-EqDevices {   # @{ In = [ordered]label -> @{Id; Loop}; Out = [ordered]label -> id }; playback devices are inputs too ("what plays on" them)
+    $in = [ordered]@{}; $out = [ordered]@{}
+    foreach ($d in @([HT.EqEngine]::Devices(1))) { $f = $d -split "`t", 2; $in[$f[1]] = @{ Id = $f[0]; Loop = $false } }
+    foreach ($d in @([HT.EqEngine]::Devices(0))) { $f = $d -split "`t", 2; $in["What plays on $($f[1])"] = @{ Id = $f[0]; Loop = $true }; $out[$f[1]] = $f[0] }
+    @{ In = $in; Out = $out }
 }
-function Get-EqText($Gains, [int]$Boost) {   # the preamp takes off the highest band so the EQ itself never clips; the booster then adds on purpose
-    $peak = [math]::Max(0, ($Gains | Measure-Object -Maximum).Maximum)
-    "# Made by Hype Tweaks (Audio page). Changes here are replaced by the app.`r`nPreamp: $($Boost - $peak) dB`r`nGraphicEQ: $(@(for ($i = 0; $i -lt 10; $i++) { "$($EqFreqs[$i]) $($Gains[$i])" }) -join '; ')`r`n"
+function Get-EqPick($Map, [string]$Id) { @($Map.Keys | Where-Object { $v = $Map[$_]; "$(if ($v -is [hashtable]) { "$($v.Id)|$($v.Loop)" } else { $v })" -eq $Id }) | Select-Object -First 1 }
+function Save-Eq { Set-AppSetting 'Eq' (@($script:EqGains) -join ','); Set-AppSetting 'EqBoost' ([int]$ui.SlBoost.Value) }
+function Update-EqSound { Initialize-EqGains; $Eq.Set([double[]]@($script:EqGains), [double]$(if ($ui.EqBands.Children.Count) { $ui.SlBoost.Value } else { [int]$AppSettings.EqBoost })) }
+function Start-EqEngine {   # '' when running, else why not
+    $Eq.Stop(); if (-not $AppSettings.EqOn) { return '' }
+    $d = Get-EqDevices; $in = @($d.In.Values | Where-Object { "$($_.Id)|$($_.Loop)" -eq $AppSettings.EqIn })[0]; $out = @($d.Out.Values | Where-Object { $_ -eq $AppSettings.EqOut })[0]
+    if (-not $in -or -not $out) { return 'Pick where the sound comes from and where you want to hear it.' }
+    if ($in.Loop -and $in.Id -eq $out) { return 'The input and the output are the same device: that would echo forever. Pick a different output.' }
+    Update-EqSound
+    if (-not $Eq.Start($in.Id, $in.Loop, $out)) { return "The EQ could not start: $($Eq.Error)" }
+    ''
 }
-function Save-Eq {
-    $d = Get-EqDir; if (-not $d) { return }
-    Set-AppSetting 'Eq' (@($script:EqGains) -join ','); Set-AppSetting 'EqBoost' ([int]$ui.SlBoost.Value)
-    try {
-        [IO.File]::WriteAllText((Join-Path $d 'HypeTweaks.txt'), (Get-EqText $script:EqGains ([int]$ui.SlBoost.Value)))
-        $cfg = Join-Path $d 'config.txt'; $t = if (Test-Path -LiteralPath $cfg) { [IO.File]::ReadAllText($cfg) } else { '' }
-        if ($t -notmatch '(?m)^\s*Include:\s*HypeTweaks\.txt') { [IO.File]::WriteAllText($cfg, $t.TrimEnd() + "`r`nInclude: HypeTweaks.txt`r`n") }   # the user's own config stays; ours is added at the end
-    } catch { Set-Status "Could not save the EQ: $($_.Exception.Message)" $true }
-}
-$EqTimer = New-Object Windows.Threading.DispatcherTimer; $EqTimer.Interval = [TimeSpan]::FromMilliseconds(300); $EqTimer.Add_Tick({ $EqTimer.Stop(); Save-Eq })   # one write after dragging stops
+$EqTimer = New-Object Windows.Threading.DispatcherTimer; $EqTimer.Interval = [TimeSpan]::FromMilliseconds(400); $EqTimer.Add_Tick({ $EqTimer.Stop(); Save-Eq })   # one settings write after dragging stops
 function Set-EqGains($G) {
     $script:EqGains = @($G); $script:EqLoading = $true
     for ($i = 0; $i -lt 10; $i++) { $ui.EqBands.Children[$i].FindName('Sl').Value = $G[$i] }
-    $script:EqLoading = $false; Show-EqPresets
+    $script:EqLoading = $false; Show-EqPresets; Update-EqSound
 }
 function Show-EqPresets {
     $now = @($script:EqGains) -join ','; $cur = @($EqPresets.Keys | Where-Object { (@($EqPresets[$_]) -join ',') -eq $now }) | Select-Object -First 1
     Show-PillRow $ui.EqPresets $EqPresets.Keys "$cur" { Set-EqGains $EqPresets[$this.Tag]; Save-Eq; Set-Status "EQ: $($this.Tag)." }
     foreach ($b in $ui.EqPresets.Children) { $b.Margin = '0,0,6,6' }
 }
+function Show-EqState([string]$Why) {
+    $ui.SwEq.IsChecked = [bool]$AppSettings.EqOn
+    $ui.TxtEqState.Text = if (-not $AppSettings.EqOn) { 'Off' } elseif ($Eq.Running) { 'On: EQ and booster are working' } else { 'On, but not running' }
+    $ui.TxtEq.Text = if ($Why) { $Why } else { 'To EQ a game or music: send it to a device you are not listening on (Voicemod Dummy Output, a virtual cable or your monitor) with the button below, pick "What plays on" that device as the input and your headphones as the output. For your mic: pick the mic as the input. Adds about 30 ms of delay.' }
+}
+function Show-EqDevices {
+    $d = Get-EqDevices; $script:EqDev = $d
+    Show-PillRow $ui.EqInRow $d.In.Keys "$(Get-EqPick $d.In $AppSettings.EqIn)" { $v = $script:EqDev.In[$this.Tag]; Set-AppSetting 'EqIn' "$($v.Id)|$($v.Loop)"; Show-EqDevices; Show-EqState (Start-EqEngine) }
+    Show-PillRow $ui.EqOutRow $d.Out.Keys "$(Get-EqPick $d.Out $AppSettings.EqOut)" { Set-AppSetting 'EqOut' $script:EqDev.Out[$this.Tag]; Show-EqDevices; Show-EqState (Start-EqEngine) }
+    foreach ($b in @($ui.EqInRow.Children) + @($ui.EqOutRow.Children)) { $b.Margin = '0,0,6,6' }
+}
 function Show-Eq {
-    $d = Get-EqDir
-    $ui.BtnEqGet.Visibility = if ($d) { 'Collapsed' } else { 'Visible' }; $ui.EqBox.IsEnabled = [bool]$d; $ui.EqBox.Opacity = if ($d) { 1 } else { 0.45 }
-    $ui.TxtEq.Text = if ($d) { 'Changes are instant on the devices you ticked in Equalizer APO. The booster makes everything up to 15 dB louder: turn your volume down first, too much boost can crackle.' }
-        else { 'Make sound louder than 100% and shape it (footsteps, bass, voices) for every app. It runs on Equalizer APO, a free open-source Windows audio engine: install it, tick your headphones or speakers when it asks, restart, then come back here.' }
-    if (-not $script:EqGains) { $script:EqGains = @(if ("$($AppSettings.Eq)" -match '^-?\d+(,-?\d+){9}$') { "$($AppSettings.Eq)" -split ',' | ForEach-Object { [int]$_ } } else { $EqPresets['Flat'] }) }
+    Initialize-EqGains
     if (-not $ui.EqBands.Children.Count) {
         for ($i = 0; $i -lt 10; $i++) {
             $f = $EqFreqs[$i]; $lab = if ($f -ge 1000) { "$($f / 1000) kHz" } else { "$f Hz" }
             $row = [HT.Theme]::Parse("<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Margin='0,2,18,2'><Grid.ColumnDefinitions><ColumnDefinition Width='60'/><ColumnDefinition/><ColumnDefinition Width='52'/></Grid.ColumnDefinitions><TextBlock Text='$lab' Foreground='#C9C9CF' VerticalAlignment='Center'/><Slider x:Name='Sl' Grid.Column='1' Minimum='-12' Maximum='12' SmallChange='1' LargeChange='3' IsSnapToTickEnabled='True' TickFrequency='1' VerticalAlignment='Center'/><TextBlock x:Name='Val' Grid.Column='2' Foreground='#FF4A62' FontWeight='SemiBold' HorizontalAlignment='Right' VerticalAlignment='Center'/></Grid>")
             $sl = $row.FindName('Sl'); $sl.Tag = $i
-            $sl.Add_ValueChanged({ $this.Parent.FindName('Val').Text = '{0:+0;-0;0} dB' -f $this.Value; if ($script:EqLoading) { return }; $script:EqGains[$this.Tag] = [int]$this.Value; Show-EqPresets; $EqTimer.Stop(); $EqTimer.Start() })
+            $sl.Add_ValueChanged({ $this.Parent.FindName('Val').Text = '{0:+0;-0;0} dB' -f $this.Value; if ($script:EqLoading) { return }; $script:EqGains[$this.Tag] = [int]$this.Value; Show-EqPresets; Update-EqSound; $EqTimer.Stop(); $EqTimer.Start() })
             [void]$ui.EqBands.Children.Add($row)
         }
         $script:EqLoading = $true; $ui.SlBoost.Value = [int]$AppSettings.EqBoost; $script:EqLoading = $false
+        $old = "$env:ProgramFiles\EqualizerAPO\config"   # v1.22 wrote an Equalizer APO file: take it out so the sound is not EQ'd twice
+        try { if (Test-Path -LiteralPath "$old\HypeTweaks.txt") { Remove-Item -LiteralPath "$old\HypeTweaks.txt" -Force; $c = "$old\config.txt"; if (Test-Path -LiteralPath $c) { [IO.File]::WriteAllText($c, ([IO.File]::ReadAllText($c) -replace '(?m)^\s*Include:\s*HypeTweaks\.txt\s*\r?\n?')) } } } catch { }
     }
     $ui.TxtBoost.Text = "+$([int]$ui.SlBoost.Value) dB"
-    Set-EqGains $script:EqGains
+    Set-EqGains $script:EqGains; Show-EqDevices; Show-EqState ''
 }
-$ui.SlBoost.Add_ValueChanged({ $ui.TxtBoost.Text = "+$([int]$ui.SlBoost.Value) dB"; if (-not $script:EqLoading) { $EqTimer.Stop(); $EqTimer.Start() } })
-$ui.BtnEqGet.Add_Click({ Start-Process explorer.exe 'https://sourceforge.net/projects/equalizerapo/files/latest/download'; Set-Status 'Downloading Equalizer APO. Run it, tick your playback device, restart, then open this page again.' })
+$ui.SlBoost.Add_ValueChanged({ $ui.TxtBoost.Text = "+$([int]$ui.SlBoost.Value) dB"; if (-not $script:EqLoading) { Update-EqSound; $EqTimer.Stop(); $EqTimer.Start() } })
+$ui.SwEq.Add_Click({ Set-AppSetting 'EqOn' ([bool]$ui.SwEq.IsChecked); $why = Start-EqEngine; Show-EqState $why; if ($why) { Set-Status $why $true } })
+$ui.BtnAppOut.Add_Click({ Start-Process 'ms-settings:apps-volume'; Set-Status 'In Volume mixer, pick an app and set its Output device to the one you chose as the EQ input.' })
+$ui.BtnEqDevRefresh.Add_Click({ Show-EqDevices })
+$Window.Add_Closed({ $Eq.Stop() })
 
 # MAC address changer: the driver's NetworkAddress value overrides the burned-in MAC; removing it brings the original back
 $NicClass = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}'
@@ -8239,7 +8371,7 @@ $Window.Add_ContentRendered({
         $script:RestoreRunning = $true
         Invoke-Bg $RestoreWork @{ SkipIfRecent = $true } { param($out) $script:RestoreRunning = $false; Show-RestoreResult $out }
     } else { $ui.TxtSafety.Text = 'Safety: daily restore point is off (Settings). Tweak backups and Undo still work.' }
-    if (-not $ScreenshotDir) { $GameTimer.Start(); if ($null -eq $script:LibGames) { Start-LibScan }; Set-Hotkeys ($AppSettings.Hotkeys -ne $false); $DiscordTimer.Start(); Update-Discord }
+    if (-not $ScreenshotDir) { $GameTimer.Start(); if ($null -eq $script:LibGames) { Start-LibScan }; Set-Hotkeys ($AppSettings.Hotkeys -ne $false); $DiscordTimer.Start(); Update-Discord; if ($AppSettings.EqOn) { $why = Start-EqEngine; if ($why) { Set-Status "EQ: $why" $true } } }
     if (-not $ScreenshotDir -and $AppSettings.StartPage -and $ui["$($AppSettings.StartPage)"] -and "$($AppSettings.StartPage)" -ne 'NavDash') { $ui["$($AppSettings.StartPage)"].IsChecked = $true }
     if ("$(Get-Content $UpdTriedFile -ErrorAction SilentlyContinue)".Trim() -eq "v$AppVersion") { Remove-Item $UpdTriedFile -ErrorAction SilentlyContinue; Set-Status "Updated to v$AppVersion. See what's new under Settings > All releases." }
     if (-not $ScreenshotDir -and $AppSettings.AutoUpdate) { Start-AppUpdCheck }
@@ -8797,8 +8929,10 @@ if ($SelfTest) {
     if ([math]::Abs((Convert-Sens 6.5 'Fortnite (%)' 'CS2') - 1.6412) -gt 0.001 -or [math]::Abs((Get-Cm360 10 'R6 Siege' 800) - 19.95) -gt 0.1) { throw 'sens new games' }
     $fs = New-Object HT.FpsStream; $fs.Feed('Application,ProcessID,MsBetweenPresents', [string[]]@('a.exe,10,16.6', 'a.exe,10,16.6', 'a.exe,10,16.6', 'b.exe,20,8.3', 'b.exe,20,8.3', 'b.exe,20,8.3', 'b.exe,20,8.3', 'b.exe,20,8.3'))
     if ($fs.Busiest(0) -ne 20 -or $fs.Busiest(20) -ne 10 -or $fs.Fps(20) -lt 100) { throw "fps busiest: $($fs.Busiest(0))" }
-    $et = Get-EqText @(6, 5, 4, 2, 0, 0, 0, 0, 0, 0) 3; if ($et -notmatch 'Preamp: -3 dB' -or $et -notmatch 'GraphicEQ: 31 6; 62 5; 125 4; 250 2; 500 0; 1000 0; 2000 0; 4000 0; 8000 0; 16000 0') { throw "eq text: $et" }
-    Show-Eq; if ($ui.EqBands.Children.Count -ne 10 -or $ui.EqPresets.Children.Count -ne $EqPresets.Count) { throw 'eq page' }
+    $eb = [float[]](0.1, 0.1, 2.0, -2.0); $Eq.Set([double[]]@(0) * 10, 6); $Eq.Process($eb, 4); if ([math]::Abs($eb[0] - 0.1995) -gt 0.001 -or $eb[2] -gt 1.0 -or $eb[3] -lt -1.0) { throw "eq engine: $($eb -join ',')" }
+    $ed = Get-EqDevices; if (-not $ed.Out.Count) { throw 'eq devices' }; $AppSettings.EqOn = $true; $AppSettings.EqIn = "$(@($ed.Out.Values)[0])|True"; $AppSettings.EqOut = @($ed.Out.Values)[0]
+    if ((Start-EqEngine) -notmatch 'echo') { throw 'eq feedback guard' }; $AppSettings.EqOn = $null; $AppSettings.EqIn = $null; $AppSettings.EqOut = $null
+    Show-Eq; if ($ui.EqBands.Children.Count -ne 10 -or $ui.EqPresets.Children.Count -ne $EqPresets.Count -or $ui.EqInRow.Children.Count -lt 2 -or $ui.EqOutRow.Children.Count -lt 1 -or $ui.TxtEqState.Text -ne 'Off') { throw 'eq page' }
     Set-EqGains $EqPresets['Bass boost']; if (@($ui.EqPresets.Children | Where-Object { $_.Tag -eq 'Bass boost' })[0].Style -ne $Window.FindResource('Btn')) { "eq preset style not marked (ok if pill style differs)" }
     Set-EqGains $EqPresets['Flat']; $script:EqGains = $null
     $ms = @([HT.Audio]::Sessions()); Show-Mixer; if ($ui.MixList.Children.Count -lt 1) { throw 'mixer' }
