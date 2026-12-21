@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.26'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.27'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -2524,7 +2524,7 @@ $Xaml = @'
       <Border.Background><DrawingBrush TileMode="Tile" Viewport="0,0,44,44" ViewportUnits="Absolute"><DrawingBrush.Drawing>
         <GeometryDrawing Geometry="M0,0 L44,0 M0,0 L0,44"><GeometryDrawing.Pen><Pen Brush="White" Thickness="1"/></GeometryDrawing.Pen></GeometryDrawing></DrawingBrush.Drawing></DrawingBrush></Border.Background>
       <Border.OpacityMask><RadialGradientBrush Center="1,0" GradientOrigin="1,0" RadiusX="1" RadiusY="1.3"><GradientStop Color="#FF000000" Offset="0"/><GradientStop Color="#00000000" Offset="1"/></RadialGradientBrush></Border.OpacityMask></Border>
-    <Border Grid.RowSpan="3" Background="#F0080809" BorderThickness="0,0,1,0">
+    <Border x:Name="SideBg" Grid.RowSpan="3" Background="#F0080809" BorderThickness="0,0,1,0">
       <Border.BorderBrush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#1C1C20" Offset="0"/><GradientStop Color="#3A0D14" Offset="0.5"/><GradientStop Color="#1C1C20" Offset="1"/></LinearGradientBrush></Border.BorderBrush></Border>
     <StackPanel Orientation="Horizontal" Margin="22,0,0,0" VerticalAlignment="Center">
       <Border Width="28" Height="28" CornerRadius="8" Background="{StaticResource AccentBrush}" Effect="{StaticResource Glow}">
@@ -2542,7 +2542,7 @@ $Xaml = @'
       <Button x:Name="BtnClose" Style="{StaticResource CapClose}" Content="&#xE8BB;"/>
     </StackPanel>
 
-    <ScrollViewer Grid.Row="1" Margin="0,10,0,34" VerticalScrollBarVisibility="Auto"><StackPanel>
+    <ScrollViewer x:Name="NavScroll" Grid.Row="1" Margin="0,10,0,34" VerticalScrollBarVisibility="Auto"><StackPanel>
       <TextBlock Text="OPTIMIZE" Style="{StaticResource Label}" Margin="26,0,0,8"/>
       <RadioButton x:Name="NavDash"  Style="{StaticResource Nav}" Tag="&#xE80F;" Content="Dashboard" IsChecked="True"/>
       <RadioButton x:Name="NavRec" Style="{StaticResource Nav}" Tag="&#xE734;" Content="Recommended"/>
@@ -2580,6 +2580,9 @@ $Xaml = @'
     <Button x:Name="BtnUpdPill" Grid.Row="1" Grid.RowSpan="2" VerticalAlignment="Bottom" Margin="16,0,16,42" Style="{StaticResource BtnBig}" FontSize="13" Padding="12,9" Visibility="Collapsed">
       <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE896;" FontFamily="{StaticResource Icons}" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock x:Name="TxtUpdPill" Text="Update available"/></StackPanel></Button>
     <TextBlock Grid.Row="1" Grid.RowSpan="2" VerticalAlignment="Bottom" Margin="26,0,0,16" Style="{StaticResource Small}" FontSize="11.5" x:Name="TxtVersion"/>
+    <Border x:Name="SideGrip" WindowChrome.IsHitTestVisibleInChrome="True" Width="30" Height="26" CornerRadius="7" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0" Background="#161619" Cursor="SizeAll" ToolTip="Drag to move the sidebar to the left, right, top or bottom">
+      <TextBlock Text="&#xE7C2;" FontFamily="{StaticResource Icons}" FontSize="13" Foreground="#8A8A92" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/></Border>
+    <Border x:Name="DockPreview" Grid.ColumnSpan="2" Grid.RowSpan="3" Panel.ZIndex="900" IsHitTestVisible="False" Visibility="Collapsed" Background="#33FF2E4A" BorderBrush="#FF2E4A" BorderThickness="2" CornerRadius="10" Margin="4"/>
 
     <Grid Grid.Row="1" Grid.Column="1">
       <!-- DASHBOARD -->
@@ -2594,6 +2597,10 @@ $Xaml = @'
             <WrapPanel x:Name="DashChecks"/>
             <TextBlock Style="{StaticResource Small}" Margin="0,8,0,0" Text="Your choice is saved. Hidden tiles keep updating in the background, so they are ready when you show them again."/>
           </StackPanel></Border>
+          <Grid Margin="0,0,0,8"><TextBlock Text="MY WIDGETS" Style="{StaticResource H2}" Margin="2,0,0,0" VerticalAlignment="Center"/>
+            <Button x:Name="BtnAddWidget" Content="+ Add widget" Style="{StaticResource Ghost}" HorizontalAlignment="Right" Padding="12,5" Margin="0"/></Grid>
+          <TextBlock x:Name="TxtWidgetHint" Style="{StaticResource Small}" Margin="2,0,0,12" TextWrapping="Wrap" Text="Add live widgets like a clock, CPU, ping, Spotify or notes, then drag them anywhere here. Right-click a widget to remove it."/>
+          <Canvas x:Name="WidgetBoard" Height="0" Margin="0,0,0,12"/>
           <Border x:Name="AnnBar" Visibility="Collapsed" CornerRadius="14" Padding="18,12" Margin="0,0,0,12" Background="#2A1015" BorderBrush="#55FF2E4A" BorderThickness="1"><Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <TextBlock Text="&#xE789;" FontFamily="{StaticResource Icons}" FontSize="16" Foreground="#FF4A62" VerticalAlignment="Center" Margin="0,0,12,0"/>
@@ -4047,6 +4054,9 @@ $Xaml = @'
             <Border Style="{StaticResource Card}" Margin="5,0,5,10"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
               <StackPanel Margin="0,0,12,0"><TextBlock Text="Intro animation" FontWeight="SemiBold"/><TextBlock Text="The logo animation when Hype Tweaks opens. Click it to skip." Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
               <ToggleButton x:Name="SwIntro" Grid.Column="1" Style="{StaticResource Switch}" VerticalAlignment="Center"/></Grid></Border>
+            <Border Style="{StaticResource Card}" Margin="5,0,5,10"><StackPanel>
+              <TextBlock Text="Sidebar position" FontWeight="SemiBold"/><TextBlock Text="Or drag the grip in the sidebar's corner to any edge." Style="{StaticResource Small}" TextWrapping="Wrap"/>
+              <WrapPanel x:Name="DockRow" Margin="0,10,0,0"/></StackPanel></Border>
             <Border Style="{StaticResource Card}" Margin="5,0,5,10"><StackPanel>
               <TextBlock Text="Your own color" FontWeight="SemiBold"/><TextBlock Text="Any color as a hex code, like #00E5FF. Used after a restart of the app." Style="{StaticResource Small}"/>
               <StackPanel Orientation="Horizontal" Margin="0,10,0,0"><Border x:Name="HexPreview" Width="34" Height="34" CornerRadius="17" Background="#FF2E4A" Margin="0,0,10,0"/>
@@ -7426,7 +7436,9 @@ function Update-NavHidden { $h = @($AppSettings.HiddenPages); foreach ($n in $Pa
 function Show-PillRow($Row, $Keys, [string]$Cur, [scriptblock]$Click) {
     $Row.Children.Clear(); foreach ($k in $Keys) { $b = New-Pill $k ($k -eq $Cur) $k $Click; $b.Margin = '0,0,8,0'; [void]$Row.Children.Add($b) }
 }
+function Show-DockPills { Show-PillRow $ui.DockRow @('Left', 'Right', 'Top', 'Bottom') "$script:Dock" { Set-Dock $this.Tag; Save-Dock; Show-DockPills }; foreach ($b in $ui.DockRow.Children) { $b.Margin = '0,0,6,6' } }
 function Show-Customize {
+    Show-DockPills
     Show-PillRow $ui.ScaleRow $Scales.Keys $(if ($Scales.Contains("$($AppSettings.Scale)")) { "$($AppSettings.Scale)" } else { '100%' }) { Set-AppSetting 'Scale' $this.Tag; Set-AppScale $Scales[$this.Tag]; Show-Customize }
     Show-PillRow $ui.TileRow $TileSizes.Keys $(if ($TileSizes.Contains("$($AppSettings.TileSize)")) { "$($AppSettings.TileSize)" } else { 'Medium' }) { Set-AppSetting 'TileSize' $this.Tag; Show-Customize; if ($null -ne $script:LibGames) { Show-Lib } }
     $ui.SwFx.IsChecked = $AppSettings.Fx -ne $false
@@ -7754,9 +7766,74 @@ function Move-Nav([string]$Name, [int]$Dir) {   # -1 up, 1 down, -100 to the ver
     Set-AppSetting 'NavOrder' @($kids | ForEach-Object { Get-NavKey $_ }); $nav.BringIntoView()
 }
 
+# sidebar position: left, right, top or bottom. The window grid gets two extra rows (1 and 3) for a top or bottom bar.
+$DockRoot = $ui.Root
+foreach ($c in @($DockRoot.Children)) {   # rows 0,1,2 -> 0,2,4
+    $r = [Windows.Controls.Grid]::GetRow($c); $e = $r + [Windows.Controls.Grid]::GetRowSpan($c) - 1; $m = @(0, 2, 4)
+    [Windows.Controls.Grid]::SetRow($c, $m[$r]); [Windows.Controls.Grid]::SetRowSpan($c, $m[$e] - $m[$r] + 1)
+}
+$DockRoot.RowDefinitions.Insert(1, (New-Object Windows.Controls.RowDefinition -Property @{ Height = [Windows.GridLength]::Auto }))
+$DockRoot.RowDefinitions.Insert(3, (New-Object Windows.Controls.RowDefinition -Property @{ Height = [Windows.GridLength]::Auto }))
+$DockSide = @(); $DockMain = @()
+foreach ($c in @($DockRoot.Children)) {
+    if ([Windows.Controls.Grid]::GetColumnSpan($c) -ne 1) { continue }
+    $o = @{ El = $c; Row = [Windows.Controls.Grid]::GetRow($c); Span = [Windows.Controls.Grid]::GetRowSpan($c); Margin = $c.Margin; HA = $c.HorizontalAlignment; VA = $c.VerticalAlignment }
+    if ([Windows.Controls.Grid]::GetColumn($c) -eq 0) { $DockSide += $o } else { $DockMain += $o }
+}
+$script:Dock = 'Left'
+function Set-Dock([string]$Side) {
+    if ($Side -notin 'Left', 'Right', 'Top', 'Bottom') { $Side = 'Left' }
+    $script:Dock = $Side; $bar = $Side -in 'Top', 'Bottom'; $sc = [int]($Side -eq 'Right'); $navRow = if ($Side -eq 'Top') { 1 } else { 3 }
+    $DockRoot.ColumnDefinitions[0].Width = if ($Side -eq 'Right') { New-Object Windows.GridLength 1, 'Star' } elseif ($bar) { [Windows.GridLength]::Auto } else { New-Object Windows.GridLength 236 }
+    $DockRoot.ColumnDefinitions[1].Width = if ($Side -eq 'Right') { New-Object Windows.GridLength 236 } else { New-Object Windows.GridLength 1, 'Star' }
+    foreach ($o in $DockMain) {   # search and window buttons stay in the title row; pages and the status line take the full width under a bar
+        $full = $bar -and $o.Row -ne 0
+        [Windows.Controls.Grid]::SetColumn($o.El, $(if ($bar) { [int](-not $full) } else { 1 - $sc })); [Windows.Controls.Grid]::SetColumnSpan($o.El, $(if ($full) { 2 } else { 1 }))
+    }
+    foreach ($o in $DockSide) {
+        $c = $o.El; [Windows.Controls.Grid]::SetColumn($c, $sc); [Windows.Controls.Grid]::SetColumnSpan($c, 1); [Windows.Controls.Grid]::SetRow($c, $o.Row); [Windows.Controls.Grid]::SetRowSpan($c, $o.Span)
+        $c.Margin = $o.Margin; $c.HorizontalAlignment = $o.HA; $c.VerticalAlignment = $o.VA
+        if (-not $bar) { continue }
+        switch ($c) {
+            { $_ -eq $ui.SideBg -or $_ -eq $ui.NavScroll } { [Windows.Controls.Grid]::SetRow($c, $navRow); [Windows.Controls.Grid]::SetRowSpan($c, 1); [Windows.Controls.Grid]::SetColumnSpan($c, 2) }
+            { $_ -eq $ui.NavScroll } { $c.Margin = '48,6,8,6' }
+            { $_ -eq $ui.SideGrip } { [Windows.Controls.Grid]::SetRow($c, $navRow); [Windows.Controls.Grid]::SetRowSpan($c, 1); $c.HorizontalAlignment = 'Left'; $c.Margin = '12,0,0,0' }
+            { $_ -eq $ui.BtnUpdPill } { [Windows.Controls.Grid]::SetRow($c, 0); [Windows.Controls.Grid]::SetRowSpan($c, 1); [Windows.Controls.Grid]::SetColumn($c, 1); $c.HorizontalAlignment = 'Right'; $c.VerticalAlignment = 'Center'; $c.Margin = '0,0,110,0' }
+        }
+    }
+    $ui.TxtVersion.Visibility = if ($bar) { 'Collapsed' } else { 'Visible' }
+    $ui.SideBg.BorderThickness = switch ($Side) { 'Left' { '0,0,1,0' } 'Right' { '1,0,0,0' } 'Top' { '0,0,0,1' } 'Bottom' { '0,1,0,0' } }
+    $NavPanel.Orientation = if ($bar) { 'Horizontal' } else { 'Vertical' }
+    $ui.NavScroll.VerticalScrollBarVisibility = if ($bar) { 'Disabled' } else { 'Auto' }; $ui.NavScroll.HorizontalScrollBarVisibility = if ($bar) { 'Hidden' } else { 'Disabled' }
+    foreach ($c in $NavOrig) {
+        if ($c -is [Windows.Controls.TextBlock]) { $c.Visibility = if ($bar) { 'Collapsed' } else { 'Visible' } }
+        elseif ($bar) { $c.Margin = '2,0' } else { $c.ClearValue([Windows.FrameworkElement]::MarginProperty) }
+    }
+}
+function Save-Dock { if (-not $SelfTest) { Set-AppSetting 'Dock' $script:Dock }; Set-Status "Sidebar moved to the $($script:Dock.ToLower())." }
+$ui.NavScroll.Add_PreviewMouseWheel({ if ($script:Dock -in 'Top', 'Bottom') { $this.ScrollToHorizontalOffset($this.HorizontalOffset - $_.Delta); $_.Handled = $true } })   # the wheel scrolls a top or bottom bar sideways
+function Get-DockEdge($P) {   # the window edge nearest the mouse
+    $w = $DockRoot.ActualWidth; $h = $DockRoot.ActualHeight; $d = @{ Left = $P.X; Right = $w - $P.X; Top = $P.Y; Bottom = $h - $P.Y }
+    @($d.Keys | Sort-Object { $d[$_] })[0]
+}
+$ui.SideGrip.Add_MouseLeftButtonDown({ $script:DockDrag = $true; [void]$this.CaptureMouse(); $_.Handled = $true })
+$ui.SideGrip.Add_MouseMove({
+    if (-not $script:DockDrag) { return }
+    $e = Get-DockEdge ($_.GetPosition($DockRoot)); $pv = $ui.DockPreview; $pv.Visibility = 'Visible'
+    $pv.HorizontalAlignment = if ($e -in 'Left', 'Right') { $e } else { 'Stretch' }; $pv.VerticalAlignment = if ($e -in 'Top', 'Bottom') { $e } else { 'Stretch' }
+    $pv.Width = if ($e -in 'Left', 'Right') { 236 } else { [double]::NaN }; $pv.Height = if ($e -in 'Top', 'Bottom') { 60 } else { [double]::NaN }
+})
+$ui.SideGrip.Add_MouseLeftButtonUp({
+    if (-not $script:DockDrag) { return }
+    $script:DockDrag = $false; $this.ReleaseMouseCapture(); $ui.DockPreview.Visibility = 'Collapsed'
+    $e = Get-DockEdge ($_.GetPosition($DockRoot)); if ($e -ne $script:Dock) { Set-Dock $e; Save-Dock; Show-DockPills }
+})
+$ui.SideGrip.Add_LostMouseCapture({ $script:DockDrag = $false; $ui.DockPreview.Visibility = 'Collapsed' })
+
 # sidebar right-click: start page and hiding; saved size, background and hidden pages apply right away
 foreach ($n in $Pages.Keys) {
     $ui[$n].ContextMenu = New-Menu $n ([ordered]@{
+        'Sidebar on the left' = { Set-Dock 'Left'; Save-Dock; Show-DockPills }; 'Sidebar on the right' = { Set-Dock 'Right'; Save-Dock; Show-DockPills }; 'Sidebar on top' = { Set-Dock 'Top'; Save-Dock; Show-DockPills }; 'Sidebar at the bottom' = { Set-Dock 'Bottom'; Save-Dock; Show-DockPills }; '-0' = $null
         'Move to top' = { Move-Nav $this.Tag -100 }; 'Move up' = { Move-Nav $this.Tag -1 }; 'Move down' = { Move-Nav $this.Tag 1 }; 'Reset sidebar order' = { Set-AppSetting 'NavOrder' $null; Set-NavOrder; Set-Status 'Sidebar back to its normal order.' }; '-1' = $null
         'Open this page at start' = { Set-AppSetting 'StartPage' $this.Tag; Set-Status "Hype Tweaks now opens on $($ui[$this.Tag].Content)."; Show-Customize }
         'Hide from sidebar' = {
@@ -7765,7 +7842,7 @@ foreach ($n in $Pages.Keys) {
             Update-NavHidden; Show-Customize; Set-Status "$($ui[$this.Tag].Content) hidden. Settings > Customize > Show all brings it back." } })
 }
 if ($Scales.Contains("$($AppSettings.Scale)")) { Set-AppScale $Scales["$($AppSettings.Scale)"] }
-Set-Fx ($AppSettings.Fx -ne $false); Update-NavHidden; Set-NavOrder
+Set-Fx ($AppSettings.Fx -ne $false); Update-NavHidden; Set-NavOrder; Set-Dock "$($AppSettings.Dock)"
 $ui.BtnCheckUpd.Add_Click({ Start-UpdateCheck })
 $ui.BtnOpenWU.Add_Click({ Start-Process 'ms-settings:windowsupdate' })
 $ui.BtnDevMgr.Add_Click({ Start-Process 'devmgmt.msc' })
@@ -8696,6 +8773,102 @@ function Show-Gotd {
     if ($script:Reco) { $ui.RecoTile.Content = New-GameTile $script:Reco; $ui.TxtReco.Text = "Try $($script:Reco.Name). $(Get-GameWhy $script:Reco)" }
 }
 $ui.BtnRecoNext.Add_Click({ $list = Get-AllGames; $d = Get-GameOfDay $list; $n = Get-GameReco $list @($d.Name, $script:Reco.Name); if ($n) { $script:Reco = $n }; Show-Gotd })
+
+# ---------------------------------------------------------------- Dashboard widgets: add, drag anywhere, right-click to remove. Saved as "type|x|y"
+$WidgetTypes = [ordered]@{ Clock = @('Clock', 200, 104); Cpu = @('CPU', 200, 104); Gpu = @('GPU', 200, 104); Ram = @('Memory', 200, 104); Ping = @('Ping', 200, 104)
+    Score = @('Optimized', 200, 104); Uptime = @('PC on for', 200, 104); Song = @('Spotify', 290, 104); Gotd = @('Game of the day', 270, 104); Notes = @('Notes', 270, 150) }
+function Get-Widgets { foreach ($w in @($AppSettings.Widgets)) { $f = "$w" -split '\|'; if ($f.Count -ge 3 -and $WidgetTypes.Contains($f[0])) { [pscustomobject]@{ Type = $f[0]; X = [double]$f[1]; Y = [double]$f[2] } } } }
+function Save-Widgets {
+    $v = @(foreach ($c in $ui.WidgetBoard.Children) { "$($c.Tag)|$([int][Windows.Controls.Canvas]::GetLeft($c))|$([int][Windows.Controls.Canvas]::GetTop($c))" })
+    if ($SelfTest) { $AppSettings.Widgets = $v } else { Set-AppSetting 'Widgets' $v }   # the self-test never writes settings.json
+}
+function Update-BoardSize {
+    $b = $ui.WidgetBoard; $max = 0
+    foreach ($c in $b.Children) {
+        if ($b.ActualWidth -gt 0) { $x = [Windows.Controls.Canvas]::GetLeft($c); if ($x + $c.Width -gt $b.ActualWidth) { [Windows.Controls.Canvas]::SetLeft($c, [math]::Max(0, $b.ActualWidth - $c.Width)) } }   # a narrower window: keep widgets on screen
+        $max = [math]::Max($max, [Windows.Controls.Canvas]::GetTop($c) + $c.Height)
+    }
+    $b.Height = if ($b.Children.Count) { $max + 6 } else { 0 }; $ui.TxtWidgetHint.Visibility = if ($b.Children.Count) { 'Collapsed' } else { 'Visible' }
+}
+function New-Widget([string]$Type, [double]$X, [double]$Y) {
+    $t = $WidgetTypes[$Type]
+    $w = [HT.Theme]::Parse(@"
+<Border Width="$($t[1])" Height="$($t[2])" CornerRadius="14" Background="#111113" BorderBrush="#232327" BorderThickness="1.5" Padding="14,10" Cursor="SizeAll" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+    <TextBlock Text="$(ConvertTo-XmlText $t[0].ToUpper())" FontSize="10.5" FontWeight="Bold" Foreground="#FF4A62" VerticalAlignment="Center"/>
+    <Button x:Name="B" HorizontalAlignment="Right" Padding="9,2" Margin="0" FontSize="11.5" Visibility="Collapsed"/>
+    <StackPanel x:Name="P" Grid.Row="1" VerticalAlignment="Center">
+      <TextBlock x:Name="V" FontSize="$(if ($Type -in 'Song', 'Gotd') { 17 } else { 26 })" FontWeight="SemiBold" Foreground="White" TextTrimming="CharacterEllipsis"/>
+      <TextBlock x:Name="S" FontSize="11.5" Foreground="#8A8A92" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/></StackPanel>
+    <TextBox x:Name="T" Grid.Row="1" Margin="0,8,0,0" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Visibility="Collapsed" Cursor="IBeam"/>
+  </Grid>
+</Border>
+"@)
+    $w.Tag = $Type; [Windows.Controls.Canvas]::SetLeft($w, $X); [Windows.Controls.Canvas]::SetTop($w, $Y)
+    $btn = $w.FindName('B'); $btn.Style = $Window.FindResource('Ghost')
+    if ($Type -eq 'Notes') { $w.FindName('P').Visibility = 'Collapsed'; $tb = $w.FindName('T'); $tb.Visibility = 'Visible'; $tb.Text = "$($AppSettings.WidgetNotes)"; $tb.Add_TextChanged({ $script:NotesDirty = $this.Text }) }   # saved by the widget timer within a second, and on close
+    if ($Type -eq 'Song') { $btn.Visibility = 'Visible'; $btn.Content = 'Play / pause'; $btn.Add_Click({ Set-Status (Invoke-SpAction 'play') }) }
+    if ($Type -eq 'Gotd') { $btn.Visibility = 'Visible'; $btn.Content = 'Play'; $btn.Add_Click({ $g = Get-GameOfDay (Get-AllGames); if ($g) { Start-Game $g } }) }
+    $w.ContextMenu = New-Menu $Type ([ordered]@{ 'Remove widget' = { $c = @($ui.WidgetBoard.Children | Where-Object { $_.Tag -eq $this.Tag })[0]; if ($c) { $ui.WidgetBoard.Children.Remove($c); Update-BoardSize; Save-Widgets } } })
+    $w.Add_MouseLeftButtonDown({ $script:WDrag = @{ El = $this; Off = $_.GetPosition($this) }; [void]$this.CaptureMouse(); [Windows.Controls.Panel]::SetZIndex($this, ++$script:WZ); $_.Handled = $true })
+    $w.Add_MouseMove({
+        if (-not $script:WDrag -or $script:WDrag.El -ne $this) { return }
+        if ($_.LeftButton -ne 'Pressed') { $this.ReleaseMouseCapture(); return }   # button let go somewhere we did not see: end the drag
+        $p = $_.GetPosition($ui.WidgetBoard); $mx = [math]::Max(0, $ui.WidgetBoard.ActualWidth - $this.Width)
+        [Windows.Controls.Canvas]::SetLeft($this, [math]::Max(0, [math]::Min($mx, $p.X - $script:WDrag.Off.X))); [Windows.Controls.Canvas]::SetTop($this, [math]::Max(0, $p.Y - $script:WDrag.Off.Y))
+        $ui.WidgetBoard.Height = [math]::Max($ui.WidgetBoard.Height, [Windows.Controls.Canvas]::GetTop($this) + $this.Height + 6)   # room to drag lower
+    })
+    $w.Add_LostMouseCapture({ if ($script:WDrag -and $script:WDrag.El -eq $this) { $script:WDrag = $null; Update-BoardSize; Save-Widgets } })   # Alt+Tab or a popup mid-drag: keep it where it is
+    $w.Add_MouseLeftButtonUp({
+        if (-not $script:WDrag -or $script:WDrag.El -ne $this) { return }
+        $script:WDrag = $null; $this.ReleaseMouseCapture()
+        foreach ($a in 'Left', 'Top') { $prop = [Windows.Controls.Canvas]::"$($a)Property"; $this.SetValue($prop, [math]::Round($this.GetValue($prop) / 10) * 10) }   # snap to 10 px so rows line up
+        Update-BoardSize; Save-Widgets
+    })
+    $w
+}
+function Get-FreeSpot([double]$W, [double]$H) {   # first place, left to right and top to bottom, that does not overlap a widget
+    $bw = [math]::Max($W, $ui.WidgetBoard.ActualWidth); if ($bw -lt 300) { $bw = 900 }
+    for ($y = 0; ; $y += 10) { for ($x = 0; $x + $W -le $bw; $x += 10) {
+        $hit = $false; foreach ($c in $ui.WidgetBoard.Children) { $cx = [Windows.Controls.Canvas]::GetLeft($c); $cy = [Windows.Controls.Canvas]::GetTop($c); if ($x -lt $cx + $c.Width + 10 -and $x + $W + 10 -gt $cx -and $y -lt $cy + $c.Height + 10 -and $y + $H + 10 -gt $cy) { $hit = $true; break } }
+        if (-not $hit) { return @($x, $y) } } }
+}
+function Add-Widget([string]$Type) {
+    if (@($ui.WidgetBoard.Children | Where-Object { $_.Tag -eq $Type }).Count) { return }
+    $t = $WidgetTypes[$Type]; $at = Get-FreeSpot $t[1] $t[2]
+    [void]$ui.WidgetBoard.Children.Add((New-Widget $Type $at[0] $at[1])); Update-BoardSize; Save-Widgets; Update-Widgets
+}
+function Show-Widgets { $ui.WidgetBoard.Children.Clear(); foreach ($w in @(Get-Widgets)) { if (-not @($ui.WidgetBoard.Children | Where-Object { $_.Tag -eq $w.Type }).Count) { [void]$ui.WidgetBoard.Children.Add((New-Widget $w.Type $w.X $w.Y)) } }; Update-BoardSize; Update-Widgets }
+function Update-Widgets {
+    foreach ($c in $ui.WidgetBoard.Children) {
+        $v = $c.FindName('V'); $s = $c.FindName('S')
+        $pair = switch ($c.Tag) {
+            'Clock' { (Get-Date).ToShortTimeString(), (Get-Date).ToString('dddd, MMM d') }
+            'Cpu' { $ui.TxtCpu.Text, $ui.TxtCpuName.Text } 'Gpu' { $ui.TxtGpu.Text, $ui.TxtGpuSub.Text } 'Ram' { $ui.TxtRam.Text, $ui.TxtRamSub.Text } 'Ping' { $ui.TxtPing.Text, $ui.TxtPingSub.Text }
+            'Score' { $ui.TxtScore.Text, 'of the tweaks are on' }
+            'Uptime' {
+                if (-not $script:BootAt) { $script:BootAt = try { (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime } catch { (Get-Date) } }
+                $u = (Get-Date) - $script:BootAt; $(if ($u.TotalDays -ge 1) { '{0}d {1}h' -f [int][math]::Floor($u.TotalDays), $u.Hours } else { '{0}h {1}m' -f $u.Hours, $u.Minutes }), "since $($script:BootAt.ToString('ddd h:mm tt'))"
+            }
+            'Song' { if (-not $script:WSongAt -or ((Get-Date) - $script:WSongAt).TotalSeconds -ge 3) { $script:WSongAt = Get-Date; $script:WSong = Get-SpSong }   # asked every 3 s, not every tick
+                $a = "$script:WSong" -split ' - ', 2; if ($script:WSong) { $a[0], $(if ($a.Count -gt 1) { $a[1] } else { '' }) } else { 'Nothing playing', 'Open Spotify to see the song' } }
+            'Gotd' { $g = Get-GameOfDay (Get-AllGames); if ($g) { $g.Name, (Get-GameWhy $g) } else { 'No games yet', 'Your Game Hub has no games' } }
+        }
+        if ($pair) { $v.Text = "$($pair[0])"; $s.Text = "$($pair[1])" }
+    }
+}
+$WidgetTimer = New-Object Windows.Threading.DispatcherTimer; $WidgetTimer.Interval = [TimeSpan]::FromSeconds(1)
+function Save-Notes { if ($null -ne $script:NotesDirty) { if (-not $SelfTest) { Set-AppSetting 'WidgetNotes' $script:NotesDirty }; $script:NotesDirty = $null } }
+$Window.Add_Closed({ Save-Notes })
+$WidgetTimer.Add_Tick({ Save-Notes; if ($ui.PageDash.Visibility -eq 'Visible' -and $ui.WidgetBoard.Children.Count -and $Window.IsVisible) { Update-Widgets } }); $WidgetTimer.Start()
+$ui.WidgetBoard.Add_SizeChanged({ Update-BoardSize })
+$ui.BtnAddWidget.Add_Click({
+    $items = [ordered]@{}; foreach ($k in $WidgetTypes.Keys) { if (-not @($ui.WidgetBoard.Children | Where-Object { $_.Tag -eq $k }).Count) { $items[$WidgetTypes[$k][0]] = { Add-Widget $this.Tag } } }
+    if (-not $items.Count) { Set-Status 'Every widget is already on your dashboard.'; return }
+    $m = New-Menu $null $items; foreach ($mi in $m.Items) { $mi.Tag = @($WidgetTypes.Keys | Where-Object { $WidgetTypes[$_][0] -eq $mi.Header })[0] }
+    $m.PlacementTarget = $this; $m.Placement = 'Bottom'; $m.IsOpen = $true
+})
+Show-Widgets
 
 # ---------------------------------------------------------------- About: every page, what it does, click to open
 $AboutInfo = [ordered]@{
@@ -9640,6 +9813,21 @@ if ($SelfTest) {
     $g1 = Get-GameOfDay (Get-AllGames); $g2 = Get-GameOfDay (Get-AllGames); $r = Get-GameReco (Get-AllGames) @($g1.Name); Show-Gotd
     if (-not $g1 -or $g1.Name -ne $g2.Name -or -not $r -or $r.Name -eq $g1.Name -or $ui.GotdRow.Visibility -ne 'Visible' -or -not $ui.GotdTile.Content -or -not $ui.RecoTile.Content) { throw 'game of the day' }
     "game of the day: $($g1.Name), recommend $($r.Name)"; $script:LibGames = $lg; $script:Reco = $null; Show-Lib
+    $ww = $AppSettings.Widgets; $AppSettings.Widgets = @('Clock|0|0', 'Cpu|210|0', 'Nope|0|0', 'Notes|0|120'); Show-Widgets
+    if ($ui.WidgetBoard.Children.Count -ne 3 -or $ui.WidgetBoard.Height -ne 276 -or -not $ui.WidgetBoard.Children[0].FindName('V').Text) { throw "widgets: $($ui.WidgetBoard.Children.Count) h $($ui.WidgetBoard.Height)" }
+    Add-Widget 'Song'; Add-Widget 'Song'; $sw = @($ui.WidgetBoard.Children | Where-Object Tag -eq 'Song')
+    if ($sw.Count -ne 1 -or @($AppSettings.Widgets).Count -ne 4 -or [Windows.Controls.Canvas]::GetTop($sw[0]) -lt 0) { throw 'add widget' }
+    $at = Get-FreeSpot 200 104; foreach ($c in $ui.WidgetBoard.Children) { $cx = [Windows.Controls.Canvas]::GetLeft($c); $cy = [Windows.Controls.Canvas]::GetTop($c); if ($at[0] -lt $cx + $c.Width -and $at[0] + 200 -gt $cx -and $at[1] -lt $cy + $c.Height -and $at[1] + 104 -gt $cy) { throw "free spot overlaps $($c.Tag)" } }
+    "widgets: $((@($ui.WidgetBoard.Children) | ForEach-Object { "$($_.Tag) '$($_.FindName('V').Text)'" }) -join ', ')"
+    $AppSettings.Widgets = $ww; Show-Widgets
+    "dock: side $(@($DockSide | ForEach-Object { if ($_.El.Name) { $_.El.Name } else { $_.El.GetType().Name } }) -join ' '); main $(@($DockMain | ForEach-Object { if ($_.El.Name) { $_.El.Name } else { $_.El.GetType().Name } }) -join ' ')"
+    foreach ($d in 'Right', 'Top', 'Bottom', 'Left') {
+        Set-Dock $d; $g = [Windows.Controls.Grid]
+        $want = switch ($d) { 'Right' { @(1, 2, 0) } 'Top' { @(0, 1, 0) } 'Bottom' { @(0, 3, 0) } 'Left' { @(0, 2, 1) } }   # nav column, nav row, page column
+        if ($g::GetColumn($ui.NavScroll) -ne $want[0] -or $g::GetRow($ui.NavScroll) -ne $want[1] -or $g::GetColumn($ui.PageDash.Parent) -ne $want[2] -or $g::GetRow($ui.PageDash.Parent) -ne 2) { throw "dock $d" }
+        if (($d -in 'Top', 'Bottom') -ne ($NavPanel.Orientation -eq 'Horizontal')) { throw "dock $d orientation" }
+    }
+    if ($ui.SideBg.BorderThickness.Right -ne 1 -or $ui.TxtVersion.Visibility -ne 'Visible' -or $ui.NavDash.Margin.Left -ne 12) { throw 'dock back to left' }
     Show-RecApps; $na = @($RecApps.Values | ForEach-Object { $_ }).Count
     if ($ui.AppsList.Children.Count -ne 2 * $RecApps.Count -or @($ui.AppsList.Children | Where-Object { $_ -is [Windows.Controls.Primitives.UniformGrid] } | ForEach-Object { $_.Children.Count } | Measure-Object -Sum).Sum -ne $na) { throw 'recommended apps' }
     foreach ($c in $RecApps.Keys) { if (@($RecApps[$c] | Where-Object { $_[6] }).Count -ne 1 -or @($RecApps[$c] | Where-Object { $_.Count -lt 7 -or $_[3] -notmatch '^https://' }).Count) { throw "recommended apps data: $c" } }
