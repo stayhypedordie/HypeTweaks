@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.24'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.26'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -345,6 +345,124 @@ public static class RawMouse {
     public static void Stop() { RegisterRawInputDevices(new[] { new RID { Page = 1, Usage = 2, Flags = 1, Target = IntPtr.Zero } }, 1, (uint)Marshal.SizeOf(typeof(RID))); }   // REMOVE
 }
 // global hotkeys (work inside games): Pressed fires on the UI thread with the hotkey's id
+// Auto clicker, anti-AFK and macros: SendInput with scan codes (so games see the keys) and low-level hooks to record
+public static class Input {
+    [StructLayout(LayoutKind.Sequential)] struct MI { public int dx, dy; public uint data, flags, time; public IntPtr extra; }
+    [StructLayout(LayoutKind.Sequential)] struct KI { public ushort vk, scan; public uint flags, time; public IntPtr extra; }
+    [StructLayout(LayoutKind.Explicit)] struct U { [FieldOffset(0)] public MI mi; [FieldOffset(0)] public KI ki; }
+    [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public U u; }
+    [DllImport("user32.dll")] static extern uint SendInput(uint n, INPUT[] i, int size);
+    [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint type);
+    public static int Size { get { return Marshal.SizeOf(typeof(INPUT)); } }
+    static void Send(INPUT i) { SendInput(1, new[] { i }, Size); }
+    public static void Move(int dx, int dy) { var i = new INPUT { type = 0 }; i.u.mi.flags = 1; i.u.mi.dx = dx; i.u.mi.dy = dy; Send(i); }
+    static readonly uint[] BDown = { 0x2, 0x8, 0x20 }, BUp = { 0x4, 0x10, 0x40 };
+    public static void Button(int b, bool up) { var i = new INPUT { type = 0 }; i.u.mi.flags = up ? BUp[b] : BDown[b]; Send(i); }
+    public static void Key(int vk, int scan, bool ext, bool up) {
+        var i = new INPUT { type = 1 }; i.u.ki.vk = (ushort)vk; i.u.ki.scan = (ushort)(scan != 0 ? scan : (int)MapVirtualKey((uint)vk, 0));
+        i.u.ki.flags = 0x8u | (ext ? 1u : 0u) | (up ? 2u : 0u); Send(i);
+    }
+    static void Tap(int vk, int ms) { Key(vk, 0, false, false); System.Threading.Thread.Sleep(ms); Key(vk, 0, false, true); }
+    static void Run(Action a) { new System.Threading.Thread(() => { try { a(); } catch { } }) { IsBackground = true }.Start(); }   // an error here (a damaged macro) must not close the app
+    static bool Wait(int ms, ref int gen, int me) {   // false once stopped
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < ms) { if (System.Threading.Volatile.Read(ref gen) != me) return false; System.Threading.Thread.Sleep((int)Math.Max(1, Math.Min(15, ms - sw.ElapsedMilliseconds))); }
+        return System.Threading.Volatile.Read(ref gen) == me;
+    }
+    // auto clicker
+    static int cg; static volatile bool clicking; public static bool Clicking { get { return clicking; } }
+    public static void StartClicker(int b, double cps, int startMs) {
+        int me = System.Threading.Interlocked.Increment(ref cg); clicking = true; double step = 1000.0 / Math.Max(1, Math.Min(100, cps));
+        Run(() => {
+            if (!Wait(startMs, ref cg, me)) return;
+            var sw = Stopwatch.StartNew(); double next = 0;
+            while (System.Threading.Volatile.Read(ref cg) == me) {
+                Button(b, false); Button(b, true); next += step;
+                int w = (int)(next - sw.Elapsed.TotalMilliseconds); if (w > 0) System.Threading.Thread.Sleep(w); else if (w < -500) next = sw.Elapsed.TotalMilliseconds;
+            }
+        });
+    }
+    public static void StopClicker() { System.Threading.Interlocked.Increment(ref cg); clicking = false; }
+    // anti-AFK: every so often a tiny mouse move, a jump, or a step forward and back
+    static int ag; static volatile bool afk; public static bool Afk { get { return afk; } } public static volatile int AfkCount;
+    public static void StartAfk(int mode, int sec) {
+        int me = System.Threading.Interlocked.Increment(ref ag); afk = true; AfkCount = 0;
+        Run(() => {
+            while (Wait(sec * 1000, ref ag, me)) {
+                if (mode == 0) { Move(10, 0); System.Threading.Thread.Sleep(80); Move(-10, 0); }
+                else if (mode == 1) Tap(0x20, 80);
+                else { Tap(0x57, 250); System.Threading.Thread.Sleep(100); Tap(0x53, 250); }
+                AfkCount++;
+            }
+        });
+    }
+    public static void StopAfk() { System.Threading.Interlocked.Increment(ref ag); afk = false; }
+    // macros: "k,vk,scan,ext,up,delayMs" and "m,button,up,delayMs" joined by ';'
+    static int pg; static volatile bool playing; public static bool Playing { get { return playing; } }
+    public static void Play(string data, int repeats, double speed, int startMs) {
+        int me = System.Threading.Interlocked.Increment(ref pg); playing = true; var steps = data.Split(';');
+        Run(() => {
+            var held = new Dictionary<string, string[]>();
+            try {
+                if (!Wait(startMs, ref pg, me)) return;
+                for (int r = 0; repeats <= 0 || r < repeats; r++) {
+                    foreach (var e in steps) {
+                        var f = e.Split(','); if (f.Length < 4) continue;
+                        if (!Wait((int)(int.Parse(f[f.Length - 1]) / speed), ref pg, me)) return;
+                        bool up = f[0] == "k" ? f[4] == "1" : f[2] == "1"; string id = f[0] + f[1];
+                        if (f[0] == "k") Key(int.Parse(f[1]), int.Parse(f[2]), f[3] == "1", up); else Button(int.Parse(f[1]), up);
+                        if (up) held.Remove(id); else held[id] = f;
+                    }
+                    if (!Wait(30, ref pg, me)) return;
+                }
+            } finally {   // never leave a key or button stuck down
+                foreach (var f in held.Values) { if (f[0] == "k") Key(int.Parse(f[1]), int.Parse(f[2]), f[3] == "1", true); else Button(int.Parse(f[1]), true); }
+                if (System.Threading.Volatile.Read(ref pg) == me) playing = false;
+            }
+        });
+    }
+    public static void StopPlay() { System.Threading.Interlocked.Increment(ref pg); playing = false; }
+    // recording (runs on the window's thread, which has the message loop low-level hooks need)
+    delegate IntPtr HookProc(int code, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int id, HookProc p, IntPtr mod, uint tid);
+    [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int code, IntPtr w, IntPtr l);
+    [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string n);
+    static HookProc kp = KeyHook, mp = MouseHook; static IntPtr kh, mh;
+    static List<string> rec = new List<string>(); static Stopwatch rsw = new Stopwatch(); static HashSet<string> recDown = new HashSet<string>();
+    public static bool Recording { get { return kh != IntPtr.Zero; } }
+    public static int RecCount { get { return rec.Count; } }
+    static void Add(string id, string ev, bool up) {
+        if (up ? !recDown.Remove(id) : !recDown.Add(id)) return;   // skips key repeat, and releases of keys held before recording began
+        long t = rsw.ElapsedMilliseconds; rsw.Restart(); rec.Add(ev + "," + (up ? "1" : "0") + "," + (rec.Count == 0 ? 0 : t));
+    }
+    static IntPtr KeyHook(int code, IntPtr w, IntPtr l) {
+        if (code >= 0) {
+            int vk = Marshal.ReadInt32(l, 0), scan = Marshal.ReadInt32(l, 4), fl = Marshal.ReadInt32(l, 8), m = w.ToInt32();
+            if ((fl & 0x10) == 0 && (m == 0x100 || m == 0x104 || m == 0x101 || m == 0x105)) Add("k" + vk, "k," + vk + "," + scan + "," + (fl & 1), m == 0x101 || m == 0x105);
+        }
+        return CallNextHookEx(kh, code, w, l);
+    }
+    static IntPtr MouseHook(int code, IntPtr w, IntPtr l) {
+        if (code >= 0 && (Marshal.ReadInt32(l, 12) & 1) == 0) {
+            int m = w.ToInt32(), b = m == 0x201 || m == 0x202 ? 0 : m == 0x204 || m == 0x205 ? 1 : m == 0x207 || m == 0x208 ? 2 : -1;
+            if (b >= 0) Add("m" + b, "m," + b, m == 0x202 || m == 0x205 || m == 0x208);
+        }
+        return CallNextHookEx(mh, code, w, l);
+    }
+    public static void StartRecord() {
+        StopRecord(false); rec.Clear(); recDown.Clear(); rsw.Restart();
+        kh = SetWindowsHookEx(13, kp, GetModuleHandle(null), 0); mh = SetWindowsHookEx(14, mp, GetModuleHandle(null), 0);
+    }
+    public static string StopRecord(bool fromClick) {   // drops the Stop click (fromClick) and the stop hotkey's keys still held at the end
+        if (kh != IntPtr.Zero) { UnhookWindowsHookEx(kh); UnhookWindowsHookEx(mh); kh = mh = IntPtr.Zero; }
+        if (fromClick && rec.Count > 0 && rec[rec.Count - 1].StartsWith("m,0,1,")) { rec.RemoveAt(rec.Count - 1); if (rec.Count > 0 && rec[rec.Count - 1].StartsWith("m,0,0,")) rec.RemoveAt(rec.Count - 1); }
+        while (rec.Count > 0) { var f = rec[rec.Count - 1].Split(','); if ((f[0] == "k" ? f[4] : f[2]) == "0") rec.RemoveAt(rec.Count - 1); else break; }
+        return string.Join(";", rec);
+    }
+    public static void Test(string ev, bool up) { if (rec.Count == 0) rsw.Restart(); Add(ev.Substring(0, 1) + ev.Split(',')[1], ev, up); }   // self-test: feed recorded events
+    public static void Clear() { rec.Clear(); recDown.Clear(); }
+}
 public static class Hotkeys {
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
@@ -2436,7 +2554,7 @@ $Xaml = @'
       <RadioButton x:Name="NavOc"  Style="{StaticResource Nav}" Tag="&#xE945;" Content="Overclocking"/>
       <RadioButton x:Name="NavDisplay" Style="{StaticResource Nav}" Tag="&#xE7F8;" Content="Display"/>
       <RadioButton x:Name="NavStretch" Style="{StaticResource Nav}" Tag="&#xE740;" Content="Stretched Res"/><RadioButton x:Name="NavColor" Style="{StaticResource Nav}" Tag="&#xE790;" Content="Color &amp; Quality"/><RadioButton x:Name="NavInput" Style="{StaticResource Nav}" Tag="&#xE916;" Content="Input &amp; Latency"/>
-      <RadioButton x:Name="NavMouse" Style="{StaticResource Nav}" Tag="&#xE962;" Content="Mouse"/><RadioButton x:Name="NavKeys" Style="{StaticResource Nav}" Tag="&#xE765;" Content="Keyboard"/>
+      <RadioButton x:Name="NavMouse" Style="{StaticResource Nav}" Tag="&#xE962;" Content="Mouse"/><RadioButton x:Name="NavKeys" Style="{StaticResource Nav}" Tag="&#xE765;" Content="Keyboard"/><RadioButton x:Name="NavMacro" Style="{StaticResource Nav}" Tag="&#xE8B0;" Content="Macros"/>
       <RadioButton x:Name="NavNet"   Style="{StaticResource Nav}" Tag="&#xE968;" Content="Network &amp; Wi-Fi"/><RadioButton x:Name="NavPad" Style="{StaticResource Nav}" Tag="&#xE7FC;" Content="Controller"/>
       <RadioButton x:Name="NavAudio" Style="{StaticResource Nav}" Tag="&#xE767;" Content="Audio"/>
       <RadioButton x:Name="NavPriv"  Style="{StaticResource Nav}" Tag="&#xE72E;" Content="Privacy &amp; Bloat"/>
@@ -2457,7 +2575,7 @@ $Xaml = @'
       <RadioButton x:Name="NavSec" Style="{StaticResource Nav}" Tag="&#xEA18;" Content="Security"/>
       <RadioButton x:Name="NavHist" Style="{StaticResource Nav}" Tag="&#xE81C;" Content="History"/>
       <RadioButton x:Name="NavHwid" Style="{StaticResource Nav}" Tag="&#xE8EC;" Content="Hardware IDs"/>
-      <RadioButton x:Name="NavTools" Style="{StaticResource Nav}" Tag="&#xE896;" Content="Tools &amp; Downloads"/><RadioButton x:Name="NavAbout" Style="{StaticResource Nav}" Tag="&#xE946;" Content="About"/><RadioButton x:Name="NavSettings" Style="{StaticResource Nav}" Tag="&#xE713;" Content="Settings"/>
+      <RadioButton x:Name="NavRecApps" Style="{StaticResource Nav}" Tag="&#xE734;" Content="Recommended Apps"/><RadioButton x:Name="NavTools" Style="{StaticResource Nav}" Tag="&#xE896;" Content="Tools &amp; Downloads"/><RadioButton x:Name="NavAbout" Style="{StaticResource Nav}" Tag="&#xE946;" Content="About"/><RadioButton x:Name="NavSettings" Style="{StaticResource Nav}" Tag="&#xE713;" Content="Settings"/>
     </StackPanel></ScrollViewer>
     <Button x:Name="BtnUpdPill" Grid.Row="1" Grid.RowSpan="2" VerticalAlignment="Bottom" Margin="16,0,16,42" Style="{StaticResource BtnBig}" FontSize="13" Padding="12,9" Visibility="Collapsed">
       <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE896;" FontFamily="{StaticResource Icons}" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock x:Name="TxtUpdPill" Text="Update available"/></StackPanel></Button>
@@ -2689,6 +2807,35 @@ $Xaml = @'
       </ScrollViewer>
 
       <!-- KEYBOARD -->
+      <ScrollViewer x:Name="PageMacro" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,6,32,28">
+          <TextBlock Text="Macros" Style="{StaticResource H1}"/>
+          <TextBlock Text="Auto clicker, anti-AFK and macros you record and play back. Each one has a hotkey, so you can use it inside a game." Style="{StaticResource Sub}"/>
+          <Border Style="{StaticResource Card}" Margin="0,12,0,0" Padding="16,12" Background="#2A1015"><TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Foreground="#FFB3BC" Text="Some online games ban auto clickers, macros or anti-AFK tools. Only use them where the game allows it."/></Border>
+          <TextBlock Text="AUTO CLICKER" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}" Padding="22,18"><StackPanel>
+            <Grid><StackPanel Margin="0,0,70,0"><TextBlock x:Name="TxtClicker" FontWeight="SemiBold"/><TextBlock x:Name="TxtClickerSub" Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
+              <ToggleButton x:Name="SwClicker" Style="{StaticResource Switch}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
+            <TextBlock Text="Button" Style="{StaticResource Small}" Margin="0,14,0,6"/><WrapPanel x:Name="ClickBtnRow"/>
+            <TextBlock x:Name="TxtCps" Style="{StaticResource Small}" Margin="0,8,0,6"/><Slider x:Name="SlCps" Minimum="1" Maximum="50" IsSnapToTickEnabled="True" TickFrequency="1"/>
+          </StackPanel></Border>
+          <TextBlock Text="ANTI-AFK" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}" Padding="22,18"><StackPanel>
+            <Grid><StackPanel Margin="0,0,70,0"><TextBlock x:Name="TxtAfk" FontWeight="SemiBold"/><TextBlock x:Name="TxtAfkSub" Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
+              <ToggleButton x:Name="SwAfk" Style="{StaticResource Switch}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
+            <TextBlock Text="What it does" Style="{StaticResource Small}" Margin="0,14,0,6"/><WrapPanel x:Name="AfkModeRow"/>
+            <TextBlock Text="How often" Style="{StaticResource Small}" Margin="0,8,0,6"/><WrapPanel x:Name="AfkEveryRow"/>
+          </StackPanel></Border>
+          <TextBlock Text="MACROS" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}" Padding="22,18"><StackPanel>
+            <Grid><StackPanel Margin="0,0,150,0"><TextBlock x:Name="TxtMacro" FontWeight="SemiBold"/><TextBlock x:Name="TxtMacroSub" Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
+              <Button x:Name="BtnMacroRec" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
+            <TextBlock Text="Play it" Style="{StaticResource Small}" Margin="0,14,0,6"/><WrapPanel x:Name="MacroRepRow"/>
+            <TextBlock Text="Speed" Style="{StaticResource Small}" Margin="0,8,0,6"/><WrapPanel x:Name="MacroSpeedRow"/>
+          </StackPanel></Border>
+          <StackPanel x:Name="MacroList" Margin="0,10,0,0"/>
+        </StackPanel>
+      </ScrollViewer>
       <ScrollViewer x:Name="PageKeys" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
         <StackPanel Margin="32,6,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,200,0"><TextBlock Text="Keyboard" Style="{StaticResource H1}"/>
@@ -3191,8 +3338,20 @@ $Xaml = @'
                 <Slider x:Name="SlSpVol" Grid.Column="1" Minimum="0" Maximum="100" IsSnapToTickEnabled="True" TickFrequency="1" VerticalAlignment="Center"/>
                 <TextBlock x:Name="TxtSpVol" Grid.Column="2" Foreground="#FF4A62" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
               <Button x:Name="BtnSpOpen" Content="Open Spotify" Style="{StaticResource Btn}" HorizontalAlignment="Left" Margin="0,14,0,0" Visibility="Collapsed"/>
+              <WrapPanel x:Name="SpExtra" Margin="0,14,0,0">
+                <Button x:Name="BtnSpBack" Content="-10 s" Style="{StaticResource Ghost}" Padding="12,6"/><Button x:Name="BtnSpFwd" Content="+10 s" Style="{StaticResource Ghost}" Padding="12,6"/>
+                <Button x:Name="BtnSpFind" Content="Find in Spotify" Style="{StaticResource Ghost}" Padding="12,6"/><Button x:Name="BtnSpLyrics" Content="Lyrics" Style="{StaticResource Ghost}" Padding="12,6"/>
+                <Button x:Name="BtnSpCopy" Content="Copy song" Style="{StaticResource Ghost}" Padding="12,6"/></WrapPanel>
             </StackPanel></Grid></Border>
-          <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Margin="2,4,0,0" Text="Works with the Spotify desktop app, no login needed. The volume here is Spotify's own, separate from your other apps."/>
+          <UniformGrid Columns="2" Margin="-5,6,-5,0">
+            <Border Style="{StaticResource Card}" Margin="5"><StackPanel>
+              <TextBlock Text="Sleep timer" FontWeight="SemiBold"/><TextBlock x:Name="TxtSpSleep" Style="{StaticResource Small}" TextWrapping="Wrap" Text="Pauses Spotify after a while."/>
+              <WrapPanel x:Name="SpSleepRow" Margin="0,10,0,0"/></StackPanel></Border>
+            <Border Style="{StaticResource Card}" Margin="5"><StackPanel>
+              <TextBlock Text="Quieter music while gaming" FontWeight="SemiBold"/><TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="Turns Spotify down when a game starts and back up when it closes, so you hear footsteps over the music."/>
+              <WrapPanel x:Name="SpDuckRow" Margin="0,10,0,0"/></StackPanel></Border>
+          </UniformGrid>
+          <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Margin="2,4,0,0" Text="Works with the Spotify desktop app, no login needed. The volume here is Spotify's own, separate from your other apps. Hotkeys for play / pause, next and previous are in Settings, and the FPS overlay can show the song."/>
         </StackPanel>
       </ScrollViewer>
 
@@ -3218,6 +3377,17 @@ $Xaml = @'
           <Grid Margin="0,6,0,10"><TextBox x:Name="TxtLibFind" Padding="36,8,10,8"/>
             <TextBlock Text="&#xE721;" FontFamily="{StaticResource Icons}" Foreground="#7E7E86" VerticalAlignment="Center" Margin="13,0,0,0" IsHitTestVisible="False"/>
             <TextBlock x:Name="TxtLibFindHint" Text="Search your games" Foreground="#5A5A62" VerticalAlignment="Center" Margin="37,0,0,0" IsHitTestVisible="False"/></Grid>
+          <UniformGrid x:Name="GotdRow" Columns="2" Margin="-5,4,-5,0" Visibility="Collapsed">
+            <Border Style="{StaticResource Card}" Margin="5"><StackPanel>
+              <TextBlock Text="GAME OF THE DAY" Style="{StaticResource H2}" Margin="0,0,0,4"/>
+              <TextBlock x:Name="TxtGotd" Style="{StaticResource Small}" TextWrapping="Wrap"/>
+              <ContentControl x:Name="GotdTile" Margin="-6,10,0,0" HorizontalAlignment="Left"/></StackPanel></Border>
+            <Border x:Name="RecoCard" Style="{StaticResource Card}" Margin="5"><StackPanel>
+              <Grid><TextBlock Text="WE RECOMMEND" Style="{StaticResource H2}" Margin="0,0,0,4"/>
+                <Button x:Name="BtnRecoNext" Content="Another one" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0" Padding="10,4"/></Grid>
+              <TextBlock x:Name="TxtReco" Style="{StaticResource Small}" TextWrapping="Wrap"/>
+              <ContentControl x:Name="RecoTile" Margin="-6,10,0,0" HorizontalAlignment="Left"/></StackPanel></Border>
+          </UniformGrid>
           <TextBlock Text="LAUNCHERS" Style="{StaticResource H2}" Margin="2,4,0,8"/>
           <WrapPanel x:Name="LauncherRow" Margin="-4,0"/>
           <Grid Margin="0,0,0,0"><TextBlock Text="YOUR GAMES" Style="{StaticResource H2}"/>
@@ -3755,6 +3925,13 @@ $Xaml = @'
         </StackPanel>
       </ScrollViewer>
 
+      <ScrollViewer x:Name="PageRecApps" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,6,32,28">
+          <TextBlock Text="Recommended Apps" Style="{StaticResource H1}"/>
+          <TextBlock Text="Our picks for each job, and why. BEST PICK is the one we would install first. Installs come from the official source through winget; nothing installs until you click." Style="{StaticResource Sub}"/>
+          <StackPanel x:Name="AppsList"/>
+        </StackPanel>
+      </ScrollViewer>
       <ScrollViewer x:Name="PageTools" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
         <StackPanel Margin="32,6,32,28">
           <TextBlock Text="Tools &amp; Downloads" Style="{StaticResource H1}"/>
@@ -5317,13 +5494,13 @@ foreach ($t in $ToolLinks) {
 $Downloads = [ordered]@{   # category -> name, winget id, logo color, logo letters[, source]
     'Gaming' = @(@('Steam', 'Valve.Steam', '#1B2838', 'S'), @('Epic Games', 'EpicGames.EpicGamesLauncher', '#2A2A2A', 'E'), @('Battle.net', 'Blizzard.BattleNet', '#148EFF', 'B'),
                  @('EA app', 'ElectronicArts.EADesktop', '#FF4747', 'EA'), @('Ubisoft Connect', 'Ubisoft.Connect', '#0070FF', 'U'), @('GOG Galaxy', 'GOG.Galaxy', '#86328A', 'G'),
-                 @('Xbox app', 'Microsoft.XboxApp', '#107C10', 'X'), @('Playnite', 'Playnite.Playnite', '#5A3FD6', 'P'))
-    'Chat & social' = @(@('Discord', 'Discord.Discord', '#5865F2', 'D'), @('Telegram', 'Telegram.TelegramDesktop', '#2AABEE', 'T'), @('WhatsApp', 'WhatsApp.WhatsApp', '#25D366', 'W'), @('Zoom', 'Zoom.Zoom', '#2D8CFF', 'Z'))
+                 @('Xbox app', '9MV0B5HZVK9Z', '#107C10', 'X', 'msstore'), @('Playnite', 'Playnite.Playnite', '#5A3FD6', 'P'))
+    'Chat & social' = @(@('Discord', 'Discord.Discord', '#5865F2', 'D'), @('Telegram', 'Telegram.TelegramDesktop', '#2AABEE', 'T'), @('WhatsApp', '9NKSQGP7F2NH', '#25D366', 'W', 'msstore'), @('Zoom', 'Zoom.Zoom', '#2D8CFF', 'Z'))
     'Browsers' = @(@('Google Chrome', 'Google.Chrome', '#4285F4', 'C'), @('Firefox', 'Mozilla.Firefox', '#FF7139', 'F'), @('Brave', 'Brave.Brave', '#FB542B', 'B'), @('Opera GX', 'Opera.OperaGX', '#FA1E4E', 'GX'))
-    'Media & recording' = @(@('Spotify', '9NCBCSZSJRSB', '#1DB954', 'S', 'msstore'), @('VLC', 'VideoLAN.VLC', '#FF8800', 'V'), @('OBS Studio', 'OBSProject.OBSStudio', '#302E31', 'O'), @('Medal', 'Medal.TV', '#FFB800', 'M'))
-    'Drivers & runtimes' = @(@('NVIDIA App', 'Nvidia.NVIDIAApp', '#76B900', 'N'), @('AMD Software', 'AMD.AMDSoftwareCloudEdition', '#ED1C24', 'A'), @('Visual C++ runtimes', 'Microsoft.VCRedist.2015+.x64', '#68217A', 'C++'),
+    'Media & recording' = @(@('Spotify', '9NCBCSZSJRSB', '#1DB954', 'S', 'msstore'), @('VLC', 'VideoLAN.VLC', '#FF8800', 'V'), @('OBS Studio', 'OBSProject.OBSStudio', '#302E31', 'O'), @('Medal', 'MedalB.V.Medal', '#FFB800', 'M'))
+    'Drivers & runtimes' = @(@('NVIDIA App', 'XP8CLZL93F5Z4P', '#76B900', 'N', 'msstore'), @('AMD Software', 'AMD.AMDSoftwareCloudEdition', '#ED1C24', 'A'), @('Visual C++ runtimes', 'Microsoft.VCRedist.2015+.x64', '#68217A', 'C++'),
                              @('DirectX runtime', 'Microsoft.DirectX', '#2F2F2F', 'DX'), @('.NET 8 Desktop', 'Microsoft.DotNet.DesktopRuntime.8', '#512BD4', '.N'))
-    'Mice, keyboards & RGB' = @(@('Logitech G HUB', 'Logitech.GHUB', '#00B8FC', 'G'), @('Razer Synapse', 'Razer.Synapse4', '#44D62C', 'R'), @('SteelSeries GG', 'SteelSeries.GG', '#FF5200', 'SS'), @('Corsair iCUE', 'Corsair.iCUE.5', '#ECE81A', 'iC'))
+    'Mice, keyboards & RGB' = @(@('Logitech G HUB', 'Logitech.GHUB', '#00B8FC', 'G'), @('Razer Synapse', 'RazerInc.RazerInstaller.Synapse4', '#44D62C', 'R'), @('SteelSeries GG', 'SteelSeries.GG', '#FF5200', 'SS'), @('Corsair iCUE', 'Corsair.iCUE.5', '#ECE81A', 'iC'))
     'Utilities' = @(@('7-Zip', '7zip.7zip', '#3A3A3A', '7z'), @('Notepad++', 'Notepad++.Notepad++', '#90E59A', 'N+'), @('VS Code', 'Microsoft.VisualStudioCode', '#007ACC', '<>'), @('Parsec', 'Parsec.Parsec', '#7A5CFF', 'P'))
 }
 function Show-Downloads {
@@ -5345,6 +5522,70 @@ function Show-Downloads {
             [void]$g.Children.Add($tile)
         }
         [void]$ui.DlList.Children.Add($g)
+    }
+}
+# Recommended Apps: name, why, winget id ('' = website only), website, logo color, letters, best pick[, source]
+$RecApps = [ordered]@{
+    'Browsers' = @(
+        @('Brave', 'Fast Chromium browser with a strong built-in ad and tracker blocker. Chrome extensions work. Uses less RAM in the background than Chrome.', 'Brave.Brave', 'https://brave.com', '#FB542B', 'B', $true),
+        @('Firefox', 'Not built on Chrome, with the best privacy controls and full uBlock Origin support. A good pick if you want to avoid Google.', 'Mozilla.Firefox', 'https://www.mozilla.org/firefox', '#FF7139', 'F', $false),
+        @('Opera GX', 'Made for gamers: caps how much CPU, RAM and network the browser may use while you play, plus Twitch and Discord in the sidebar.', 'Opera.OperaGX', 'https://www.opera.com/gx', '#FA1E4E', 'GX', $false),
+        @('Google Chrome', 'The most common browser, with the best site support and syncing with your Google account. Heavier on RAM.', 'Google.Chrome', 'https://www.google.com/chrome', '#4285F4', 'C', $false))
+    'Game launchers' = @(
+        @('Steam', 'The biggest PC game store: sales, Workshop mods, Remote Play, controller support and the Steam overlay.', 'Valve.Steam', 'https://store.steampowered.com', '#1B2838', 'S', $true),
+        @('Epic Games', 'Free games every week, plus Fortnite, Rocket League and Epic exclusives.', 'EpicGames.EpicGamesLauncher', 'https://store.epicgames.com', '#2A2A2A', 'E', $false),
+        @('Playnite', 'One library for all your launchers (Steam, Epic, GOG, Xbox, EA and more), with no ads. Free and open source.', 'Playnite.Playnite', 'https://playnite.link', '#5A3FD6', 'P', $false),
+        @('GOG Galaxy', 'Games with no DRM that you keep forever, and Galaxy can show your other launchers too.', 'GOG.Galaxy', 'https://www.gog.com/galaxy', '#86328A', 'G', $false),
+        @('Heroic', 'A lighter, open source launcher for your Epic, GOG and Amazon games.', 'HeroicGamesLauncher.HeroicGamesLauncher', 'https://heroicgameslauncher.com', '#0F1C2E', 'H', $false))
+    'Discord' = @(
+        @('Discord', 'Voice and text chat for gaming. Hype Tweaks can show what you are playing on your profile (Settings > Discord status).', 'Discord.Discord', 'https://discord.com', '#5865F2', 'D', $true),
+        @('Vencord', 'Adds plugins and themes to Discord. Note: Discord''s rules do not allow modified clients, so use it at your own risk.', 'Vendicated.Vencord', 'https://vencord.dev', '#EC9FC4', 'V', $false))
+    'Recording & streaming' = @(
+        @('OBS Studio', 'The standard for streaming and recording. Free, no watermark, works with every streaming site.', 'OBSProject.OBSStudio', 'https://obsproject.com', '#302E31', 'O', $true),
+        @('Medal', 'Saves your best moments with one key and makes clips easy to share. Very light on FPS.', 'MedalB.V.Medal', 'https://medal.tv', '#FFB800', 'M', $false),
+        @('ShareX', 'Screenshots, screen recordings and GIFs with a hotkey, plus editing and uploading. Free and open source.', 'ShareX.ShareX', 'https://getsharex.com', '#2E86DE', 'SX', $false))
+    'Performance & monitoring' = @(
+        @('MSI Afterburner', 'GPU overclocking, fan curves and the well-known in-game stats overlay. Works with any brand of graphics card.', 'Guru3D.Afterburner', 'https://www.msi.com/Landing/afterburner', '#C8102E', 'AB', $true),
+        @('HWiNFO', 'Every sensor in your PC: temps, clocks, voltages and power. The best tool to find what is overheating.', 'REALiX.HWiNFO', 'https://www.hwinfo.com', '#1E5AA8', 'HW', $false),
+        @('Process Lasso', 'Keeps background apps from stealing CPU time from your game, and sets priorities that stay.', 'BitSum.ProcessLasso', 'https://bitsum.com', '#3B6EA8', 'PL', $false),
+        @('CrystalDiskInfo', 'Checks your drives'' health so you get a warning before one fails.', 'CrystalDewWorld.CrystalDiskInfo', 'https://crystalmark.info', '#4AA3DF', 'CD', $false),
+        @('DDU', 'Display Driver Uninstaller: removes graphics drivers completely before a clean install. Fixes many crashes and stutters.', 'Wagnardsoft.DisplayDriverUninstaller', 'https://www.wagnardsoft.com', '#5A5A5A', 'DDU', $false))
+    'Audio' = @(
+        @('EarTrumpet', 'A much better volume mixer in the taskbar: set each app''s volume and output device in two clicks.', 'File-New-Project.EarTrumpet', 'https://eartrumpet.app', '#3A7BD5', 'ET', $true),
+        @('Voicemeeter', 'Mix your mic, game and music, and send them to different outputs. Good for streaming.', 'VB-Audio.Voicemeeter', 'https://vb-audio.com/Voicemeeter', '#2A2A2A', 'VM', $false),
+        @('Spotify', 'Music while you play. Control it from the Spotify page in Hype Tweaks or with its hotkeys.', 'Spotify.Spotify', 'https://www.spotify.com', '#1DB954', 'S', $false))
+    'Everyday tools' = @(
+        @('PowerToys', 'Free tools from Microsoft: window layouts, a color picker, a quick launcher, image resizing and more.', 'Microsoft.PowerToys', 'https://learn.microsoft.com/windows/powertoys', '#2B2B2B', 'PT', $true),
+        @('Everything', 'Finds any file on your PC instantly as you type. Far faster than Windows search.', 'voidtools.Everything', 'https://www.voidtools.com', '#F28C28', 'E', $false),
+        @('7-Zip', 'Opens zip, rar, 7z and almost every other archive. Free, light and no ads.', '7zip.7zip', 'https://www.7-zip.org', '#3A3A3A', '7z', $false),
+        @('Bitwarden', 'A free password manager that works in every browser and on your phone.', 'Bitwarden.Bitwarden', 'https://bitwarden.com', '#175DDC', 'BW', $false),
+        @('VLC', 'Plays any video or audio file without extra codecs.', 'VideoLAN.VLC', 'https://www.videolan.org', '#FF8800', 'V', $false),
+        @('Parsec', 'Play your PC games remotely or with friends over the internet, with very low lag.', 'Parsec.Parsec', 'https://parsec.app', '#7A5CFF', 'P', $false))
+}
+function Show-RecApps {
+    if ($ui.AppsList.Children.Count) { return }
+    foreach ($cat in $RecApps.Keys) {
+        [void]$ui.AppsList.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = $cat.ToUpper(); Style = $Window.FindResource('H2') }))
+        $g = New-Object Windows.Controls.Primitives.UniformGrid -Property @{ Columns = 2; Margin = '-5,0' }
+        foreach ($a in $RecApps[$cat]) {
+            $card = [HT.Theme]::Parse(@"
+<Border Margin="5" CornerRadius="14" Background="#111113" BorderBrush="$(if ($a[6]) { '#FF2E4A' } else { '#232327' })" BorderThickness="1.5" Padding="16,14" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+  <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <StackPanel Orientation="Horizontal">
+      <Border Width="40" Height="40" CornerRadius="10" Background="$($a[4])"><TextBlock Text="$(ConvertTo-XmlText $a[5])" Foreground="White" FontWeight="Bold" FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+      <StackPanel Margin="12,0,0,0" VerticalAlignment="Center"><TextBlock Text="$(ConvertTo-XmlText $a[0])" FontWeight="SemiBold" FontSize="14.5" Foreground="#EDEDEF"/>
+        $(if ($a[6]) { '<Border Background="#3A0D14" CornerRadius="5" Padding="6,1" HorizontalAlignment="Left" Margin="0,3,0,0"><TextBlock Text="BEST PICK" FontSize="10" FontWeight="Bold" Foreground="#FF4A62"/></Border>' })</StackPanel></StackPanel>
+    <TextBlock Grid.Row="1" Text="$(ConvertTo-XmlText $a[1])" TextWrapping="Wrap" FontSize="12.5" Foreground="#9A9AA2" Margin="0,10,0,12"/>
+    <StackPanel Grid.Row="2" Orientation="Horizontal"><ContentControl/><Button Content="Website" Margin="8,0,0,0"/></StackPanel>
+  </Grid>
+</Border>
+"@)
+            $row = $card.Child.Children[2]
+            if ($a[2]) { $row.Children[0].Content = New-DlButton $a[0] $a[2] $(if ($a.Count -gt 7) { $a[7] } else { 'winget' }) }
+            $web = $row.Children[1]; $web.Style = $Window.FindResource('Ghost'); $web.Tag = $a[3]; $web.Add_Click({ Start-Process $this.Tag })
+            [void]$g.Children.Add($card)
+        }
+        [void]$ui.AppsList.Children.Add($g)
     }
 }
 # which ones are installed: winget export lists every installed app winget knows (takes ~15 s, so once per session, in the background)
@@ -6678,7 +6919,7 @@ function Show-Lib {
         [void]$sp.Children.Add((New-Pill 'Folder' $false $g { Start-Process explorer.exe "`"$($this.Tag.Dir)`"" }))
         [void]$ui.LibList.Children.Add((New-Card $g.Name "$(if ($g.Exe) { Split-Path $g.Exe -Leaf } else { 'game file not found' })  ·  $($g.Dir)" @($g.Store) $sp))
     }
-    Update-LibFilter
+    Show-Gotd; Update-LibFilter
     Show-GameCfgs
 }
 function Start-LibScan {
@@ -6720,6 +6961,7 @@ $GmNever = 'explorer', 'csrss', 'winlogon', 'wininit', 'services', 'lsass', 'svc
 function Start-GameSession([string]$Name, [switch]$Pending) {
     $s = @{ Name = $Name; Start = Get-Date; Saved = Get-Date; MaxCpu = 0.0; MaxGpu = 0.0; Pending = [bool]$Pending; Tick = 0; Pings = New-Object System.Collections.Generic.List[int]; Lost = 0; Gm = Test-GmFor $Name }
     $script:GameNow = $s
+    Set-SpDuck $true
     if ($s.Gm) {
         if ($AppSettings.GmPower) {
             $cur = [regex]::Match((powercfg /getactivescheme | Out-String), '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}').Value
@@ -6755,6 +6997,7 @@ function Format-SessionPing($Pings, [int]$Lost) {   # ", ping 32 ms avg, 3 spike
 }
 function Stop-GameSession {
     $s = $script:GameNow; if (-not $s) { return }; $script:GameNow = $null
+    Set-SpDuck $false
     Add-Playtime $s.Name ((Get-Date) - $s.Saved).TotalSeconds
     if ($s.Plan) { [void](powercfg /setactive $s.Plan) }
     if ($s.Svc) { Invoke-Bg { param($n) Start-Service $n -ErrorAction SilentlyContinue } $s.Svc { } }
@@ -6909,7 +7152,7 @@ function Stop-PmSession([string]$Name) {   # a killed PresentMon leaves its Wind
 }
 
 # overlay: a click-through window that stays on top; FPS is for the window in front
-$OvItemNames = [ordered]@{ Fps = 'FPS'; Cpu = 'CPU'; Gpu = 'GPU'; Temp = 'Temps'; Ram = 'RAM'; Ping = 'Ping' }
+$OvItemNames = [ordered]@{ Fps = 'FPS'; Cpu = 'CPU'; Gpu = 'GPU'; Temp = 'Temps'; Ram = 'RAM'; Ping = 'Ping'; Song = 'Spotify song' }
 if (-not $AppSettings.OvItems) { $AppSettings.OvItems = @('Fps', 'Cpu', 'Gpu', 'Temp', 'Ping') }
 if (-not $AppSettings.OvPos) { $AppSettings.OvPos = 'TL' }
 function Set-OvPosition {
@@ -6966,6 +7209,7 @@ function Update-Overlay {
             'Temp' { $t = @(if ($Sensors.CpuTemp) { 'CPU {0:N0}°' -f $Sensors.CpuTemp }; if ($Sensors.GpuTemp) { 'GPU {0:N0}°' -f $Sensors.GpuTemp }); if ($t) { $t -join '  ' } }
             'Ram'  { "RAM $($ui.TxtRam.Text)" }
             'Ping' { if ($PingHist.Count) { "Ping $($PingHist[$PingHist.Count - 1]) ms" } }
+            'Song' { if (-not $script:OvSongAt -or ((Get-Date) - $script:OvSongAt).TotalSeconds -ge 3) { $script:OvSongAt = Get-Date; $script:OvSong = Get-SpSong }; if ($script:OvSong) { "$([char]0x266A) $($script:OvSong)" } }   # asked every 3 s, not every tick
         }
     }
     $script:OvText.Text = (@($parts) | Where-Object { $_ }) -join '   '
@@ -7462,12 +7706,12 @@ $ui.BtnOcRefresh.Add_Click({ Show-Oc })
 
 # ---------------------------------------------------------------- events
 $ui.BtnChangeKey.Add_Click({ [void](Request-License 'Enter a new key. If you cancel, your current key stays active.' 'Cancel') })
-$Pages = @{ NavSpotify = 'PageSpotify'; NavAbout = 'PageAbout'; NavDash = 'PageDash'; NavPerf = 'PagePerf'; NavInput = 'PageInput'; NavNet = 'PageNet'; NavPriv = 'PagePriv'; NavWin = 'PageWin'
+$Pages = @{ NavRecApps = 'PageRecApps'; NavMacro = 'PageMacro'; NavSpotify = 'PageSpotify'; NavAbout = 'PageAbout'; NavDash = 'PageDash'; NavPerf = 'PagePerf'; NavInput = 'PageInput'; NavNet = 'PageNet'; NavPriv = 'PagePriv'; NavWin = 'PageWin'
             NavClean = 'PageClean'; NavStart = 'PageStart'; NavBoost = 'PageBoost'; NavDebloat = 'PageDebloat'; NavBench = 'PageBench'; NavMon = 'PageMon'; NavSettings = 'PageSettings'
             NavDisplay = 'PageDisplay'; NavPad = 'PagePad'; NavApps = 'PageApps'; NavTools = 'PageTools'; NavFans = 'PageFans'; NavFixer = 'PageFixer'
             NavProfiles = 'PageProfiles'; NavColor = 'PageColor'; NavTasks = 'PageTasks'; NavRec = 'PageRec'; NavMouse = 'PageMouse'; NavKeys = 'PageKeys'
             NavGpu = 'PageGpu'; NavAudio = 'PageAudio'; NavSvc = 'PageSvc'; NavStorage = 'PageStorage'; NavSec = 'PageSec'; NavLib = 'PageLib'; NavFpsTool = 'PageFpsTool'; NavHist = 'PageHist'; NavHwid = 'PageHwid'; NavStretch = 'PageStretch'; NavOc = 'PageOc' }
-$PageWords = @{ NavSpotify = 'spotify music song play pause skip next shuffle'; NavAbout = 'about help guide what does every tool explain'; NavFixer = 'repair fix sfc dism bluetooth winsock network reset search start menu sound audio printer'; NavFpsTool = 'overlay fps counter presentmon frame test 1% lows frametime'; NavLib = 'games hub library launch play steam epic riot battle.net config settings file'; NavStorage = 'ssd hdd trim drive disk page file space wear'
+$PageWords = @{ NavRecApps = 'recommended apps best browser launcher steam epic discord vencord obs install programs software'; NavMacro = 'macro auto clicker autoclicker anti afk idle kick record play keys mouse'; NavSpotify = 'spotify music song play pause skip next shuffle'; NavAbout = 'about help guide what does every tool explain'; NavFixer = 'repair fix sfc dism bluetooth winsock network reset search start menu sound audio printer'; NavFpsTool = 'overlay fps counter presentmon frame test 1% lows frametime'; NavLib = 'games hub library launch play steam epic riot battle.net config settings file'; NavStorage = 'ssd hdd trim drive disk page file space wear'
     NavSec = 'defender antivirus firewall tpm secure boot exclusion'; NavGpu = 'gpu nvidia amd clocks overclock afterburner pcie power'; NavAudio = 'sound headset headphones volume mixer per app booster eq equalizer bass footsteps loud'
     NavSvc = 'services background'; NavHist = 'history undo log changes'; NavHwid = 'hwid serial number hardware id uuid mac address motherboard disk'; NavStretch = 'stretched stretch res resolution 4:3 1440x1080 black bars native scaling centered refresh rate'; NavOc = 'overclock oc xmp expo pbo undervolt power limit afterburner'; NavClean = 'junk temp cache space'; NavTasks = 'process end task'; NavBench = 'benchmark score report card share'; NavStart = 'boot time startup speed'; NavKeys = 'key tester chatter keyboard'; NavDisplay = 'dead pixel test ufo ghosting motion'; NavColor = 'oled black deep contrast dark mode'; NavMouse = 'polling rate hz dpi acceleration sensitivity converter cm 360 valorant cs2 fortnite r6 siege marvel rivals'
     NavNet = 'ping dns tcp wifi ethernet server region mac address changer spoof'; NavBoost = 'priority'; NavRec = 'recommended best settings'; NavSettings = 'theme color accent alerts setup code customize size scale background hex start page hide' }
@@ -7483,8 +7727,8 @@ foreach ($n in $Pages.Keys) {
         $page.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, $slide)
         switch ($this.Name) {
             'NavStart' { Show-Startup; Show-Boot } 'NavBoost' { Show-Boost } 'NavNet' { Show-Dns; Show-Mac } 'NavDebloat' { Show-Debloat }
-            'NavClean' { Show-AutoClean; Show-Disk; if (-not $script:CleanScanned) { $script:CleanScanned = $true; Start-Clean $true } } 'NavBench' { Show-Bench (Read-Bench) } 'NavTools' { Update-DlInstalled } 'NavFans' { Show-Fans; Update-DlInstalled } 'NavSettings' { Show-Settings; Show-Customize } 'NavDisplay' { Show-Display } 'NavPad' { $PadTimer.Start() } 'NavApps' { Show-Apps } 'NavInput' { Show-Timer }
-            'NavProfiles' { Show-Profiles } 'NavColor' { Show-Color } 'NavSpotify' { Update-Spotify; $SpTimer.Start() } 'NavAbout' { Show-About } 'NavTasks' { $Tasks.Refresh(); Update-TaskStats; $TaskTimer.Start() }
+            'NavClean' { Show-AutoClean; Show-Disk; if (-not $script:CleanScanned) { $script:CleanScanned = $true; Start-Clean $true } } 'NavBench' { Show-Bench (Read-Bench) } 'NavTools' { Update-DlInstalled } 'NavRecApps' { Show-RecApps; Update-DlInstalled } 'NavFans' { Show-Fans; Update-DlInstalled } 'NavSettings' { Show-Settings; Show-Customize } 'NavDisplay' { Show-Display } 'NavPad' { $PadTimer.Start() } 'NavApps' { Show-Apps } 'NavInput' { Show-Timer }
+            'NavProfiles' { Show-Profiles } 'NavColor' { Show-Color } 'NavSpotify' { Update-Spotify; Show-SpOptions; $SpTimer.Start() } 'NavAbout' { Show-About } 'NavMacro' { Show-Macro; $MacroTimer.Start() } 'NavTasks' { $Tasks.Refresh(); Update-TaskStats; $TaskTimer.Start() }
             'NavMon' { if (-not $script:UpdChecked) { $script:UpdChecked = $true; Start-UpdateCheck } }
             'NavRec' { Show-Rec } 'NavMouse' { Show-Mouse; Show-Sens } 'NavKeys' { Show-FilterKeys } 'NavPerf' { Show-Fps }
             'NavGpu' { Show-Gpu } 'NavAudio' { Show-Audio; Show-Mixer; Show-Eq } 'NavStorage' { if (-not $script:DiskShown) { $script:DiskShown = $true; Show-Storage } } 'NavSec' { if (-not $script:SecShown) { $script:SecShown = $true; Show-Security } }
@@ -7989,8 +8233,8 @@ function Show-Toast([string]$Text) { Set-Status $Text; if ($script:Tray) { $scri
 function Switch-Gm { Set-AppSetting 'GmOn' (-not $AppSettings.GmOn); $ui.SwGm.IsChecked = [bool]$AppSettings.GmOn; "Auto Game Mode $(if ($AppSettings.GmOn) { 'on' } else { 'off' })" }
 function Switch-Overlay { if ($script:Overlay) { Stop-Overlay } else { Start-Overlay }; $ui.SwOverlay.IsChecked = [bool]$script:Overlay; "FPS overlay $(if ($script:Overlay) { 'on' } else { 'off' })" }
 # saved as "id|mods+vk" in HotkeyMap; mods are Windows' MOD_ values, which match WPF's ModifierKeys: 1 Alt, 2 Ctrl, 4 Shift, 8 Win
-$HotkeyActs = [ordered]@{ '1' = 'Stretched res on / off'; '2' = 'Auto Game Mode on / off'; '3' = 'FPS overlay on / off' }   # string keys: [ordered][int] means position, not key
-$HotkeyDefault = @{ 1 = '3+83'; 2 = '3+71'; 3 = '3+79' }   # Ctrl+Alt+S, G, O
+$HotkeyActs = [ordered]@{ '1' = 'Stretched res on / off'; '2' = 'Auto Game Mode on / off'; '3' = 'FPS overlay on / off'; '4' = 'Spotify play / pause'; '5' = 'Spotify next song'; '6' = 'Spotify previous song'; '7' = 'Open / hide Hype Tweaks'; '8' = 'Auto clicker on / off'; '9' = 'Anti-AFK on / off'; '10' = 'Play / stop macro'; '11' = 'Record macro start / stop' }   # string keys: [ordered][int] means position, not key
+$HotkeyDefault = @{ 1 = '3+83'; 2 = '3+71'; 3 = '3+79'; 4 = '3+80'; 5 = '3+190'; 6 = '3+188'; 7 = '3+72'; 8 = '3+67'; 9 = '3+65'; 10 = '3+77'; 11 = '3+82' }   # Ctrl+Alt+S, G, O, P, period, comma, H, C, A, M, R (not arrows: Intel graphics rotate the screen with Ctrl+Alt+arrows)
 function Get-Hotkey([int]$Id) { $v = "$(Get-GameOpt 'HotkeyMap' "$Id")"; if ($v -notmatch '^\d+\+\d+$') { $v = $HotkeyDefault[$Id] }; $m, $k = $v -split '\+'; @([int]$m, [int]$k) }
 function Format-Hotkey([int]$Mods, [int]$Vk) {
     $k = "$([Windows.Input.KeyInterop]::KeyFromVirtualKey($Vk))" -replace '^D(\d)$', '$1' -replace '^NumPad', 'Num ' -replace '^Oem', ''
@@ -8032,7 +8276,7 @@ $Window.Add_PreviewKeyDown({
     }
     Set-Hotkeys ($AppSettings.Hotkeys -ne $false); Show-Hotkeys
 })
-[HT.Hotkeys]::add_Pressed([Action[int]]{ param($id) try { Show-Toast $(switch ($id) { 1 { Switch-Stretch } 2 { Switch-Gm } 3 { Switch-Overlay } }) } catch { Set-Status $_.Exception.Message $true } })
+[HT.Hotkeys]::add_Pressed([Action[int]]{ param($id) try { $t = switch ($id) { 1 { Switch-Stretch } 2 { Switch-Gm } 3 { Switch-Overlay } 4 { Invoke-SpAction 'play' } 5 { Invoke-SpAction 'next' } 6 { Invoke-SpAction 'prev' } 7 { Switch-Window } 8 { Switch-Clicker (-not [HT.Input]::Clicking) 0 } 9 { Switch-Afk (-not [HT.Input]::Afk) } 10 { Switch-Macro } 11 { Switch-Record $false } }; if ($id -in 4..7) { if ($t) { Set-Status $t } } else { Show-Toast $t } } catch { Set-Status $_.Exception.Message $true } })
 $ui.SwHotkeys.IsChecked = $AppSettings.Hotkeys -ne $false; Show-Hotkeys
 $ui.SwHotkeys.Add_Click({ Set-AppSetting 'Hotkeys' ([bool]$ui.SwHotkeys.IsChecked); Set-Hotkeys ([bool]$ui.SwHotkeys.IsChecked) })
 
@@ -8046,6 +8290,7 @@ function Update-TrayMenu($M) {
     [void]$M.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
     & $add "Auto Game Mode: $(if ($AppSettings.GmOn) { 'on' } else { 'off' })" $null { Show-Toast (Switch-Gm) }
     & $add 'Stretched res on / off' $null { Show-Toast (Switch-Stretch) }
+    if (Get-Process Spotify -ErrorAction SilentlyContinue) { [void]$M.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)); & $add 'Spotify: play / pause' $null { [void](Invoke-SpAction 'play') }; & $add 'Spotify: next song' $null { [void](Invoke-SpAction 'next') } }
     & $add "FPS overlay: $(if ($script:Overlay) { 'on' } else { 'off' })" $null { Show-Toast (Switch-Overlay) }
     [void]$M.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
     & $add "Quit $AppName" $null { $Window.Close() }
@@ -8053,6 +8298,13 @@ function Update-TrayMenu($M) {
 
 # ---------------------------------------------------------------- Discord status (Rich Presence through the Discord app on this PC)
 $DiscordAppId = '1584380841558024274'   # the Discord application ID (discord.com/developers > New Application); empty = feature hidden
+# Discord shows images straight from a web link: the logo lives in the GitHub repo; a Steam game shows its own cover with the logo as the small badge
+$DiscordLogo = 'https://raw.githubusercontent.com/stayhypedordie/HypeTweaks/main/assets/discord-logo.png'
+function Get-DiscordArt([string]$Game) {
+    $id = if ($Game) { Get-SteamId (@($script:LibGames) | Where-Object { $_.Name -eq $Game } | Select-Object -First 1) }
+    if ($id) { @{ large_image = "https://cdn.cloudflare.steamstatic.com/steam/apps/$id/header.jpg"; large_text = $Game; small_image = $DiscordLogo; small_text = $AppName } }
+    else { @{ large_image = $DiscordLogo; large_text = $AppName } }
+}
 function Update-Discord {
     if (-not $DiscordAppId -or -not $AppSettings.Discord) { if ([HT.Discord]::Connected) { [HT.Discord]::Close() }; $script:DiscordLast = $null; return }
     if (-not [HT.Discord]::Connected) {
@@ -8063,9 +8315,10 @@ function Update-Discord {
     $s = $script:GameNow; $playing = $s -and -not $s.Pending
     $opt = [int](100 * @($Cards | Where-Object { $_.Sw.IsChecked }).Count / [math]::Max(1, $Cards.Count))
     $start = if ($playing) { $s.Start } else { $script:AppStart }
-    $act = @{ details = $(if ($playing) { "Playing $($s.Name)" } else { 'Tuning my PC' }); state = "PC $opt% optimized"
-        timestamps = @{ start = [int64]([DateTimeOffset]$start).ToUnixTimeSeconds() }; assets = @{ large_image = 'logo'; large_text = $AppName } }
-    $key = "$($act.details)|$($act.state)"; if ($key -eq $script:DiscordLast) { return }   # Discord allows few updates: send only changes
+    # status_display_type 2: Discord's status line says "Playing <details>", so it names the game itself (no game registration in Discord needed)
+    $act = @{ type = 0; status_display_type = $(if ($playing) { 2 } else { 0 }); details = $(if ($playing) { $s.Name } else { 'Tuning my PC' }); state = "PC $opt% optimized$(if ($playing) { ' · Hype Tweaks' })"
+        timestamps = @{ start = [int64]([DateTimeOffset]$start).ToUnixTimeSeconds() }; assets = Get-DiscordArt $(if ($playing) { $s.Name }) }
+    $key = "$($act.details)|$($act.state)|$($act.assets.large_image)"; if ($key -eq $script:DiscordLast) { return }   # Discord allows few updates: send only changes
     if ([HT.Discord]::Send((@{ cmd = 'SET_ACTIVITY'; args = @{ pid = $PID; activity = $act }; nonce = [guid]::NewGuid().ToString() } | ConvertTo-Json -Depth 6 -Compress))) { $script:DiscordLast = $key }
 }
 $AppStart = Get-Date
@@ -8253,7 +8506,7 @@ function Update-Spotify {
     if ($ui.PageSpotify.Visibility -ne 'Visible') { $SpTimer.Stop() }
     $s = Get-SpSession; $run = [bool](Get-Process Spotify -ErrorAction SilentlyContinue)
     $ui.BtnSpOpen.Visibility = if ($s) { 'Collapsed' } else { 'Visible' }
-    foreach ($e in $ui.SpControls, $ui.SpTimeRow, $ui.SpVolRow) { $e.Visibility = if ($s) { 'Visible' } else { 'Collapsed' } }
+    foreach ($e in $ui.SpControls, $ui.SpTimeRow, $ui.SpVolRow, $ui.SpExtra) { $e.Visibility = if ($s) { 'Visible' } else { 'Collapsed' } }
     if (-not $s) {
         $ui.TxtSpState.Text = if (-not (Initialize-Media)) { "THIS WINDOWS VERSION CAN'T SHARE MEDIA CONTROLS" } elseif ($run) { 'SPOTIFY IS OPEN' } else { 'SPOTIFY IS NOT OPEN' }
         $ui.TxtSpTitle.Text = if ($run) { 'Play something in Spotify' } else { 'Open Spotify to control it here' }; $ui.TxtSpArtist.Text = ''; $ui.TxtSpAlbum.Text = ''
@@ -8298,6 +8551,151 @@ $ui.BtnSpRepeat.Add_Click({ Invoke-Sp { param($s) $n = switch ("$($s.GetPlayback
 $ui.SlSpPos.Add_PreviewMouseLeftButtonUp({ $v = $ui.SlSpPos.Value; Invoke-Sp { param($s) $s.TryChangePlaybackPositionAsync([int64]([TimeSpan]::FromSeconds($v).Ticks)) } })
 $ui.SlSpVol.Add_ValueChanged({ $ui.TxtSpVol.Text = "$([int]$ui.SlSpVol.Value)%"; if ($script:SpLoading) { return }; foreach ($id in @(Get-Process Spotify -ErrorAction SilentlyContinue).Id) { [void][HT.Audio]::SetApp($id, [int]$ui.SlSpVol.Value, -1) } })
 $ui.BtnSpOpen.Add_Click({ Start-Process explorer.exe 'spotify:'; Set-Status 'Opening Spotify...' })
+function Get-SpPos($S) {   # where the song is now: Windows only refreshes the position now and then
+    $tl = $S.GetTimelineProperties(); $pos = $tl.Position
+    if ("$($S.GetPlaybackInfo().PlaybackStatus)" -eq 'Playing' -and $tl.LastUpdatedTime.Year -gt 2000) { $pos += [DateTimeOffset]::Now - $tl.LastUpdatedTime }
+    if ($pos -gt $tl.EndTime) { $pos = $tl.EndTime }; if ($pos -lt [TimeSpan]::Zero) { $pos = [TimeSpan]::Zero }; $pos
+}
+function Get-SpSong {   # "Title - Artist", or '' when nothing plays
+    $s = Get-SpSession; if (-not $s) { return '' }
+    $p = Wait-WinRt ($s.TryGetMediaPropertiesAsync()) $script:PropType; if ($p -and $p.Title) { "$($p.Title)$(if ($p.Artist) { " - $($p.Artist)" })" } else { '' }
+}
+function Invoke-SpAction([string]$A) {   # for hotkeys and the tray: what happened, in words
+    $s = Get-SpSession; if (-not $s) { return 'Spotify is not open' }
+    switch ($A) { 'play' { [void]$s.TryTogglePlayPauseAsync(); 'Spotify: play / pause' } 'next' { [void]$s.TrySkipNextAsync(); 'Spotify: next song' } 'prev' { [void]$s.TrySkipPreviousAsync(); 'Spotify: previous song' } }
+}
+function Step-Sp([int]$Sec) { Invoke-Sp { param($s) $s.TryChangePlaybackPositionAsync([int64]((Get-SpPos $s) + [TimeSpan]::FromSeconds($Sec)).Ticks) } }
+$ui.BtnSpBack.Add_Click({ Step-Sp -10 }); $ui.BtnSpFwd.Add_Click({ Step-Sp 10 })
+$ui.BtnSpFind.Add_Click({ $t = Get-SpSong; if ($t) { Start-Process explorer.exe "spotify:search:$([uri]::EscapeDataString(($t -replace ' - ', ' ')))" } })   # there you can like it or add it to a playlist
+$ui.BtnSpLyrics.Add_Click({ $t = Get-SpSong; if ($t) { Start-Process explorer.exe "https://genius.com/search?q=$([uri]::EscapeDataString(($t -replace ' - ', ' ')))" } })
+$ui.BtnSpCopy.Add_Click({ $t = Get-SpSong; if ($t) { [Windows.Clipboard]::SetText($t); Set-Status "Copied: $t" } })
+# sleep timer
+$SpSleeps = [ordered]@{ 'Off' = 0; '15 min' = 15; '30 min' = 30; '45 min' = 45; '1 hour' = 60; '2 hours' = 120 }
+$SpSleepTimer = New-Object Windows.Threading.DispatcherTimer; $SpSleepTimer.Interval = [TimeSpan]::FromSeconds(15)
+$SpSleepTimer.Add_Tick({
+    $left = ($script:SpSleepAt - (Get-Date)).TotalMinutes
+    if ($left -gt 0) { $ui.TxtSpSleep.Text = "Pausing Spotify in $([math]::Ceiling($left)) min."; return }
+    $SpSleepTimer.Stop(); $script:SpSleepPick = 'Off'; Show-SpOptions
+    $s = Get-SpSession; if ($s -and "$($s.GetPlaybackInfo().PlaybackStatus)" -eq 'Playing') { [void]$s.TryPauseAsync(); Set-Status 'Sleep timer: Spotify paused.' }
+})
+function Show-SpOptions {
+    if (-not $script:SpSleepPick) { $script:SpSleepPick = 'Off' }
+    Show-PillRow $ui.SpSleepRow $SpSleeps.Keys $script:SpSleepPick {
+        $script:SpSleepPick = $this.Tag; $m = $SpSleeps[$this.Tag]
+        if ($m) { $script:SpSleepAt = (Get-Date).AddMinutes($m); $SpSleepTimer.Start(); Set-Status "Spotify pauses in $($this.Tag)." } else { $SpSleepTimer.Stop(); Set-Status 'Sleep timer off.' }
+        Show-SpOptions }
+    if ($script:SpSleepPick -eq 'Off') { $ui.TxtSpSleep.Text = 'Pauses Spotify after a while.' } elseif ($script:SpSleepAt) { $ui.TxtSpSleep.Text = "Pausing Spotify in $([math]::Ceiling(($script:SpSleepAt - (Get-Date)).TotalMinutes)) min." }
+    $duck = [int]$AppSettings.SpDuck; $dk = [ordered]@{ 'Off' = 0; '20%' = 20; '35%' = 35; '50%' = 50 }
+    Show-PillRow $ui.SpDuckRow $dk.Keys "$(@($dk.Keys | Where-Object { $dk[$_] -eq $duck })[0])" { $v = @{ 'Off' = 0; '20%' = 20; '35%' = 35; '50%' = 50 }[$this.Tag]; Set-AppSetting 'SpDuck' $v; Show-SpOptions; Set-Status $(if ($v) { "Spotify goes down to $v% of its volume while you play." } else { 'Spotify keeps its volume while you play.' }) }
+    foreach ($b in @($ui.SpSleepRow.Children) + @($ui.SpDuckRow.Children)) { $b.Margin = '0,0,6,6' }
+}
+function Set-SpDuck([bool]$On) {   # while a game runs: Spotify to SpDuck% of where it was; back when the game closes
+    $ids = @(Get-Process Spotify -ErrorAction SilentlyContinue).Id; if (-not $ids) { return }
+    if ($On) {
+        if (-not [int]$AppSettings.SpDuck -or $null -ne $script:SpDucked) { return }   # already down: keep the volume to go back to
+        $v = @([HT.Audio]::Sessions() | ForEach-Object { $f = $_ -split "`t"; if ([int]$f[0] -in $ids) { [int]$f[1] } })[0]; if ($null -eq $v) { return }
+        $script:SpDucked = $v; foreach ($id in $ids) { [void][HT.Audio]::SetApp($id, [int]($v * [int]$AppSettings.SpDuck / 100), -1) }
+    } elseif ($null -ne $script:SpDucked) { foreach ($id in $ids) { [void][HT.Audio]::SetApp($id, $script:SpDucked, -1) }; $script:SpDucked = $null }
+}
+
+# ---------------------------------------------------------------- Macros: auto clicker, anti-AFK, record and play back
+$ClickBtns = [ordered]@{ 'Left' = 0; 'Right' = 1; 'Middle' = 2 }
+$AfkModes = [ordered]@{ 'Move the mouse a little' = 0; 'Jump (Space)' = 1; 'Step forward and back (W, S)' = 2 }
+$AfkEvery = [ordered]@{ '30 s' = 30; '1 min' = 60; '2 min' = 120; '5 min' = 300 }
+$MacroReps = [ordered]@{ 'Once' = 1; '5 times' = 5; '10 times' = 10; 'Loop until stopped' = 0 }
+$MacroSpeeds = [ordered]@{ '0.5x' = 0.5; '1x' = 1; '2x' = 2 }
+function Get-Pick($Map, $Val, [string]$Def) { $k = @($Map.Keys | Where-Object { "$($Map[$_])" -eq "$Val" })[0]; if ($k) { $k } else { $Def } }
+function Get-HkText([int]$Id) { $h = Get-Hotkey $Id; Format-Hotkey $h[0] $h[1] }
+function Get-Macros { foreach ($m in @($AppSettings.Macros)) { if ("$m" -match '^([^|]+)\|(.+)$') { [pscustomobject]@{ Name = $Matches[1]; Data = $Matches[2] } } } }
+function Get-MacroInfo([string]$Data) { $st = @($Data -split ';'); "$(@($st | Where-Object { $_ -match ',0,\d+$' }).Count) presses, $('{0:0.#}' -f ((($st | ForEach-Object { [int](($_ -split ',')[-1]) }) | Measure-Object -Sum).Sum / 1000)) s" }
+function Switch-Window { if ($Window.IsVisible -and $Window.WindowState -ne 'Minimized' -and $Window.IsActive) { Set-Tray $true; $Window.Hide() } else { $Window.Show(); $Window.WindowState = 'Normal'; [void]$Window.Activate() } }
+function Switch-Clicker([bool]$On, [int]$Wait) {
+    $cps = if ([int]$AppSettings.ClickCps -gt 0) { [int]$AppSettings.ClickCps } else { 10 }
+    if ($On) { [HT.Input]::StartClicker([int]$AppSettings.ClickBtn, $cps, $Wait) } else { [HT.Input]::StopClicker() }
+    Show-MacroState; if ($On) { "Auto clicker on: $cps clicks a second$(if ($Wait) { ', starting in 3 s' }). $(Get-HkText 8) stops it." } else { 'Auto clicker off' }
+}
+function Switch-Afk([bool]$On) {
+    $sec = if ([int]$AppSettings.AfkSec -gt 0) { [int]$AppSettings.AfkSec } else { 60 }
+    if ($On) { [HT.Input]::StartAfk([int]$AppSettings.AfkMode, $sec) } else { [HT.Input]::StopAfk() }
+    Show-MacroState; "Anti-AFK $(if ($On) { 'on' } else { 'off' })"
+}
+function Start-Macro([string]$Name, [int]$Wait) {
+    $m = @(Get-Macros | Where-Object { $_.Name -eq $Name })[0]; if (-not $m) { $m = @(Get-Macros)[0] }
+    if (-not $m) { return 'Record a macro first (Macros page)' }
+    $sp = if ($AppSettings.MacroSpeed) { [double]$AppSettings.MacroSpeed } else { 1 }
+    [HT.Input]::Play($m.Data, $(if ($null -ne $AppSettings.MacroRep) { [int]$AppSettings.MacroRep } else { 1 }), $sp, $Wait); Show-MacroState
+    "Playing $($m.Name)$(if ($Wait) { ' in 3 s, in the window behind Hype Tweaks' })"
+}
+function Switch-Macro { if ([HT.Input]::Playing) { [HT.Input]::StopPlay(); Show-MacroState; 'Macro stopped' } else { Start-Macro "$($AppSettings.MacroPick)" 0 } }
+function Switch-Record([bool]$FromClick) {
+    if (-not [HT.Input]::Recording) { [HT.Input]::StopPlay(); [HT.Input]::StartRecord(); Show-MacroState; return "Recording keys and clicks. $(Get-HkText 11) stops it." }
+    $data = [HT.Input]::StopRecord($FromClick); Show-MacroState
+    if (-not $data) { return 'Nothing was recorded.' }
+    $n = 1; $names = @(Get-Macros | ForEach-Object Name); while ("Macro $n" -in $names) { $n++ }
+    Set-AppSetting 'Macros' @(@($AppSettings.Macros | Where-Object { $_ }) + "Macro $n|$data")
+    if (-not $AppSettings.MacroPick -or $AppSettings.MacroPick -notin $names) { Set-AppSetting 'MacroPick' "Macro $n" }
+    Show-Macro; "Saved Macro $n ($(Get-MacroInfo $data))"
+}
+function Show-MacroState {
+    $on = [HT.Input]::Clicking; $ui.SwClicker.IsChecked = $on; $cps = if ([int]$AppSettings.ClickCps -gt 0) { [int]$AppSettings.ClickCps } else { 10 }
+    $ui.TxtClicker.Text = if ($on) { "Clicking $cps times a second" } else { 'Auto clicker is off' }
+    $ui.TxtClickerSub.Text = "$(Get-HkText 8) turns it on and off in a game. Clicks wherever the mouse is; the switch here waits 3 s first."
+    $a = [HT.Input]::Afk; $ui.SwAfk.IsChecked = $a
+    $ui.TxtAfk.Text = if ($a) { "Anti-AFK is on$(if ([HT.Input]::AfkCount) { ": moved $([HT.Input]::AfkCount) time(s)" })" } else { 'Anti-AFK is off' }
+    $ui.TxtAfkSub.Text = "Keeps games from kicking you for being idle. Leave the game window in front. $(Get-HkText 9) turns it on and off."
+    $ui.BtnMacroRec.Content = if ([HT.Input]::Recording) { 'Stop recording' } else { 'Record new' }
+    $ui.TxtMacro.Text = if ([HT.Input]::Recording) { "Recording... $([HT.Input]::RecCount) step(s)" } elseif ([HT.Input]::Playing) { 'Playing a macro' } else { "$(@(Get-Macros).Count) macro(s) saved" }
+    $ui.TxtMacroSub.Text = "Records your keys and mouse clicks with their timing (not mouse movement). $(Get-HkText 11) starts and stops recording in a game; $(Get-HkText 10) plays or stops the macro marked HOTKEY."
+}
+function Show-Macro {
+    Show-PillRow $ui.ClickBtnRow $ClickBtns.Keys (Get-Pick $ClickBtns $AppSettings.ClickBtn 'Left') { Set-AppSetting 'ClickBtn' $ClickBtns[$this.Tag]; if ([HT.Input]::Clicking) { [void](Switch-Clicker $true 0) }; Show-Macro }
+    Show-PillRow $ui.AfkModeRow $AfkModes.Keys (Get-Pick $AfkModes $AppSettings.AfkMode 'Move the mouse a little') { Set-AppSetting 'AfkMode' $AfkModes[$this.Tag]; if ([HT.Input]::Afk) { [void](Switch-Afk $true) }; Show-Macro }
+    Show-PillRow $ui.AfkEveryRow $AfkEvery.Keys (Get-Pick $AfkEvery $AppSettings.AfkSec '1 min') { Set-AppSetting 'AfkSec' $AfkEvery[$this.Tag]; if ([HT.Input]::Afk) { [void](Switch-Afk $true) }; Show-Macro }
+    Show-PillRow $ui.MacroRepRow $MacroReps.Keys (Get-Pick $MacroReps $AppSettings.MacroRep 'Once') { Set-AppSetting 'MacroRep' $MacroReps[$this.Tag]; Show-Macro }
+    Show-PillRow $ui.MacroSpeedRow $MacroSpeeds.Keys (Get-Pick $MacroSpeeds $AppSettings.MacroSpeed '1x') { Set-AppSetting 'MacroSpeed' $MacroSpeeds[$this.Tag]; Show-Macro }
+    foreach ($r in $ui.ClickBtnRow, $ui.AfkModeRow, $ui.AfkEveryRow, $ui.MacroRepRow, $ui.MacroSpeedRow) { foreach ($b in $r.Children) { $b.Margin = '0,0,6,6' } }
+    $script:MacroLoading = $true; $ui.SlCps.Value = if ([int]$AppSettings.ClickCps -gt 0) { [int]$AppSettings.ClickCps } else { 10 }; $script:MacroLoading = $false; $ui.TxtCps.Text = "Clicks a second: $([int]$ui.SlCps.Value)"
+    $ui.MacroList.Children.Clear()
+    foreach ($m in @(Get-Macros)) {
+        $sp = New-Object Windows.Controls.StackPanel; $sp.Orientation = 'Horizontal'
+        [void]$sp.Children.Add((New-Pill 'Play' $false $m.Name { Set-Status (Start-Macro $this.Tag 3000); if ([HT.Input]::Playing) { $Window.WindowState = 'Minimized' } }))
+        [void]$sp.Children.Add((New-Pill 'HOTKEY' ($AppSettings.MacroPick -eq $m.Name) $m.Name { Set-AppSetting 'MacroPick' $this.Tag; Show-Macro; Set-Status "$(Get-HkText 10) now plays $($this.Tag)." }))
+        $c = New-Card $m.Name (Get-MacroInfo $m.Data) @() $sp
+        $c.ContextMenu = New-Menu $m.Name ([ordered]@{
+            'Rename' = { $old = $this.Tag; if ((Show-Dialog 'Rename macro' 'New name:' @('Save', 'Cancel') 'question' $old) -ne 'Save') { return }
+                $new = ("$DialogInput" -replace '[|\x00-\x1F]').Trim(); if (-not $new -or $new -in @(Get-Macros | ForEach-Object Name)) { return }
+                Set-AppSetting 'Macros' @(foreach ($x in @(Get-Macros)) { "$(if ($x.Name -eq $old) { $new } else { $x.Name })|$($x.Data)" }); if ($AppSettings.MacroPick -eq $old) { Set-AppSetting 'MacroPick' $new }; Show-Macro }
+            'Delete' = { $old = $this.Tag; if ((Show-Dialog 'Delete macro?' "$old is removed for good." @('Delete', 'Cancel') 'warn') -ne 'Delete') { return }
+                Set-AppSetting 'Macros' @(foreach ($x in @(Get-Macros)) { if ($x.Name -ne $old) { "$($x.Name)|$($x.Data)" } }); Show-Macro } })
+        [void]$ui.MacroList.Children.Add($c)
+    }
+    Show-MacroState
+}
+$MacroTimer = New-Object Windows.Threading.DispatcherTimer; $MacroTimer.Interval = [TimeSpan]::FromMilliseconds(500)
+$MacroTimer.Add_Tick({ if ($ui.PageMacro.Visibility -ne 'Visible') { $MacroTimer.Stop() } else { Show-MacroState } })
+$ui.SwClicker.Add_Click({ $on = [bool]$ui.SwClicker.IsChecked; Set-Status (Switch-Clicker $on 3000); if ($on) { $Window.WindowState = 'Minimized' } })   # out of the way, so the clicks land in the game, not on this switch
+$ui.SwAfk.Add_Click({ Set-Status (Switch-Afk ([bool]$ui.SwAfk.IsChecked)) })
+$ui.SlCps.Add_ValueChanged({ $ui.TxtCps.Text = "Clicks a second: $([int]$ui.SlCps.Value)" })
+$ui.SlCps.Add_PreviewMouseLeftButtonUp({ Set-AppSetting 'ClickCps' ([int]$ui.SlCps.Value); if ([HT.Input]::Clicking) { [void](Switch-Clicker $true 0) }; Show-MacroState })
+$ui.BtnMacroRec.Add_Click({ Set-Status (Switch-Record $true) })
+$Window.Add_Closed({ [HT.Input]::StopClicker(); [HT.Input]::StopAfk(); [HT.Input]::StopPlay(); [void][HT.Input]::StopRecord($false) })
+
+# ---------------------------------------------------------------- Game Hub: game of the day, and a pick from games you have not played in a while
+function Get-AllGames { @(@($script:LibGames) + @(Get-CustomGames) | Where-Object { $_ -and ($_.Launch -or $_.Exe) }) }
+function Get-GameOfDay($List) { $s = @($List | Sort-Object Name); if ($s) { $s[(New-Object Random ([int](Get-Date -Format 'yyyyMMdd'))).Next($s.Count)] } }   # same game all day, a new one tomorrow
+function Get-GameReco($List, [string[]]$Skip) {
+    $c = @($List | Where-Object { $_.Name -notin $Skip }); if (-not $c) { return }
+    @($c | Sort-Object { if ($Play[$_.Name]) { [datetime]$Play[$_.Name].Last } else { [datetime]::MinValue } } | Select-Object -First ([math]::Max(1, [math]::Ceiling($c.Count / 2)))) | Get-Random
+}
+function Get-GameWhy($G) { $pt = $Play[$G.Name]; if ($pt) { "Last played $(Format-Ago $pt.Last), $(Format-Play $pt.Sec) so far." } else { 'You have not played it with Hype Tweaks running yet.' } }
+function Show-Gotd {
+    $list = Get-AllGames; $ui.GotdRow.Visibility = if ($list) { 'Visible' } else { 'Collapsed' }; if (-not $list) { return }
+    $d = Get-GameOfDay $list; $ui.GotdTile.Content = New-GameTile $d; $ui.TxtGotd.Text = "$($d.Name), picked from your library for $((Get-Date).ToString('dddd')). $(Get-GameWhy $d)"
+    if (-not $script:Reco -or $script:Reco.Name -notin $list.Name -or $script:Reco.Name -eq $d.Name) { $script:Reco = Get-GameReco $list @($d.Name) }
+    $ui.RecoCard.Visibility = if ($script:Reco) { 'Visible' } else { 'Hidden' }
+    if ($script:Reco) { $ui.RecoTile.Content = New-GameTile $script:Reco; $ui.TxtReco.Text = "Try $($script:Reco.Name). $(Get-GameWhy $script:Reco)" }
+}
+$ui.BtnRecoNext.Add_Click({ $list = Get-AllGames; $d = Get-GameOfDay $list; $n = Get-GameReco $list @($d.Name, $script:Reco.Name); if ($n) { $script:Reco = $n }; Show-Gotd })
 
 # ---------------------------------------------------------------- About: every page, what it does, click to open
 $AboutInfo = [ordered]@{
@@ -8315,6 +8713,7 @@ $AboutInfo = [ordered]@{
     NavInput = 'Mouse, keyboard and system latency tweaks for responsive input.'
     NavMouse = 'Raw 1:1 aim, a polling rate test (real Hz) and a sensitivity converter between games.'
     NavKeys = 'Faster key repeat, no Sticky Keys popups in game, and a key tester that catches keys typing twice.'
+    NavMacro = 'Auto clicker, anti-AFK so idle games do not kick you, and macros: record keys and clicks, then play them back with a hotkey.'
     NavNet = 'Lower ping, a speed test, the fastest DNS, game server ping, a route tracer that finds where lag starts, a MAC address changer and network repairs.'
     NavPad = 'Test your controller live, check stick drift and polling rate.'
     NavAudio = 'Volume mixer for every app, a booster and 10-band EQ that run inside Hype Tweaks, and sound tweaks.'
@@ -8336,6 +8735,7 @@ $AboutInfo = [ordered]@{
     NavSec = 'A quick check of what keeps your PC safe, and what anti-cheat games need.'
     NavHist = 'Every change Hype Tweaks made, newest first. Undo any of them here.'
     NavHwid = 'The serial numbers and IDs of every part (read-only).'
+    NavRecApps = 'Our pick of the best apps for each job, like browsers, game launchers, Discord, recording and PC tools, with why and one-click install.'
     NavTools = 'Trusted tools and apps installed in one click from their official sources.'
     NavAbout = 'This page.'
     NavSettings = 'Your key, updates, hotkeys, Discord status, cloud backup, accent color, app size, intro animation and sidebar layout.'
@@ -9194,10 +9594,12 @@ if ($SelfTest) {
     Set-Hotkeys $true; Set-Hotkeys $false
     if ((Get-CloudMessage 'ERR:403') -notmatch 'locked' -or (Get-CloudMessage 'ERR:404') -notmatch 'server' -or (Get-CloudMessage 'ERR:0') -notmatch 'connection' -or (Get-CloudMessage '{"ok":true}')) { throw 'cloud messages' }
     if ([HT.Discord]::Send('{}') -or [HT.Discord]::Connected) { throw 'discord offline' }
+    $lg = $script:LibGames; $script:LibGames = @([pscustomobject]@{ Name = 'CS2'; Launch = 'steam://rungameid/730' }); $da = Get-DiscordArt 'CS2'; $db = Get-DiscordArt ''; $script:LibGames = $lg
+    if ($da.large_image -notmatch '/apps/730/header\.jpg$' -or $da.small_image -ne $DiscordLogo -or $db.large_image -ne $DiscordLogo -or $db.small_image) { throw 'discord art' }
     $AppSettings.HotkeyMap = $null; $h1 = Get-Hotkey 1; if ($h1[0] -ne 3 -or $h1[1] -ne 83 -or (Format-Hotkey 3 83) -ne 'Ctrl+Alt+S' -or (Format-Hotkey 6 0x31) -ne 'Ctrl+Shift+1') { throw "hotkey format: $(Format-Hotkey 3 83)" }
     if (-not (Set-HotkeyFromKey 1 0 0x53) -or (Set-HotkeyFromKey 1 3 71) -notmatch 'Auto Game Mode') { throw 'hotkey rules' }   # only refusals here: a saved key would write settings.json
     $AppSettings.HotkeyMap = @('1|0+117'); if ((Format-Hotkey @(Get-Hotkey 1)[0] @(Get-Hotkey 1)[1]) -ne 'F6') { throw 'hotkey saved' }
-    Show-Hotkeys; if ($ui.HotkeyRows.Children.Count -ne 3 -or $ui.HotkeyRows.Children[0].Children[0].Text -ne 'Stretched res on / off' -or $ui.HotkeyRows.Children[0].Children[1].Content -ne 'F6') { throw 'hotkey rows' }
+    Show-Hotkeys; if ($ui.HotkeyRows.Children.Count -ne $HotkeyActs.Count -or $ui.HotkeyRows.Children[0].Children[0].Text -ne 'Stretched res on / off' -or $ui.HotkeyRows.Children[0].Children[1].Content -ne 'F6') { throw 'hotkey rows' }
     $AppSettings.HotkeyMap = $null
     if ([math]::Abs((Convert-Sens 6.5 'Fortnite (%)' 'CS2') - 1.6412) -gt 0.001 -or [math]::Abs((Get-Cm360 10 'R6 Siege' 800) - 19.95) -gt 0.1) { throw 'sens new games' }
     $fs = New-Object HT.FpsStream; $fs.Feed('Application,ProcessID,MsBetweenPresents', [string[]]@('a.exe,10,16.6', 'a.exe,10,16.6', 'a.exe,10,16.6', 'b.exe,20,8.3', 'b.exe,20,8.3', 'b.exe,20,8.3', 'b.exe,20,8.3', 'b.exe,20,8.3'))
@@ -9220,6 +9622,31 @@ if ($SelfTest) {
     if ($NavPanel.Children[1].Name -ne 'NavSpotify' -or $NavPanel.Children.Count -ne $NavOrig.Count) { throw "nav order: $($NavPanel.Children[1].Name)" }
     $AppSettings.NavOrder = $null; Set-NavOrder; if ($NavPanel.Children[1] -ne $NavOrig[1]) { throw 'nav order reset' }
     Update-Spotify; if (-not $ui.TxtSpState.Text) { throw 'spotify' }; "spotify: $($ui.TxtSpState.Text) $($ui.TxtSpTitle.Text) - $($ui.TxtSpArtist.Text) [$($ui.TxtSpPos.Text)/$($ui.TxtSpLen.Text)] art $([bool]$ui.SpArt.Background)$(if (-not $ui.SpArt.Background -and $ui.TxtSpState.Text -match 'PLAY|PAUSE') { throw 'spotify album art' }) shuffle $($ui.BtnSpShuffle.Visibility) seek $($ui.SlSpPos.IsEnabled) vol $($ui.SpVolRow.Visibility)"
+    if ([HT.Input]::Size -ne $(if ([IntPtr]::Size -eq 8) { 40 } else { 28 })) { throw "input size $([HT.Input]::Size)" }
+    [HT.Input]::Clear(); foreach ($e in @(@('k,17,29,0', 1), @('k,65,30,0', 0), @('k,65,30,0', 0), @('k,65,30,0', 1), @('m,1', 0), @('m,1', 1), @('m,0', 0), @('m,0', 1))) { [HT.Input]::Test($e[0], [bool]$e[1]) }
+    $md = [HT.Input]::StopRecord($true); if ($md -notmatch '^k,65,30,0,0,0;k,65,30,0,1,\d+;m,1,0,\d+;m,1,1,\d+$') { throw "macro record: $md" }   # Ctrl-up with no down, the key repeat and the Stop click are dropped
+    [HT.Input]::Clear(); foreach ($e in @(@('k,65,30,0', 0), @('k,65,30,0', 1), @('k,17,29,0', 0), @('k,82,19,0', 0))) { [HT.Input]::Test($e[0], [bool]$e[1]) }
+    if (([HT.Input]::StopRecord($false) -split ';').Count -ne 2) { throw 'macro trims the stop hotkey' }
+    if ((Get-MacroInfo 'k,65,30,0,0,0;k,65,30,0,1,1500') -ne '1 presses, 1.5 s') { throw "macro info: $(Get-MacroInfo 'k,65,30,0,0,0;k,65,30,0,1,1500')" }
+    $mm = $AppSettings.Macros; $AppSettings.Macros = @('Farm|k,65,30,0,0,0;k,65,30,0,1,100', 'bad'); Show-Macro
+    if ($ui.MacroList.Children.Count -ne 1 -or $ui.ClickBtnRow.Children.Count -ne 3 -or $ui.AfkModeRow.Children.Count -ne 3 -or $ui.TxtMacroSub.Text -notmatch 'Ctrl\+Alt\+R') { throw 'macro page' }
+    $AppSettings.Macros = $mm; [HT.Input]::StopPlay()
+    [HT.Input]::Play('k,135,0,0,0,0;k,135,0,0,1,20', 2, 1, 0); $t0 = Get-Date; while ([HT.Input]::Playing -and ((Get-Date) - $t0).TotalSeconds -lt 3) { Start-Sleep -Milliseconds 20 }; if ([HT.Input]::Playing) { throw 'macro play did not finish' }   # F24: a key no app uses
+    [HT.Input]::Play('k,abc,0,0,0,0', 1, 1, 0); Start-Sleep -Milliseconds 300; if ([HT.Input]::Playing) { throw 'damaged macro' }   # must end quietly, not close the app
+    [HT.Input]::StartClicker(0, 10, 600000); [HT.Input]::StartAfk(0, 3600); if (-not [HT.Input]::Clicking -or -not [HT.Input]::Afk) { throw 'clicker start' }
+    [HT.Input]::StopClicker(); [HT.Input]::StopAfk(); if ([HT.Input]::Clicking -or [HT.Input]::Afk) { throw 'clicker stop' }
+    "hotkeys now: $((@($HotkeyActs.Keys) | ForEach-Object { Get-HkText $_ }) -join ' ')"
+    $lg = $script:LibGames; $script:LibGames = @('Alpha', 'Bravo', 'Charlie', 'Delta' | ForEach-Object { [pscustomobject]@{ Name = $_; Dir = $env:TEMP; Store = 'Steam'; Exe = $null; Launch = 'steam://rungameid/1'; Img = $null } })
+    $g1 = Get-GameOfDay (Get-AllGames); $g2 = Get-GameOfDay (Get-AllGames); $r = Get-GameReco (Get-AllGames) @($g1.Name); Show-Gotd
+    if (-not $g1 -or $g1.Name -ne $g2.Name -or -not $r -or $r.Name -eq $g1.Name -or $ui.GotdRow.Visibility -ne 'Visible' -or -not $ui.GotdTile.Content -or -not $ui.RecoTile.Content) { throw 'game of the day' }
+    "game of the day: $($g1.Name), recommend $($r.Name)"; $script:LibGames = $lg; $script:Reco = $null; Show-Lib
+    Show-RecApps; $na = @($RecApps.Values | ForEach-Object { $_ }).Count
+    if ($ui.AppsList.Children.Count -ne 2 * $RecApps.Count -or @($ui.AppsList.Children | Where-Object { $_ -is [Windows.Controls.Primitives.UniformGrid] } | ForEach-Object { $_.Children.Count } | Measure-Object -Sum).Sum -ne $na) { throw 'recommended apps' }
+    foreach ($c in $RecApps.Keys) { if (@($RecApps[$c] | Where-Object { $_[6] }).Count -ne 1 -or @($RecApps[$c] | Where-Object { $_.Count -lt 7 -or $_[3] -notmatch '^https://' }).Count) { throw "recommended apps data: $c" } }
+    Show-SpOptions; if ($ui.SpSleepRow.Children.Count -ne $SpSleeps.Count -or $ui.SpDuckRow.Children.Count -ne 4) { throw 'spotify options' }
+    $sg = Get-SpSong; $p0 = if (Get-SpSession) { Get-SpPos (Get-SpSession) }; "spotify extra: song '$sg', at $p0, hotkeys $((@($HotkeyActs.Keys) | ForEach-Object { $h = Get-Hotkey $_; Format-Hotkey $h[0] $h[1] }) -join ' ')"
+    if ((Format-Hotkey 3 39) -ne 'Ctrl+Alt+Right') { throw "hotkey arrow: $(Format-Hotkey 3 39)" }
+    $oi = $AppSettings.OvItems; $AppSettings.OvItems = @('Song'); Start-Overlay; Update-Overlay; $ovs = $script:OvText.Text; Stop-Overlay; $AppSettings.OvItems = $oi; "overlay song: '$ovs'"
     if (-not $ui.IntroShadow -or @($ui.IntroLogo.RenderTransform.Children).Count -ne 2 -or -not $ui.IntroLine.RenderTransform -or -not $ui.IntroName.RenderTransform) { throw 'intro parts' }
     $AppSettings.WelcomeSeen = $true; $ui.Intro.Visibility = 'Visible'; Start-Intro; Stop-Intro 0.01; $ui.Intro.Visibility = 'Collapsed'; $script:IntroEnding = $false
     $rc = New-ReportCard; $rc.Measure([Windows.Size]::new(1200, 630)); $rc.Arrange([Windows.Rect]::new(0, 0, 1200, 630)); if ($rc.ActualWidth -ne 1200) { throw 'report card' }
