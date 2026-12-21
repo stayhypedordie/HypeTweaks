@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.32'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.33'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -4001,6 +4001,20 @@ $Xaml = @'
               <Button x:Name="BtnWinUtil" Style="{StaticResource BtnBig}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE768;" FontFamily="{StaticResource Icons}" VerticalAlignment="Center" Margin="0,0,10,0"/><TextBlock Text="Launch"/></StackPanel></Button>
               <Button x:Name="BtnWinUtilWeb" Content="About it" Style="{StaticResource Ghost}" Margin="0,8,0,0"/></StackPanel>
           </Grid></Border>
+          <TextBlock Text="LINK TO MP3 / MP4" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}" Padding="24,20"><StackPanel>
+            <Grid><TextBlock Style="{StaticResource Small}" Margin="0,0,130,0" Text="Paste a link from YouTube, TikTok, X, SoundCloud or most other sites and save it as an MP3 song or MP4 video in your Downloads folder. Uses yt-dlp, a free open-source downloader (one-time install with FFmpeg and Deno, about 250 MB). Only download what you have the right to."/>
+              <ContentControl x:Name="MediaInstall" HorizontalAlignment="Right" VerticalAlignment="Top"/></Grid>
+            <Grid Margin="0,12,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <TextBox x:Name="TxtMediaUrl" Height="34" Padding="10,0" VerticalContentAlignment="Center" ToolTip="Paste a video or song link, e.g. https://www.youtube.com/watch?v=..."/>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="8,0,0,0">
+                <Button x:Name="BtnMp3" Content="MP3" Style="{StaticResource Btn}" MinWidth="80" Margin="0,0,8,0"/>
+                <Button x:Name="BtnMp4" Content="MP4" Style="{StaticResource Btn}" MinWidth="80" Margin="0,0,8,0"/>
+                <Button x:Name="BtnMediaCancel" Content="Cancel" Style="{StaticResource Ghost}" Margin="0,0,8,0" Visibility="Collapsed"/>
+                <Button x:Name="BtnMediaFolder" Content="Open folder" Style="{StaticResource Ghost}" Margin="0"/></StackPanel></Grid>
+            <ProgressBar x:Name="MediaBar" Style="{StaticResource Bar}" Margin="0,12,0,0" Maximum="100" Visibility="Collapsed"/>
+            <TextBlock x:Name="TxtMedia" Style="{StaticResource Small}" Margin="0,8,0,0"/>
+          </StackPanel></Border>
           <TextBlock Text="PC TOOLS" Style="{StaticResource H2}"/>
           <UniformGrid x:Name="ToolGrid" Columns="2" Margin="-5,0,-5,0"/>
           <Grid Margin="0,10,0,4"><TextBlock Text="DOWNLOADS" Style="{StaticResource H2}" Margin="0"/>
@@ -4214,7 +4228,8 @@ $Xaml = @'
 
       <Border x:Name="IntroGlow" Opacity="0" IsHitTestVisible="False"><Border.Background><RadialGradientBrush RadiusX="0.55" RadiusY="0.7"><GradientStop Color="#55FF1F3D" Offset="0"/><GradientStop Color="#18A3001B" Offset="0.45"/><GradientStop Color="#00000000" Offset="1"/></RadialGradientBrush></Border.Background></Border>
 
-      <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+      <StackPanel x:Name="IntroBody" VerticalAlignment="Center" HorizontalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+        <StackPanel.RenderTransform><ScaleTransform/></StackPanel.RenderTransform>
 
         <Border x:Name="IntroLogo" Width="104" Height="104" CornerRadius="28" Background="{StaticResource AccentBrush}" RenderTransformOrigin="0.5,0.5" Opacity="0" HorizontalAlignment="Center">
 
@@ -5837,6 +5852,73 @@ $ui.BtnWinUtil.Add_Click({
     Set-Status 'WinUtil is starting in its own window (it can take a few seconds to appear).'
 })
 $ui.BtnWinUtilWeb.Add_Click({ Start-Process explorer.exe 'https://github.com/ChrisTitusTech/winutil' })
+
+# ---------------------------------------------------------------- link to MP3 / MP4 (yt-dlp from winget, which brings FFmpeg and Deno along)
+$ui.MediaInstall.Content = New-DlButton 'yt-dlp' 'yt-dlp.yt-dlp'
+function Find-YtDlp {   # winget adds its Links folder to the saved PATH, which this already-running process has not seen yet
+    $env:Path = @([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User')) -join ';'
+    (Get-Command yt-dlp.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+}
+function Get-DownloadsDir {
+    $d = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders' -ErrorAction SilentlyContinue).'{374DE290-123F-4565-9164-39C4925E467B}'
+    if ($d) { [Environment]::ExpandEnvironmentVariables($d).TrimEnd('\') } else { Join-Path $env:USERPROFILE 'Downloads' }
+}
+$ui.TxtMedia.Text = "Files save to $(Get-DownloadsDir)"
+function Get-MediaArgs([string]$Url, [string]$Kind, [string]$Dir) {   # $null for anything that is not a plain web link: it goes into a command line
+    if ($Url -notmatch '^https?://[^\s"\\]+$' -or $Dir -match '["]') { return }
+    $fmt = if ($Kind -eq 'mp3') { '-x --audio-format mp3 --audio-quality 0' } else { '-S "vcodec:h264,res,acodec:aac" --merge-output-format mp4 --remux-video mp4' }   # H.264 + AAC plays everywhere
+    "$fmt --encoding utf-8 --embed-metadata --no-playlist --newline --no-colors --progress --print after_move:filepath -P ""$Dir"" -o ""%(title).150B.%(ext)s"" -- $Url"
+}
+$MediaWork = { param($h)
+    $run = { param($a)
+        $psi = New-Object Diagnostics.ProcessStartInfo $h.Exe, $a
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = [Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
+        $p = [Diagnostics.Process]::Start($psi); $h.Proc = $p; $err = $p.StandardError.ReadToEndAsync()
+        while ($null -ne ($l = $p.StandardOutput.ReadLine())) {
+            if ($l -match '^\[download\]\s+([\d.]+)%') { $h.Pct = [double]$Matches[1]; $h.Stage = if ($h.Pct -ge 100) { 'Saving' } else { 'Downloading' } }
+            elseif ($l -match '^([A-Za-z]:|\\\\).+\.(mp3|mp4)$') { $h.File = $l }   # the --print after_move path; \\server shares too
+        }
+        $p.WaitForExit(); @{ Code = $p.ExitCode; Err = $err.Result }
+    }
+    $r = & $run $h.Args
+    if ($r.Code -ne 0 -and -not $h.Cancel -and $r.Err -notmatch 'Unsupported URL|Private video|unavailable|not available|404|Sign in') {   # sites change often: a newer yt-dlp usually fixes it
+        $h.Stage = 'Updating yt-dlp'; [void](& $run '-U'); $h.Pct = 0; $r = & $run $h.Args
+    }
+    "EXIT $($r.Code)`n$(@($r.Err -split "`n" | Where-Object { $_ -match '^ERROR' })[-1])"
+}
+function Start-MediaDownload([string]$Kind) {
+    if ($script:MediaJob) { return }
+    $exe = Find-YtDlp
+    if (-not $exe) { Start-AppInstall $ui.MediaInstall.Content; Set-Status "Installing yt-dlp first (one time). Press $($Kind.ToUpper()) again when it says Installed." ; return }
+    $dir = Get-DownloadsDir; $a = Get-MediaArgs $ui.TxtMediaUrl.Text.Trim() $Kind $dir
+    if (-not $a) { Set-Status 'Paste a full link that starts with https://' $true; return }
+    $script:MediaJob = [hashtable]::Synchronized(@{ Exe = $exe; Args = $a; Pct = 0; Stage = 'Starting'; Kind = $Kind.ToUpper(); Dir = $dir; T0 = Get-Date })
+    $ui.BtnMp3.IsEnabled = $ui.BtnMp4.IsEnabled = $false; $ui.BtnMediaCancel.Visibility = 'Visible'; $ui.MediaBar.Value = 0; $ui.MediaBar.Visibility = 'Visible'
+    $script:MediaTimer.Start()
+    Invoke-Bg $MediaWork $script:MediaJob {
+        param($out)
+        $h = $script:MediaJob; $script:MediaJob = $null; $script:MediaTimer.Stop()
+        $ui.BtnMp3.IsEnabled = $ui.BtnMp4.IsEnabled = $true; $ui.BtnMediaCancel.Visibility = 'Collapsed'; $ui.MediaBar.Visibility = 'Collapsed'
+        if ($h.Cancel) {   # yt-dlp's leftovers: .part / .ytdl and the separate video and audio pieces (title.f137.mp4)
+            Get-ChildItem -LiteralPath $h.Dir -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $h.T0 -and $_.Name -match '\.(part|ytdl)$|\.f\d+\.\w+(\.part)?$' } | Remove-Item -ErrorAction SilentlyContinue
+            $ui.TxtMedia.Text = 'Cancelled.'; Set-Status 'Download cancelled.'
+        }
+        elseif ($out -match '^EXIT 0' -and $h.File -and (Test-Path -LiteralPath $h.File)) {
+            $script:MediaLast = $h.File; $ui.TxtMedia.Text = "Saved: $($h.File)"; $ui.TxtMediaUrl.Text = ''; Set-Status "$($h.Kind) saved to $(Split-Path $h.File)."
+        } else {
+            $why = (($out -split "`n")[1] -replace '^ERROR:\s*(\[[^\]]+\]\s*)?') ; if (-not $why) { $why = 'yt-dlp could not get this link.' }
+            $ui.TxtMedia.Text = "Could not download: $why"; Set-Status "$($h.Kind) failed: $why" $true
+        }
+    }
+}
+$script:MediaTimer = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromMilliseconds(250) }
+$script:MediaTimer.Add_Tick({ $h = $script:MediaJob; if (-not $h) { return }; $ui.MediaBar.Value = $h.Pct; $ui.TxtMedia.Text = "$($h.Stage)... $(if ($h.Stage -eq 'Downloading') { "$([int]$h.Pct)%" })" })
+$ui.BtnMp3.Add_Click({ Start-MediaDownload 'mp3' })
+$ui.BtnMp4.Add_Click({ Start-MediaDownload 'mp4' })
+$ui.TxtMediaUrl.Add_KeyDown({ if ($_.Key -eq 'Return') { Start-MediaDownload 'mp4' } })
+$ui.BtnMediaCancel.Add_Click({ $h = $script:MediaJob; if ($h) { $h.Cancel = $true; if ($h.Proc) { & taskkill.exe /PID $h.Proc.Id /T /F 2>&1 | Out-Null } } })
+$ui.BtnMediaFolder.Add_Click({ if ($script:MediaLast -and (Test-Path -LiteralPath $script:MediaLast)) { Start-Process explorer.exe "/select,""$script:MediaLast""" } else { Start-Process explorer.exe (Get-DownloadsDir) } })
 
 # ---------------------------------------------------------------- license window + settings page
 # Separate window, shown before the app opens; borrows the app's styles, hence DynamicResource.
@@ -7681,7 +7763,7 @@ $ui.BtnStartPageReset.Add_Click({ Set-AppSetting 'StartPage' $null; Show-Customi
 $ui.BtnShowPages.Add_Click({ Set-AppSetting 'HiddenPages' @(); Update-NavHidden; Show-Customize; Set-Status 'Every page is back in the sidebar.' })
 
 # ---------------------------------------------------------------- startup extras: tray alerts, announcement, key-expiry reminder
-$Window.Add_ContentRendered({
+$Window.Add_ContentRendered({ Invoke-AfterIntro {
     if ($SelfTest -or $ScreenshotDir) { return }
     if ($AppSettings.Alerts) { Set-Tray $true }
     Invoke-Bg $AnnWork "https://raw.githubusercontent.com/$UpdateRepo/main/announcement.txt" { param($out) Show-Announcement $out }
@@ -7692,7 +7774,7 @@ $Window.Add_ContentRendered({
             [void](Show-Dialog 'Your key runs out soon' "About $(if ($left.TotalHours -ge 24) { '1 day' } else { "$([int][math]::Ceiling($left.TotalHours)) hour(s)" }) left. Get a new key from the seller before then so the app keeps working." @('OK') 'warn')
         }
     }
-})
+} })
 $Window.Add_Closed({ Stop-Overlay; if ($script:Tray) { $script:Tray.Visible = $false; $script:Tray.Dispose(); $script:Tray = $null } })   # also when quit from the tray while hidden: no ghost icon
 
 # ---------------------------------------------------------------- hardware IDs (read-only)
@@ -9264,6 +9346,11 @@ function New-Anim([double]$From, [double]$To, [double]$At, [double]$Len, $Ease) 
     $a = New-Object Windows.Media.Animation.DoubleAnimation($From, $To, (New-Object Windows.Duration([TimeSpan]::FromSeconds($Len)))); $a.BeginTime = [TimeSpan]::FromSeconds($At)
     if ($Ease) { $a.EasingFunction = $Ease }; $a
 }
+$script:AfterIntro = @()
+function Invoke-AfterIntro([scriptblock]$Do) {   # UI-thread work during the intro freezes its animation, so it waits for the intro to end
+    if ($ui.Intro.Visibility -eq 'Visible' -and -not $script:IntroEnding) { $script:AfterIntro += $Do } else { & $Do }
+}
+function Invoke-IntroQueue { $q = $script:AfterIntro; $script:AfterIntro = @(); foreach ($d in $q) { & $d } }
 function Start-Intro {
     $out = New-Object Windows.Media.Animation.CubicEase -Property @{ EasingMode = 'EaseOut' }; $back = New-Object Windows.Media.Animation.BackEase -Property @{ EasingMode = 'EaseOut'; Amplitude = 0.6 }
     $ui.IntroVer.Text = "v$AppVersion"; $tg = $ui.IntroLogo.RenderTransform.Children
@@ -9275,13 +9362,21 @@ function Start-Intro {
     $ui.IntroName.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim 0 1 0.55 0.45 $out)); $ui.IntroName.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (New-Anim 24 0 0.55 0.55 $out))
     $ui.IntroLine.RenderTransform.BeginAnimation([Windows.Media.ScaleTransform]::ScaleXProperty, (New-Anim 0 1 0.95 0.5 $out))
     $ui.IntroTag.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim 0 1 1.2 0.45 $out)); $ui.IntroVer.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim 0 1 1.2 0.45 $out))
-    $script:IntroTimer = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromSeconds(2.3) }
-    $script:IntroTimer.Add_Tick({ $script:IntroTimer.Stop(); Stop-Intro 0.45 }); $script:IntroTimer.Start()
+    # 1.7 s: the entrance has settled, so startup work runs during the hold instead of adding to it; the fade comes at 2.3 s or right after the work
+    $script:IntroClock = [Diagnostics.Stopwatch]::StartNew()
+    $script:IntroTimer = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromSeconds(1.7) }
+    $script:IntroTimer.Add_Tick({
+        if ($script:AfterIntro.Count) { Invoke-IntroQueue; $this.Interval = [TimeSpan]::FromSeconds([math]::Max(0.1, 2.3 - $script:IntroClock.Elapsed.TotalSeconds)) }
+        else { $this.Stop(); Stop-Intro 0.5 }
+    }); $script:IntroTimer.Start()
 }
 function Stop-Intro([double]$Len) {
     if ($script:IntroTimer) { $script:IntroTimer.Stop() }
     if ($ui.Intro.Visibility -ne 'Visible' -or $script:IntroEnding) { return }; $script:IntroEnding = $true
-    $f = New-Anim 1 0 0 $Len (New-Object Windows.Media.Animation.CubicEase -Property @{ EasingMode = 'EaseIn' })
+    Invoke-IntroQueue   # anything still waiting runs while the logo holds still, not mid-fade
+    $in = New-Object Windows.Media.Animation.CubicEase -Property @{ EasingMode = 'EaseIn' }
+    $z = New-Anim 1 1.06 0 $Len $in; $ui.IntroBody.RenderTransform.BeginAnimation([Windows.Media.ScaleTransform]::ScaleXProperty, $z); $ui.IntroBody.RenderTransform.BeginAnimation([Windows.Media.ScaleTransform]::ScaleYProperty, $z)
+    $f = New-Anim 1 0 0 $Len $in
     $f.Add_Completed({ $ui.Intro.Visibility = 'Collapsed'; Show-Welcome }); $ui.Intro.BeginAnimation([Windows.UIElement]::OpacityProperty, $f)
 }
 function Show-Welcome {   # first start only
@@ -9531,6 +9626,8 @@ $ui.BtnBoostHigh.Add_Click({ Add-BoostFromUi 3 })
 $ui.BtnBoostAbove.Add_Click({ Add-BoostFromUi 6 })
 
 $Window.Add_ContentRendered({
+    if ($ui.Intro.Visibility -eq 'Visible') { Start-Intro }
+    Invoke-AfterIntro {
     Update-Score
     try { Show-SystemInfo } catch { Set-Status "Could not read all system info: $($_.Exception.Message)" $true }
     $script:SensorPS = [powershell]::Create().AddScript($SensorWork.ToString()).AddArgument($Sensors)
@@ -9541,12 +9638,13 @@ $Window.Add_ContentRendered({
         $script:RestoreRunning = $true
         Invoke-Bg $RestoreWork @{ SkipIfRecent = $true } { param($out) $script:RestoreRunning = $false; Show-RestoreResult $out }
     } else { $ui.TxtSafety.Text = 'Safety: daily restore point is off (Settings). Tweak backups and Undo still work.' }
-    if ($ui.Intro.Visibility -eq 'Visible') { Start-Intro } elseif (-not $SelfTest -and -not $ScreenshotDir) { Show-Welcome }
+    if ($ui.Intro.Visibility -ne 'Visible' -and -not $SelfTest -and -not $ScreenshotDir) { Show-Welcome }   # with the intro, its fade shows it
     if (-not $ScreenshotDir) { $GameTimer.Start(); if ($null -eq $script:LibGames) { Start-LibScan }; Set-Hotkeys ($AppSettings.Hotkeys -ne $false); $DiscordTimer.Start(); Update-Discord; if ($AppSettings.EqOn) { $why = Start-EqEngine; if ($why) { Set-Status "EQ: $why" $true } } }
     if (-not $ScreenshotDir -and $AppSettings.StartPage -and $ui["$($AppSettings.StartPage)"] -and "$($AppSettings.StartPage)" -ne 'NavDash') { $ui["$($AppSettings.StartPage)"].IsChecked = $true }
     if ("$(Get-Content $UpdTriedFile -ErrorAction SilentlyContinue)".Trim() -eq "v$AppVersion") { Remove-Item $UpdTriedFile -ErrorAction SilentlyContinue; Set-Status "Updated to v$AppVersion. See what's new under Settings > All releases." }
     if (-not $ScreenshotDir -and $AppSettings.AutoUpdate) { Start-AppUpdCheck }
     if (-not $ScreenshotDir -and -not (Test-ColorDefault $script:ColorKept)) { Set-ScreenColor $script:ColorKept }
+    }
 })
 $Window.Add_Closed({ $LiveTimer.Stop(); $Sensors.Run = $false; if ($script:Keep) { & $script:Keep.Revert } })
 
@@ -9877,6 +9975,9 @@ if ($SelfTest) {
     $nic = ($Tweaks | Where-Object Id -eq 'ethintmod'); [void](Test-Tweak $nic)
     if ($ui.ToolGrid.Children.Count -ne $ToolLinks.Count -or $ui.DlList.Children.Count -ne 2 * $Downloads.Count) { throw 'tool links missing' }
     if (@($script:DlButtons | Where-Object { $_.Tag.Id -notmatch '^[\w.+-]+$' }).Count) { throw 'bad winget id' }   # ids go into a command line
+    foreach ($bad in 'https://x.com/a" --exec calc', 'https://x.com/a\', 'file:///C:/x', 'notaurl', 'https://a b') { if (Get-MediaArgs $bad 'mp3' 'C:\D') { throw "media link let through: $bad" } }
+    $ma = Get-MediaArgs 'https://www.youtube.com/watch?v=jNQXAC9IVRw&t=1' 'mp4' 'C:\D'; if ($ma -notmatch '-P "C:\\D" .* -- https://www\.youtube\.com/watch\?v=jNQXAC9IVRw&t=1$' -or $ma -notmatch 'merge-output-format mp4' -or $ma -notmatch '--encoding utf-8' -or (Get-MediaArgs 'https://a.b/c' 'mp3' 'C:\D') -notmatch '^-x --audio-format mp3 ') { throw "media args: $ma" }
+    if (-not (Test-Path (Get-DownloadsDir)) -or $ui.MediaInstall.Content.Tag.Id -ne 'yt-dlp.yt-dlp') { throw 'media tool' }; "media: yt-dlp at '$(Find-YtDlp)'"
     "new pages: $($hz[0]) of $($hz[1]) Hz, $($apps.Count) installed apps, $(@(Get-NicMatches $nic).Count) ethernet match(es), $(@($PadRegs).Count / 3) usb controller(s), $(@($BtRegs).Count / 3) bluetooth adapter(s), usb3 link power $(Get-PowerSetting '2a737441-1930-4402-8d77-b2bebba308a3' 'd4e98f31-5ffe-4ce1-be31-1b38b384c009')"
     if ($Cards.Count -ne $Tweaks.Count) { throw 'card count mismatch' }
     # 1.4: startup flags, task list, system details, screen color, display modes, profiles, controller
@@ -10193,8 +10294,9 @@ if ($SelfTest) {
     $sg = Get-SpSong; $p0 = if (Get-SpSession) { Get-SpPos (Get-SpSession) }; "spotify extra: song '$sg', at $p0, hotkeys $((@($HotkeyActs.Keys) | ForEach-Object { $h = Get-Hotkey $_; Format-Hotkey $h[0] $h[1] }) -join ' ')"
     if ((Format-Hotkey 3 39) -ne 'Ctrl+Alt+Right') { throw "hotkey arrow: $(Format-Hotkey 3 39)" }
     $oi = $AppSettings.OvItems; $AppSettings.OvItems = @('Song'); Start-Overlay; Update-Overlay; $ovs = $script:OvText.Text; Stop-Overlay; $AppSettings.OvItems = $oi; "overlay song: '$ovs'"
-    if (-not $ui.IntroShadow -or @($ui.IntroLogo.RenderTransform.Children).Count -ne 2 -or -not $ui.IntroLine.RenderTransform -or -not $ui.IntroName.RenderTransform) { throw 'intro parts' }
-    $AppSettings.WelcomeSeen = $true; $ui.Intro.Visibility = 'Visible'; Start-Intro; Stop-Intro 0.01; $ui.Intro.Visibility = 'Collapsed'; $script:IntroEnding = $false
+    if (-not $ui.IntroShadow -or @($ui.IntroLogo.RenderTransform.Children).Count -ne 2 -or -not $ui.IntroLine.RenderTransform -or -not $ui.IntroName.RenderTransform -or $ui.IntroBody.RenderTransform -isnot [Windows.Media.ScaleTransform]) { throw 'intro parts' }
+    $AppSettings.WelcomeSeen = $true; $ui.Intro.Visibility = 'Visible'; Start-Intro; $script:IntroQ = 0; Invoke-AfterIntro { $script:IntroQ++ }; if ($script:IntroQ) { throw 'intro queue ran early' }
+    Stop-Intro 0.01; if ($script:IntroQ -ne 1) { throw "intro queue ran $($script:IntroQ) times" }; $ui.Intro.Visibility = 'Collapsed'; $script:IntroEnding = $false
     $rc = New-ReportCard; $rc.Measure([Windows.Size]::new(1200, 630)); $rc.Arrange([Windows.Rect]::new(0, 0, 1200, 630)); if ($rc.ActualWidth -ne 1200) { throw 'report card' }
     Show-GamePing (& $GamePingWork ([ordered]@{ 'US East (Virginia)' = 'us-east-1'; 'Europe (Frankfurt)' = 'eu-central-1' })); if ($ui.GamePingList.Children.Count -ne 2 -or $ui.GamePingList.Children[0].Children[2].Text -notmatch '^\d+ ms$') { throw 'game ping' }
     $fk = Join-Path $env:TEMP 'ht-fake-pm.exe'; [IO.File]::WriteAllBytes($fk, [byte[]](0x4D, 0x5A, 1, 2, 3))
@@ -10204,7 +10306,8 @@ if ($SelfTest) {
     try { [IO.File]::WriteAllText($fk, 'swap'); throw 'not locked' } catch [IO.IOException] { } finally { $l.Close() }; Remove-Item $fk
     Show-Specs; $sp = @($script:SpecParts)   # read-only: the self-test never renames anything
     if (-not ($sp | Where-Object { $_.S -eq 'Processor' -and $_.N }) -or $ui.SpecsList.Children.Count -lt 1 -or @($script:SpecBoxes).Count -ne $sp.Count -or @($sp | Where-Object { $_.O -and -not (Test-Path $_.K) }).Count -or -not ($sp | Where-Object S -eq 'Model')) { throw "spec names: $($sp.Count)" }
-    $g0 = @($sp | Where-Object S -eq 'Graphics card')[0]; if ($GpuName -and $g0 -and $g0.N -ne $GpuName) { throw "main gpu not first: $($g0.N)" }
+    $g0 = @($sp | Where-Object S -eq 'Graphics card')[0]; $mainId = (Get-CimInstance Win32_VideoController | Where-Object Name -eq "$GpuName" | Select-Object -First 1).PNPDeviceID   # by device, so a LARP-renamed card still counts
+    if ($mainId -and $g0 -and -not $g0.K.EndsWith("\$mainId", 'OrdinalIgnoreCase')) { throw "main gpu not first: $($g0.N) ($($g0.K))" }
     Set-SpecBuild 'Trash PC'; if (@($script:SpecBoxes | Where-Object { $_.Tag.S -eq 'Processor' })[0].Text -notlike '*Celeron*') { throw 'whole pc preset' }; Show-Specs   # fills boxes only, never applies
     $keep = $AppSettings.SpecOrig; $AppSettings.SpecOrig = [pscustomobject]@{ "$SpecCpuKey|ProcessorNameString" = 'Real Chip 8-Core Processor  ' }
     $rc = Get-RealCpu 'Fake 9950X3D'; $AppSettings.SpecOrig = $null; $rn = Get-RealCpu 'Same Chip'; $AppSettings.SpecOrig = $keep
@@ -10251,7 +10354,7 @@ if (-not $ScreenshotDir) {
     if (-not $note -and -not $AppUser) { $note = 'Log in once more: enter your Discord username with your key.' }
     if ($note -and -not (Request-License $note)) { exit }
     $script:LockState = 'ok'
-    $Window.Add_ContentRendered({ Update-LicenseOnline; $LicenseTimer.Start() })
+    $Window.Add_ContentRendered({ Invoke-AfterIntro { Update-LicenseOnline; $LicenseTimer.Start() } })
 }
 
 if ($ScreenshotDir) {
