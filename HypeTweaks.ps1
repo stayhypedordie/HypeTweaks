@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.29'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.30'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -7674,7 +7674,7 @@ $Window.Add_ContentRendered({
         }
     }
 })
-$Window.Add_Closed({ Stop-Overlay; Set-Tray $false })
+$Window.Add_Closed({ Stop-Overlay; if ($script:Tray) { $script:Tray.Visible = $false; $script:Tray.Dispose(); $script:Tray = $null } })   # also when quit from the tray while hidden: no ghost icon
 
 # ---------------------------------------------------------------- hardware IDs (read-only)
 $HwidWork = {
@@ -8066,7 +8066,7 @@ $ui.BtnClose.Add_Click({   # X hides to the tray icon by the clock; quit from it
     Set-Tray $true; $Window.Hide()
     if (-not $AppSettings.TrayTold) { Set-AppSetting 'TrayTold' $true; if ($script:Tray) { $script:Tray.ShowBalloonTip(4000, $AppName, 'Still running here. Click the icon to open it, right-click > Quit to close it.', [System.Windows.Forms.ToolTipIcon]::None) } }
 })
-$ui.BtnClose.ToolTip = 'Minimize (to quit: right-click the taskbar icon > Close window)'
+$ui.BtnClose.ToolTip = 'Hide to the tray (to quit: right-click the Hype Tweaks icon by the clock > Quit)'
 if ($Minimized) { $Window.WindowState = 'Minimized' }
 $Window.Add_StateChanged({ $ui.Root.Margin = New-Object Windows.Thickness($(if ($Window.WindowState -eq 'Maximized') { 7 } else { 0 })) })
 
@@ -10152,4 +10152,6 @@ if ($ScreenshotDir) {
     $Window.Add_ContentRendered({ $st.Start() })
 }
 
-[void]$Window.ShowDialog()
+# Show + Dispatcher.Run, not ShowDialog: hiding a dialog window (X = to the tray) would end ShowDialog and strand the process
+$Window.Add_Closed({ $Window.Dispatcher.InvokeShutdown() })
+$Window.Show(); [Windows.Threading.Dispatcher]::Run()
