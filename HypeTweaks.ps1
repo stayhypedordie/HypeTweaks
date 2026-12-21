@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.18'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.20'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -316,7 +316,7 @@ public static int CurrentFixed() { var d = new DevMode(); d.Size = (short)Marsha
 Add-Type -Namespace HT -Name Native -ErrorAction SilentlyContinue -MemberDefinition $NativeSrc   # kept in a variable: the color keeper reuses it
 
 # Task Manager rows: updated in place so the list does not flicker or lose its scroll position
-Add-Type -ReferencedAssemblies PresentationFramework, PresentationCore, WindowsBase, System.Xaml -ErrorAction SilentlyContinue -TypeDefinition @'
+Add-Type -ReferencedAssemblies PresentationFramework, PresentationCore, WindowsBase, System.Xaml, System.Core -ErrorAction SilentlyContinue -TypeDefinition @'
 using System.Runtime.InteropServices; using System; using System.Collections.Generic; using System.Collections.ObjectModel; using System.ComponentModel; using System.Diagnostics; using System.Windows.Data;
 using System.Globalization; using System.Text.RegularExpressions;
 namespace HT {
@@ -324,7 +324,8 @@ namespace HT {
 public static class Theme {
     public static Dictionary<string, string> Map = new Dictionary<string, string>();
     public static string Apply(string s) { if (s == null || Map.Count == 0) return s; foreach (var kv in Map) s = Regex.Replace(s, Regex.Escape(kv.Key), kv.Value, RegexOptions.IgnoreCase); return s; }
-    public static object Parse(string s) { return System.Windows.Markup.XamlReader.Parse(Apply(s)); }
+    // control characters (a NUL from a registry name, say) make XAML throw; they are never meant to be shown, so drop them here for every caller
+    public static object Parse(string s) { return System.Windows.Markup.XamlReader.Parse(Apply(System.Text.RegularExpressions.Regex.Replace(s, "[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F]", ""))); }
 }
 // mouse polling rate: every report the mouse sends arrives as one WM_INPUT once the window registers for raw mouse input
 public static class RawMouse {
@@ -339,6 +340,50 @@ public static class RawMouse {
         return RegisterRawInputDevices(new[] { new RID { Page = 1, Usage = 2, Flags = 0x100, Target = h } }, 1, (uint)Marshal.SizeOf(typeof(RID)));   // INPUTSINK: counts even when another window has focus
     }
     public static void Stop() { RegisterRawInputDevices(new[] { new RID { Page = 1, Usage = 2, Flags = 1, Target = IntPtr.Zero } }, 1, (uint)Marshal.SizeOf(typeof(RID))); }   // REMOVE
+}
+// global hotkeys (work inside games): Pressed fires on the UI thread with the hotkey's id
+public static class Hotkeys {
+    [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
+    [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
+    public static event Action<int> Pressed;
+    static IntPtr hwnd; static System.Windows.Interop.HwndSource src;
+    static IntPtr Hook(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) { if (msg == 0x0312 && Pressed != null) { Pressed(w.ToInt32()); handled = true; } return IntPtr.Zero; }
+    public static bool Add(System.Windows.Window win, int id, uint mods, uint vk) {
+        hwnd = new System.Windows.Interop.WindowInteropHelper(win).EnsureHandle();
+        if (src == null) { src = System.Windows.Interop.HwndSource.FromHwnd(hwnd); src.AddHook(Hook); }
+        return RegisterHotKey(hwnd, id, mods | 0x4000, vk);   // NOREPEAT
+    }
+    public static void Remove(int id) { UnregisterHotKey(hwnd, id); }
+}
+// Discord Rich Presence over Discord's local pipe: frames of [op int32][length int32][utf-8 json]
+public static class Discord {
+    static volatile System.IO.Pipes.NamedPipeClientStream pipe;
+    public static bool Connected { get { return pipe != null && pipe.IsConnected; } }
+    static void Frame(int op, string json) {
+        byte[] b = System.Text.Encoding.UTF8.GetBytes(json), f = new byte[8 + b.Length];
+        BitConverter.GetBytes(op).CopyTo(f, 0); BitConverter.GetBytes(b.Length).CopyTo(f, 4); b.CopyTo(f, 8);
+        pipe.Write(f, 0, f.Length); pipe.Flush();
+    }
+    static void Drain() {   // Discord answers every frame; read and drop the answers so the pipe never fills up
+        var buf = new byte[4096];
+        System.Threading.Tasks.Task.Run(() => { try { while (pipe != null && pipe.Read(buf, 0, buf.Length) > 0) { } } catch { } });
+    }
+    static volatile bool busy;
+    public static void Start(string appId) {   // connects in the background (Connected turns true), so a closed Discord never freezes the window
+        if (busy) return; busy = true; Close();
+        System.Threading.Tasks.Task.Run(() => {
+            for (int i = 0; i < 10 && pipe == null; i++) {
+                try {
+                    var p = new System.IO.Pipes.NamedPipeClientStream(".", "discord-ipc-" + i, System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous);
+                    p.Connect(300); pipe = p;
+                    Frame(0, "{\"v\":1,\"client_id\":\"" + appId + "\"}"); Drain();
+                } catch { Close(); }
+            }
+            busy = false;
+        });
+    }
+    public static bool Send(string json) { try { if (!Connected) return false; Frame(1, json); return true; } catch { Close(); return false; } }
+    public static void Close() { try { if (pipe != null) pipe.Dispose(); } catch { } pipe = null; }
 }
 // Live frame rate from PresentMon's CSV on stdout: per process, the frames of the last second (from their frame times,
 // so output buffering cannot skew it)
@@ -2197,9 +2242,9 @@ $Xaml = @'
     <Grid.ColumnDefinitions><ColumnDefinition Width="236"/><ColumnDefinition/></Grid.ColumnDefinitions>
     <Grid.RowDefinitions><RowDefinition Height="48"/><RowDefinition/><RowDefinition Height="34"/></Grid.RowDefinitions>
 
-    <Border Grid.ColumnSpan="2" Grid.RowSpan="3" IsHitTestVisible="False"><Border.Background><RadialGradientBrush Center="1,0" GradientOrigin="1,0" RadiusX="0.8" RadiusY="1"><GradientStop Color="#1CFF1F3D" Offset="0"/><GradientStop Color="#06FF1F3D" Offset="0.45"/><GradientStop Color="#00FF1F3D" Offset="1"/></RadialGradientBrush></Border.Background></Border>
-    <Border Grid.ColumnSpan="2" Grid.RowSpan="3" IsHitTestVisible="False"><Border.Background><RadialGradientBrush Center="0.15,1" GradientOrigin="0.15,1" RadiusX="0.7" RadiusY="0.8"><GradientStop Color="#10B0001C" Offset="0"/><GradientStop Color="#00B0001C" Offset="1"/></RadialGradientBrush></Border.Background></Border>
-    <Border Grid.ColumnSpan="2" Grid.RowSpan="3" IsHitTestVisible="False" Opacity="0.06">
+    <Border x:Name="FxGlow1" Grid.ColumnSpan="2" Grid.RowSpan="3" IsHitTestVisible="False"><Border.Background><RadialGradientBrush Center="1,0" GradientOrigin="1,0" RadiusX="0.8" RadiusY="1"><GradientStop Color="#1CFF1F3D" Offset="0"/><GradientStop Color="#06FF1F3D" Offset="0.45"/><GradientStop Color="#00FF1F3D" Offset="1"/></RadialGradientBrush></Border.Background></Border>
+    <Border x:Name="FxGlow2" Grid.ColumnSpan="2" Grid.RowSpan="3" IsHitTestVisible="False"><Border.Background><RadialGradientBrush Center="0.15,1" GradientOrigin="0.15,1" RadiusX="0.7" RadiusY="0.8"><GradientStop Color="#10B0001C" Offset="0"/><GradientStop Color="#00B0001C" Offset="1"/></RadialGradientBrush></Border.Background></Border>
+    <Border x:Name="FxGrid" Grid.ColumnSpan="2" Grid.RowSpan="3" IsHitTestVisible="False" Opacity="0.06">
       <Border.Background><DrawingBrush TileMode="Tile" Viewport="0,0,44,44" ViewportUnits="Absolute"><DrawingBrush.Drawing>
         <GeometryDrawing Geometry="M0,0 L44,0 M0,0 L0,44"><GeometryDrawing.Pen><Pen Brush="White" Thickness="1"/></GeometryDrawing.Pen></GeometryDrawing></DrawingBrush.Drawing></DrawingBrush></Border.Background>
       <Border.OpacityMask><RadialGradientBrush Center="1,0" GradientOrigin="1,0" RadiusX="1" RadiusY="1.3"><GradientStop Color="#FF000000" Offset="0"/><GradientStop Color="#00000000" Offset="1"/></RadialGradientBrush></Border.OpacityMask></Border>
@@ -2452,6 +2497,17 @@ $Xaml = @'
               <TextBlock x:Name="TxtMPollNote" Style="{StaticResource Small}" Text="Press Start, then move your mouse fast in circles for 5 seconds. Shows the real report rate your mouse sends (125 to 8000 Hz)."/>
               <ProgressBar x:Name="BarMPoll" Style="{StaticResource Bar}" Maximum="6" Margin="0,10,0,0"/></StackPanel>
             <Button x:Name="BtnMPoll" Content="Start (5 s)" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid></Border>
+          <Border Style="{StaticResource Card}" Margin="0,0,0,10" Padding="22,18"><StackPanel>
+            <TextBlock Text="SENSITIVITY CONVERTER" Style="{StaticResource Label}"/>
+            <TextBlock Style="{StaticResource Small}" Margin="0,4,0,10" Text="Keep the same aim in every game: the same mouse movement turns you the same amount (cm/360)."/>
+            <TextBlock Text="FROM" Style="{StaticResource Label}" Margin="0,0,0,6"/><WrapPanel x:Name="SensFrom"/>
+            <StackPanel Orientation="Horizontal" Margin="0,4,0,10">
+              <TextBlock Text="Sensitivity" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBox x:Name="TxtSens" Width="90" Text="0.4" Margin="0,0,18,0"/>
+              <TextBlock Text="Mouse DPI" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBox x:Name="TxtDpi" Width="90" Text="800"/></StackPanel>
+            <TextBlock Text="TO" Style="{StaticResource Label}" Margin="0,0,0,6"/><WrapPanel x:Name="SensTo"/>
+            <TextBlock x:Name="TxtSensOut" FontSize="22" FontWeight="SemiBold" Foreground="White" Margin="0,6,0,0" TextWrapping="Wrap"/>
+            <TextBlock x:Name="TxtSensSub" Style="{StaticResource Small}"/>
+          </StackPanel></Border>
           <Border Style="{StaticResource Card}" Margin="0,12,0,10" Padding="22,18"><Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <Border Width="56" Height="56" CornerRadius="14" Background="#1E1E22" Margin="0,0,18,0" VerticalAlignment="Top" Effect="{StaticResource Glow}"><TextBlock Text="&#xE962;" FontFamily="{StaticResource Icons}" FontSize="24" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
@@ -2479,6 +2535,12 @@ $Xaml = @'
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,200,0"><TextBlock Text="Keyboard" Style="{StaticResource H1}"/>
             <TextBlock Text="Faster key repeat with Filter Keys, and no popups or shortcuts that pull you out of a game." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnRecKeys" Tag="Keys" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
+          <TextBlock Text="KEY TESTER" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}" Padding="22,18"><StackPanel>
+            <Grid><TextBlock x:Name="TxtKeyTest" Style="{StaticResource Small}" Margin="0,0,180,0" VerticalAlignment="Center" Text="Checks every key works and catches chatter: a worn switch that types twice from one press. Press Start, then press each key once, slowly."/>
+              <Button x:Name="BtnKeyTest" Content="Start" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
+            <WrapPanel x:Name="KeyChips" Margin="0,10,0,0"/>
+          </StackPanel></Border>
           <TextBlock Text="FILTER KEYS" Style="{StaticResource H2}"/>
           <Border Style="{StaticResource Card}" Padding="22,18"><StackPanel>
             <TextBlock x:Name="TxtFk" FontSize="18" FontWeight="SemiBold" Foreground="White"/>
@@ -2925,7 +2987,15 @@ $Xaml = @'
           <Grid Margin="0,6,0,10"><TextBox x:Name="TxtLibFind" Padding="36,8,10,8"/>
             <TextBlock Text="&#xE721;" FontFamily="{StaticResource Icons}" Foreground="#7E7E86" VerticalAlignment="Center" Margin="13,0,0,0" IsHitTestVisible="False"/>
             <TextBlock x:Name="TxtLibFindHint" Text="Search your games" Foreground="#5A5A62" VerticalAlignment="Center" Margin="37,0,0,0" IsHitTestVisible="False"/></Grid>
+          <TextBlock Text="LAUNCHERS" Style="{StaticResource H2}" Margin="2,4,0,8"/>
+          <WrapPanel x:Name="LauncherRow" Margin="-4,0"/>
+          <Grid Margin="0,0,0,0"><TextBlock Text="YOUR GAMES" Style="{StaticResource H2}"/>
+            <Button x:Name="BtnAddGame" Content="+ Add a game" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,0,8" Padding="12,6" ToolTip="Add any game or program that the scan did not find: an .exe or a shortcut"/></Grid>
           <WrapPanel x:Name="LibHub" Margin="-6,0"/>
+          <Grid><TextBlock Text="RECENT SCREENSHOTS &amp; CLIPS" Style="{StaticResource H2}" Margin="0,18,0,10"/>
+            <Button x:Name="BtnCapRefresh" Content="Refresh" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,0,8" Padding="12,6"/></Grid>
+          <TextBlock x:Name="TxtCaps" Style="{StaticResource Small}" Margin="2,0,0,8"/>
+          <WrapPanel x:Name="CapList" Margin="-4,0"/>
           <TextBlock Text="AUTO GAME MODE" Style="{StaticResource H2}" Margin="0,18,0,10"/>
           <Border Style="{StaticResource Card}" Padding="22,18"><StackPanel>
             <Grid><StackPanel Margin="0,0,70,0"><TextBlock Text="Turn on Game Mode when a game starts" FontWeight="SemiBold"/>
@@ -3246,6 +3316,11 @@ $Xaml = @'
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,200,0"><TextBlock Text="Display" Style="{StaticResource H1}"/>
             <TextBlock Text="Monitor and frame presentation settings for smoother motion and lower display latency." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnRecDisplay" Tag="Display" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
+          <Border Style="{StaticResource Card}" Margin="0,12,0,0" Padding="22,18"><Grid>
+            <StackPanel Margin="0,0,330,0"><TextBlock Text="SCREEN TESTS" Style="{StaticResource Label}"/>
+              <TextBlock Style="{StaticResource Small}" Margin="0,4,0,0" Text="Dead pixel test: full-screen colors; click or press a key for the next color, Esc to stop. Look for dots that stay one color. Motion test: blur and ghosting at your real refresh rate (opens TestUFO in your browser)."/></StackPanel>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+              <Button x:Name="BtnDeadPx" Content="Dead pixel test" Style="{StaticResource Btn}"/><Button x:Name="BtnUfo" Content="Motion test" Style="{StaticResource Ghost}" Margin="0"/></StackPanel></Grid></Border>
           <Border Style="{StaticResource Card}" Margin="0,12,0,10" Padding="22,18"><Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <Border Width="56" Height="56" CornerRadius="14" Background="#1E1E22" Margin="0,0,18,0"><TextBlock Text="&#xE7F8;" FontFamily="{StaticResource Icons}" FontSize="24" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
@@ -3533,6 +3608,44 @@ $Xaml = @'
               <StackPanel Orientation="Horizontal" Margin="0,10,0,0"><Button x:Name="BtnCodeCopy" Content="Copy my code" Style="{StaticResource Btn}"/><Button x:Name="BtnCodePaste" Content="Paste a code" Style="{StaticResource Ghost}" Margin="0"/></StackPanel></StackPanel></Border>
           </UniformGrid>
 
+          <TextBlock Text="HOTKEYS, DISCORD &amp; BACKUP" Style="{StaticResource H2}"/>
+          <UniformGrid Columns="2" Margin="-5,0">
+            <Border Style="{StaticResource Card}" Margin="5,0,5,10"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <StackPanel Margin="0,0,12,0"><TextBlock Text="Hotkeys (work in games)" FontWeight="SemiBold"/>
+                <TextBlock x:Name="TxtHotkeys" Style="{StaticResource Small}" TextWrapping="Wrap" Text="Ctrl+Alt+S: stretched res on / off.  Ctrl+Alt+G: Auto Game Mode on / off.  Ctrl+Alt+O: FPS overlay on / off."/></StackPanel>
+              <ToggleButton x:Name="SwHotkeys" Grid.Column="1" Style="{StaticResource Switch}" VerticalAlignment="Center"/></Grid></Border>
+            <Border Style="{StaticResource Card}" Margin="5,0,5,10"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <StackPanel Margin="0,0,12,0"><TextBlock Text="Discord status" FontWeight="SemiBold"/>
+                <TextBlock x:Name="TxtDiscord" Style="{StaticResource Small}" TextWrapping="Wrap" Text="Shows what you play and your optimization score on your Discord profile. Discord must be open on this PC."/></StackPanel>
+              <ToggleButton x:Name="SwDiscord" Grid.Column="1" Style="{StaticResource Switch}" VerticalAlignment="Center"/></Grid></Border>
+            <Border Style="{StaticResource Card}" Margin="5,0,5,10"><StackPanel>
+              <TextBlock Text="Cloud backup" FontWeight="SemiBold"/>
+              <TextBlock x:Name="TxtCloud" Style="{StaticResource Small}" TextWrapping="Wrap" Text="Saves your tweaks and Hype Tweaks settings online with your key, so a Windows reinstall gets everything back."/>
+              <StackPanel Orientation="Horizontal" Margin="0,10,0,0"><Button x:Name="BtnCloudPut" Content="Back up now" Style="{StaticResource Btn}"/><Button x:Name="BtnCloudGet" Content="Restore" Style="{StaticResource Ghost}" Margin="0"/></StackPanel></StackPanel></Border>
+          </UniformGrid>
+          <TextBlock Text="CUSTOMIZE" Style="{StaticResource H2}"/>
+          <UniformGrid Columns="2" Margin="-5,0">
+            <Border Style="{StaticResource Card}" Margin="5,0,5,10"><StackPanel>
+              <TextBlock Text="App size" FontWeight="SemiBold"/><TextBlock Text="Makes everything bigger or smaller. Applies right away." Style="{StaticResource Small}"/>
+              <WrapPanel x:Name="ScaleRow" Margin="0,10,0,0"/></StackPanel></Border>
+            <Border Style="{StaticResource Card}" Margin="5,0,5,10"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <StackPanel Margin="0,0,12,0"><TextBlock Text="Background effects" FontWeight="SemiBold"/><TextBlock Text="The glow and grid behind the pages. Turn off for a plain black background." Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
+              <ToggleButton x:Name="SwFx" Grid.Column="1" Style="{StaticResource Switch}" VerticalAlignment="Center"/></Grid></Border>
+            <Border Style="{StaticResource Card}" Margin="5,0,5,10"><StackPanel>
+              <TextBlock Text="Your own color" FontWeight="SemiBold"/><TextBlock Text="Any color as a hex code, like #00E5FF. Used after a restart of the app." Style="{StaticResource Small}"/>
+              <StackPanel Orientation="Horizontal" Margin="0,10,0,0"><Border x:Name="HexPreview" Width="34" Height="34" CornerRadius="17" Background="#FF2E4A" Margin="0,0,10,0"/>
+                <TextBox x:Name="TxtHex" Width="120" Margin="0,0,8,0" Text="#FF2E4A"/><Button x:Name="BtnHex" Content="Use color" Style="{StaticResource Btn}" Margin="0"/></StackPanel></StackPanel></Border>
+            <Border Style="{StaticResource Card}" Margin="5,0,5,10"><StackPanel>
+              <TextBlock Text="Game Hub tiles" FontWeight="SemiBold"/><TextBlock Text="How big your games show in the Game Hub." Style="{StaticResource Small}"/>
+              <WrapPanel x:Name="TileRow" Margin="0,10,0,0"/></StackPanel></Border>
+            <Border Style="{StaticResource Card}" Margin="5,0,5,10"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <StackPanel Margin="0,0,12,0"><TextBlock Text="Start page" FontWeight="SemiBold"/><TextBlock x:Name="TxtStartPage" Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
+              <Button x:Name="BtnStartPageReset" Grid.Column="1" Content="Dashboard" Style="{StaticResource Ghost}" VerticalAlignment="Center" Margin="0"/></Grid></Border>
+            <Border Style="{StaticResource Card}" Margin="5,0,5,10"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <StackPanel Margin="0,0,12,0"><TextBlock Text="Hidden pages" FontWeight="SemiBold"/><TextBlock x:Name="TxtHiddenPages" Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
+              <Button x:Name="BtnShowPages" Grid.Column="1" Content="Show all" Style="{StaticResource Ghost}" VerticalAlignment="Center" Margin="0"/></Grid></Border>
+          </UniformGrid>
+
           <Grid><TextBlock Text="CONFIGS" Style="{StaticResource H2}"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,0,8">
               <Button x:Name="BtnCfgImport" Content="Import file" Style="{StaticResource Ghost}" Padding="12,6"/>
@@ -3639,7 +3752,16 @@ $Accents = [ordered]@{ Red = $null
 $AccentKeys = 'FF2E4A', 'FF4A62', 'FF1F3D', '3A0D14', '2A1015', 'FF7A8C', 'A3001B', 'B0001C', 'C81E3A', '2A0A10', 'FFB3BC'   # the red family (errors keep their own red)
 $acc = try { "$((Get-Content (Join-Path $DataDir 'settings.json') -Raw -ErrorAction Stop | ConvertFrom-Json).Accent)" } catch { '' }
 [HT.Theme]::Map.Clear()
-if ($acc -and $Accents[$acc]) { for ($i = 0; $i -lt $AccentKeys.Count; $i++) { [HT.Theme]::Map[$AccentKeys[$i]] = $Accents[$acc][$i] } }
+# a custom color: the 11 shades of the red family, made from one hex color by mixing toward white (+) or black (-)
+function Get-AccentFamily([string]$Hex) {
+    if ($Hex -notmatch '^#?([0-9A-Fa-f]{6})$') { return $null }
+    $c = [Convert]::ToInt32($Matches[1], 16); $rgb = @((($c -shr 16) -band 255), (($c -shr 8) -band 255), ($c -band 255))
+    foreach ($t in 0, 0.15, -0.05, -0.77, -0.83, 0.35, -0.36, -0.31, -0.2, -0.84, 0.65) {
+        -join ($rgb | ForEach-Object { $v = if ($t -ge 0) { $_ + (255 - $_) * $t } else { $_ * (1 + $t) }; ([int][math]::Round($v)).ToString('X2') })
+    }
+}
+$fam = if ($acc -and $Accents[$acc]) { $Accents[$acc] } else { Get-AccentFamily $acc }
+if ($fam) { for ($i = 0; $i -lt $AccentKeys.Count; $i++) { [HT.Theme]::Map[$AccentKeys[$i]] = $fam[$i] } }
 $Xaml = [HT.Theme]::Apply($Xaml)
 [xml]$xml = $Xaml
 $Window = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xml))
@@ -4414,11 +4536,12 @@ $LiveTimer.Add_Tick({
             if (-not $script:PingTask.IsFaulted -and $script:PingTask.Result.Status -eq 'Success') {
                 $ms = [int]$script:PingTask.Result.RoundtripTime
                 $PingHist.Add($ms); if ($PingHist.Count -gt 20) { $PingHist.RemoveAt(0) }
+                if ($script:GameNow -and -not $script:GameNow.Pending) { $script:GameNow.Pings.Add($ms) }
                 $j = 0; for ($i = 1; $i -lt $PingHist.Count; $i++) { $j += [math]::Abs($PingHist[$i] - $PingHist[$i - 1]) }
                 if ($PingHist.Count -gt 1) { $j /= ($PingHist.Count - 1) }
                 $ui.TxtPing.Text = "$ms ms"; $ui.BarPing.Value = [math]::Min(150, $ms)
                 $ui.TxtPingSub.Text = 'jitter {0:N1} ms  |  avg {1:N0} ms' -f $j, ($PingHist | Measure-Object -Average).Average
-            } else { $ui.TxtPing.Text = 'Timeout'; $ui.TxtPingSub.Text = 'No reply - check your connection' }
+            } else { $ui.TxtPing.Text = 'Timeout'; $ui.TxtPingSub.Text = 'No reply - check your connection'; if ($script:GameNow -and -not $script:GameNow.Pending) { $script:GameNow.Lost++ } }
             $script:PingTask = $null
         }
         if (-not $script:PingTask) { $script:PingTask = $Pinger.SendPingAsync('1.1.1.1', 1000) }
@@ -6126,25 +6249,85 @@ function New-Pill([string]$Text, [bool]$On, $Tag, [scriptblock]$Click) {
     $b.Style = $Window.FindResource($(if ($On) { 'Btn' } else { 'Ghost' })); $b.Add_Click($Click); $b
 }
 function Start-Game($G) {
-    if ($G.Exe -and -not $script:GameNow -and ($AppSettings.GmOn -or (Get-StretchFor $G.Name))) { Start-GameSession $G.Name -Pending }
+    if ($G.Exe -and -not $script:GameNow -and ((Test-GmFor $G.Name) -or (Get-StretchFor $G.Name))) { Start-GameSession $G.Name -Pending }
     # via Explorer so the game runs as you, not as administrator (launchers and anti-cheat expect that)
-    if ($G.Launch) { Start-Process explorer.exe $G.Launch } elseif ($G.Exe) { Start-Process explorer.exe "`"$($G.Exe)`"" }
+    if ($G.Launch -and (Test-Path -LiteralPath $G.Launch)) { Start-Process explorer.exe "`"$($G.Launch)`"" } elseif ($G.Launch) { Start-Process explorer.exe $G.Launch } elseif ($G.Exe) { Start-Process explorer.exe "`"$($G.Exe)`"" }
     else { Set-Status "Could not find how to start $($G.Name). Right-click it > Open folder and start it from there." $true; return }
     Set-Status "Starting $($G.Name)..."
 }
+function Get-Launchers {   # the store apps installed on this PC
+    $pf86 = ${env:ProgramFiles(x86)}
+    $riot = try { (Get-Content "$env:ProgramData\Riot Games\RiotClientInstalls.json" -Raw -ErrorAction Stop | ConvertFrom-Json).rc_default } catch { $null }
+    $l = [ordered]@{ 'Steam' = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamExe
+        'Epic Games' = @("$pf86\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe", "$pf86\Epic Games\Launcher\Portal\Binaries\Win32\EpicGamesLauncher.exe")
+        'Riot Client' = $riot; 'Battle.net' = "$pf86\Battle.net\Battle.net Launcher.exe"; 'EA app' = "$env:ProgramFiles\Electronic Arts\EA Desktop\EA Desktop\EALauncher.exe"
+        'Ubisoft Connect' = "$pf86\Ubisoft\Ubisoft Game Launcher\UbisoftConnect.exe"; 'GOG Galaxy' = "$pf86\GOG Galaxy\GalaxyClient.exe"; 'Rockstar' = "$env:ProgramFiles\Rockstar Games\Launcher\Launcher.exe" }
+    foreach ($k in $l.Keys) {
+        $p = @($l[$k] | Where-Object { $_ } | ForEach-Object { "$_" -replace '/', '\' } | Where-Object { Test-Path -LiteralPath $_ }) | Select-Object -First 1
+        if ($p) { [pscustomobject]@{ Name = $k; Path = $p } }
+    }
+    $xbox = try { Get-AppxPackage Microsoft.GamingApp -ErrorAction Stop } catch { $null }
+    if ($xbox) { [pscustomobject]@{ Name = 'Xbox'; Path = 'shell:AppsFolder\Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App' } }
+}
+function Get-ExeIcon([string]$Path) {   # the program's own icon as a WPF image, or $null
+    try {
+        Add-Type -AssemblyName System.Drawing
+        $i = [Drawing.Icon]::ExtractAssociatedIcon($Path)
+        $src = [Windows.Interop.Imaging]::CreateBitmapSourceFromHIcon($i.Handle, [Windows.Int32Rect]::Empty, [Windows.Media.Imaging.BitmapSizeOptions]::FromEmptyOptions()); $i.Dispose(); $src
+    } catch { $null }
+}
+function Show-Launchers {
+    if ($null -eq $script:Launchers) { $script:Launchers = @(Get-Launchers) }
+    $ui.LauncherRow.Children.Clear()
+    foreach ($l in $script:Launchers) {
+        $sp = New-Object Windows.Controls.StackPanel; $sp.Orientation = 'Horizontal'
+        $ico = if ($l.Path -notlike 'shell:*') { Get-ExeIcon $l.Path }
+        if ($ico) { $im = New-Object Windows.Controls.Image; $im.Source = $ico; $im.Width = 20; $im.Height = 20; $im.Margin = '0,0,9,0'; [void]$sp.Children.Add($im) }
+        else { $g = New-Object Windows.Controls.TextBlock; $g.Text = [char]0xE7FC; $g.FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'; $g.FontSize = 16; $g.VerticalAlignment = 'Center'; $g.Margin = '0,0,9,0'; [void]$sp.Children.Add($g) }
+        $t = New-Object Windows.Controls.TextBlock; $t.Text = $l.Name; $t.VerticalAlignment = 'Center'; [void]$sp.Children.Add($t)
+        $b = New-Object Windows.Controls.Button; $b.Style = $Window.FindResource('Ghost'); $b.Content = $sp; $b.Tag = $l; $b.Margin = '4,0,4,8'; $b.Padding = '14,8'; $b.ToolTip = "Open $($l.Name)"
+        $b.Add_Click({ if ($this.Tag.Path -like 'shell:*') { Start-Process explorer.exe $this.Tag.Path } else { Start-Process explorer.exe "`"$($this.Tag.Path)`"" }; Set-Status "Opening $($this.Tag.Name)..." })   # as you, not as admin
+        [void]$ui.LauncherRow.Children.Add($b)
+    }
+    if (-not $script:Launchers) { $t = New-Object Windows.Controls.TextBlock; $t.Text = 'No game launchers found (Steam, Epic, Riot, Battle.net, EA, Ubisoft, GOG, Rockstar, Xbox).'; $t.Style = $Window.FindResource('Small'); $t.Margin = '4,0,0,8'; [void]$ui.LauncherRow.Children.Add($t) }
+}
+function Get-CustomGames {   # games added by hand: "Name|path to .exe, .lnk or .url"
+    foreach ($x in @($AppSettings.CustomGames)) {
+        if ("$x" -notmatch '^(.+)\|(.+)$') { continue }
+        $name = $Matches[1]; $p = $Matches[2]; $exe = $p -match '(?i)\.exe$'   # read $Matches before the next -match replaces it
+        [pscustomobject]@{ Name = $name; Dir = (Split-Path $p); Store = 'Added'; Exe = $(if ($exe) { $p }); Launch = $(if (-not $exe) { $p }); Img = $null; Custom = $true }
+    }
+}
+$ui.BtnAddGame.Add_Click({
+    $d = New-Object Microsoft.Win32.OpenFileDialog; $d.Title = 'Pick the game (its .exe or a shortcut)'; $d.Filter = 'Games and shortcuts (*.exe;*.lnk;*.url)|*.exe;*.lnk;*.url'; $d.DereferenceLinks = $false
+    if (-not $d.ShowDialog($Window)) { return }
+    $p = $d.FileName
+    $def = try { $v = (Get-Item -LiteralPath $p).VersionInfo.ProductName; if ($p -match '(?i)\.exe$' -and "$v".Trim()) { "$v".Trim() } else { [IO.Path]::GetFileNameWithoutExtension($p) } } catch { [IO.Path]::GetFileNameWithoutExtension($p) }
+    if ((Show-Dialog 'Add a game' 'What should it be called in the Game Hub?' @('Add', 'Cancel') 'question' $def) -ne 'Add') { return }
+    $name = ("$DialogInput" -replace '[|\x00-\x1F]').Trim(); if ($name.Length -gt 60) { $name = $name.Substring(0, 60) }
+    if (-not $name) { Set-Status 'Give the game a name.' $true; return }
+    if (@(@($script:LibGames) + @(Get-CustomGames) | Where-Object { $_ -and $_.Name -eq $name })) { Set-Status "There is already a game called $name." $true; return }
+    Set-AppSetting 'CustomGames' (@(@($AppSettings.CustomGames) | Where-Object { $_ }) + "$name|$p")
+    $script:GameExes = Get-GameExeMap; Show-Lib; Set-Status "$name added to the Game Hub."
+})
+$TileSizes = [ordered]@{ Small = 180, 84; Medium = 232, 108; Large = 300, 140 }
 function New-GameTile($G) {
     $pt = $Play[$G.Name]; $st = Get-StretchFor $G.Name
+    $news = Get-GameNews $G; $fresh = $null
+    if ($news) { $days = [int]((Get-Date).ToUniversalTime() - [DateTimeOffset]::FromUnixTimeSeconds($news.Date).UtcDateTime).TotalDays; if ($days -le 7) { $fresh = if ($days -le 0) { 'TODAY' } else { "$($days)D AGO" } } }
+    $ts = $TileSizes[$(if ($TileSizes.Contains("$($AppSettings.TileSize)")) { "$($AppSettings.TileSize)" } else { 'Medium' })]
     $sub = (@($(if ($pt) { "$(Format-Play $pt.Sec)  ·  $(Format-Ago $pt.Last)" } elseif ($G.Launch -or $G.Exe) { 'Ready to play' } else { 'Start file not found' }), $(if ($st) { "$($st[0])x$($st[1])" })) | Where-Object { $_ }) -join '  ·  '
     $init = -join @(("$($G.Name)" -split '[^\p{L}\p{N}]+' | Where-Object { $_ } | Select-Object -First 2) | ForEach-Object { $_.Substring(0, 1).ToUpper() })
     $x = @"
-<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Width='232' Margin='6' CornerRadius='14' BorderThickness='1' Background='#0C0C0E' Cursor='Hand'>
+<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Width='$($ts[0])' Margin='6' CornerRadius='14' BorderThickness='1' Background='#0C0C0E' Cursor='Hand'>
  <Border.Style><Style TargetType='Border'><Setter Property='BorderBrush' Value='#1F1F23'/><Style.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter Property='BorderBrush' Value='#FF2E4A'/><Setter Property='Effect'><Setter.Value><DropShadowEffect Color='#FF1F3D' BlurRadius='22' ShadowDepth='0' Opacity='0.7'/></Setter.Value></Setter></Trigger></Style.Triggers></Style></Border.Style>
- <Grid><Grid.RowDefinitions><RowDefinition Height='108'/><RowDefinition Height='Auto'/></Grid.RowDefinitions>
+ <Grid><Grid.RowDefinitions><RowDefinition Height='$($ts[1])'/><RowDefinition Height='Auto'/></Grid.RowDefinitions>
   <Border CornerRadius='13,13,0,0'><Border.Background><LinearGradientBrush StartPoint='0,0' EndPoint='1,1'><GradientStop Color='#3A0D14' Offset='0'/><GradientStop Color='#0A0A0B' Offset='1'/></LinearGradientBrush></Border.Background>
    <TextBlock Text='$(ConvertTo-XmlText $init)' FontSize='40' FontWeight='Black' Foreground='#30FFFFFF' HorizontalAlignment='Center' VerticalAlignment='Center'/></Border>
   <Border x:Name='Art' CornerRadius='13,13,0,0'/>
   <Border CornerRadius='13,13,0,0'><Border.Background><LinearGradientBrush StartPoint='0,0' EndPoint='0,1'><GradientStop Color='#00000000' Offset='0.45'/><GradientStop Color='#E60C0C0E' Offset='1'/></LinearGradientBrush></Border.Background></Border>
   <Border HorizontalAlignment='Left' VerticalAlignment='Top' Margin='8' Background='#CC000000' CornerRadius='6' Padding='7,2'><TextBlock Text='$(ConvertTo-XmlText $G.Store)' FontSize='10.5' FontWeight='SemiBold' Foreground='#D6D6DC'/></Border>
+  $(if ($fresh) { "<Border HorizontalAlignment='Right' VerticalAlignment='Top' Margin='8' Background='#FF2E4A' CornerRadius='6' Padding='7,2' ToolTip='$(ConvertTo-XmlText $news.Title)'><TextBlock Text='UPDATED $(ConvertTo-XmlText $fresh)' FontSize='10' FontWeight='Bold' Foreground='White'/></Border>" })
   <Grid Grid.Row='1' Margin='12,6,10,12'><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width='Auto'/></Grid.ColumnDefinitions>
    <StackPanel VerticalAlignment='Center' Margin='0,0,8,0'><TextBlock Text='$(ConvertTo-XmlText $G.Name)' FontWeight='SemiBold' Foreground='#F2F4F8' TextTrimming='CharacterEllipsis' ToolTip='$(ConvertTo-XmlText $G.Name)'/>
     <TextBlock Text='$(ConvertTo-XmlText $sub)' FontSize='11' Foreground='#7E7E86' TextTrimming='CharacterEllipsis'/></StackPanel>
@@ -6161,6 +6344,16 @@ function New-GameTile($G) {
     if ($G.Launch -or $G.Exe) { $play = New-Pill 'Play' $true $G { Start-Game $this.Tag }; $play.Margin = '0'; $play.Padding = '14,6'; $t.FindName('Slot').Content = $play }
     $t.Add_MouseLeftButtonDown({ if ($_.ClickCount -eq 2) { Start-Game $this.Tag } })
     $m = [ordered]@{ 'Play' = { Start-Game $this.Tag }; 'Open install folder' = { Start-Process explorer.exe "`"$($this.Tag.Dir)`"" } }
+    if ($news) { $m["News: $(if ($news.Title.Length -gt 50) { $news.Title.Substring(0, 50) + '...' } else { $news.Title })"] = { Start-Process explorer.exe (Get-GameNews $this.Tag).Url } }
+    if (Get-SteamId $G) { $m['Verify game files (Steam)'] = { Start-Process explorer.exe "steam://validate/$(Get-SteamId $this.Tag)"; Set-Status "Steam is checking $($this.Tag.Name)'s files and re-downloads any that are broken." } }
+    $gmNow = "$(Get-GameOpt 'GmGames' $G.Name)"
+    $m["Game Mode for this game: $(switch ($gmNow) { 'on' { 'always' } 'off' { 'never' } default { 'follow the main switch' } })"] = {
+        $g = $this.Tag; $nx = switch ("$(Get-GameOpt 'GmGames' $g.Name)") { 'on' { 'off' } 'off' { '' } default { 'on' } }
+        Set-GameOpt 'GmGames' $g.Name $nx; Set-Status "$($g.Name): Game Mode $(switch ($nx) { 'on' { 'always on' } 'off' { 'always off' } default { 'follows the main switch' } })."; Show-Lib }
+    $m['Apps to close for this game...'] = {
+        $g = $this.Tag
+        if ((Show-Dialog "Apps to close: $($g.Name)" 'App names separated by commas, as in Task Manager (e.g. Discord, Spotify). Leave empty to use the main list.' @('Save', 'Cancel') 'question' "$(Get-GameOpt 'GmCloseFor' $g.Name)") -ne 'Save') { return }
+        Set-GameOpt 'GmCloseFor' $g.Name (("$DialogInput" -replace '[|\x00-\x1F]').Trim()); Set-Status "$($g.Name): apps to close saved." }
     if ($G.Exe) {
         $m['-1'] = $null
         $m['High CPU priority on / off'] = { $g = $this.Tag; $l = Split-Path $g.Exe -Leaf
@@ -6173,6 +6366,7 @@ function New-GameTile($G) {
         $m['Fast graphics card on / off'] = { Set-GpuPref $this.Tag.Exe (-not (Test-GpuPref $this.Tag.Exe)); Set-Status "$($this.Tag.Name): graphics preference saved. Restart the game."; Show-Lib }
     }
     $m['-2'] = $null; $m['Copy install path'] = { Set-Clipboard $this.Tag.Dir; Set-Status 'Copied.' }
+    if ($G.Custom) { $m['Remove from Game Hub'] = { $n = $this.Tag.Name; Set-AppSetting 'CustomGames' @(@($AppSettings.CustomGames) | Where-Object { "$_" -match '^(.+)\|' -and $Matches[1] -ne $n }); $script:GameExes = Get-GameExeMap; Show-Lib; Set-Status "$n removed from the Game Hub." } }
     $t.ContextMenu = New-Menu $G $m
     $t
 }
@@ -6182,8 +6376,8 @@ function Update-LibFilter {
 }
 $ui.TxtLibFind.Add_TextChanged({ Update-LibFilter })
 function Show-Lib {
-    $ui.LibList.Children.Clear(); $ui.LibHub.Children.Clear()
-    $list = @($script:LibGames)
+    $ui.LibList.Children.Clear(); $ui.LibHub.Children.Clear(); Show-Launchers
+    $list = @(@($script:LibGames) + @(Get-CustomGames) | Where-Object { $_ })
     $ui.TxtLib.Text = if ($list.Count) { "$($list.Count) game(s) found. Red buttons are on. Boost = higher CPU priority; GPU = always the fast graphics card; FSO off = classic fullscreen (try it if a game stutters or has input lag in fullscreen)." } else { 'No games found from Steam, Epic, Riot, Battle.net, EA or Ubisoft.' }
     $boosted = @{}; foreach ($b in @(Get-Boosted)) { $boosted[$b.Exe.ToLower()] = 1 }
     foreach ($g in @($list | Sort-Object { if ($Play[$_.Name]) { [datetime]$Play[$_.Name].Last } else { [datetime]::MinValue } } -Descending)) { [void]$ui.LibHub.Children.Add((New-GameTile $g)) }
@@ -6210,7 +6404,7 @@ function Start-LibScan {
         $ui.LibBusy.Visibility = 'Collapsed'; $ui.BtnLibScan.IsEnabled = $true
         $script:LibGames = @(try { ($out | ConvertFrom-Json) | ForEach-Object { $_ } } catch { }) | Where-Object { $_ }
         $script:GameExes = Get-GameExeMap
-        Show-Lib }
+        Show-Lib; if (-not $SelfTest -and -not $ScreenshotDir -and $null -eq $script:News) { $script:News = @{}; Start-NewsScan } }
 }
 $ui.BtnLibScan.Add_Click({ Start-LibScan })
 
@@ -6229,7 +6423,7 @@ function Format-Ago([string]$Iso) {
 function Get-GameExeMap {   # lower-case exe name -> game name; library names win over the built-in list
     $m = @{}
     foreach ($k in $BoostGames.Keys) { foreach ($e in $BoostGames[$k]) { $m[$e.ToLower()] = $k } }
-    foreach ($g in @($script:LibGames)) { if ($g.Exe) { $m[(Split-Path $g.Exe -Leaf).ToLower()] = $g.Name } }
+    foreach ($g in @(@($script:LibGames) + @(Get-CustomGames))) { if ($g.Exe) { $m[(Split-Path $g.Exe -Leaf).ToLower()] = $g.Name } }
     $m
 }
 $GameExes = Get-GameExeMap
@@ -6241,9 +6435,9 @@ function Set-StretchFor([string]$Name, $Res) {
 }
 $GmNever = 'explorer', 'csrss', 'winlogon', 'wininit', 'services', 'lsass', 'svchost', 'smss', 'dwm', 'system', 'registry', 'fontdrvhost', 'sihost', 'ctfmon'   # closing these would crash Windows
 function Start-GameSession([string]$Name, [switch]$Pending) {
-    $s = @{ Name = $Name; Start = Get-Date; Saved = Get-Date; MaxCpu = 0.0; MaxGpu = 0.0; Pending = [bool]$Pending; Tick = 0 }
+    $s = @{ Name = $Name; Start = Get-Date; Saved = Get-Date; MaxCpu = 0.0; MaxGpu = 0.0; Pending = [bool]$Pending; Tick = 0; Pings = New-Object System.Collections.Generic.List[int]; Lost = 0; Gm = Test-GmFor $Name }
     $script:GameNow = $s
-    if ($AppSettings.GmOn) {
+    if ($s.Gm) {
         if ($AppSettings.GmPower) {
             $cur = [regex]::Match((powercfg /getactivescheme | Out-String), '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}').Value
             if ($cur) { $s.Plan = $cur; [void](powercfg /setactive SCHEME_MIN) }
@@ -6252,8 +6446,9 @@ function Start-GameSession([string]$Name, [switch]$Pending) {
             $s.Svc = @(Get-Service wuauserv, BITS, DoSvc -ErrorAction SilentlyContinue | Where-Object Status -eq 'Running' | ForEach-Object Name)
             if ($s.Svc) { Invoke-Bg { param($n) Stop-Service $n -Force -ErrorAction SilentlyContinue } $s.Svc { } }   # can take seconds: off the UI thread
         }
-        if ($AppSettings.GmClose) {
-            foreach ($n in ("$($AppSettings.GmCloseList)" -split '[,;]')) {
+        $close = Get-GameOpt 'GmCloseFor' $Name; if (-not $close -and $AppSettings.GmClose) { $close = "$($AppSettings.GmCloseList)" }
+        if ($close) {
+            foreach ($n in ($close -split '[,;]')) {
                 $n = $n.Trim() -replace '(?i)\.exe$'
                 if ($n -and $n -notmatch '[*?\[\]]' -and $n -notin $GmNever -and $n -ne [Diagnostics.Process]::GetCurrentProcess().ProcessName) { Stop-Process -Name $n -Force -ErrorAction SilentlyContinue }   # no wildcards: Stop-Process -Name '*' would end everything
             }
@@ -6268,7 +6463,12 @@ function Start-GameSession([string]$Name, [switch]$Pending) {
             if ((Set-StretchMode @($st[0], $st[1], $modes[$k]) 1 0) -eq 0) { $s.Stretched = $true }   # not saved: a crash or restart brings the normal resolution back
         }
     }
-    Set-Status "$Name started$(if ($AppSettings.GmOn) { ': Game Mode on' })$(if ($s.Stretched) { ", stretched to $($st[0]) x $($st[1])" })."
+    Set-Status "$Name started$(if ($s.Gm) { ': Game Mode on' })$(if ($s.Stretched) { ", stretched to $($st[0]) x $($st[1])" })."
+}
+function Format-SessionPing($Pings, [int]$Lost) {   # ", ping 32 ms avg, 3 spikes, 0.4% lost"
+    if ($Pings.Count -lt 5) { return '' }
+    $avg = ($Pings | Measure-Object -Average).Average; $spikes = @($Pings | Where-Object { $_ -gt $avg * 2 + 20 }).Count
+    ", ping $([int]$avg) ms avg$(if ($spikes) { ", $spikes spike(s)" })$(if ($Lost) { ', {0:0.#}% lost' -f (100 * $Lost / ($Pings.Count + $Lost)) })"
 }
 function Stop-GameSession {
     $s = $script:GameNow; if (-not $s) { return }; $script:GameNow = $null
@@ -6278,8 +6478,8 @@ function Stop-GameSession {
     if ($s.Stretched) { [void](Set-StretchMode (Get-NativeMode) 0 0) }
     if ($s.Pending) { Set-Status "$($s.Name) did not start."; return }
     $secs = ((Get-Date) - $s.Start).TotalSeconds
-    $msg = "$($s.Name): played $(Format-Play $secs)$(if ($s.MaxCpu -gt 0) { ", CPU up to $([int]$s.MaxCpu)°C" })$(if ($s.MaxGpu -gt 0) { ", GPU up to $([int]$s.MaxGpu)°C" })."
-    Set-Status "$msg$(if ($AppSettings.GmOn) { ' Game Mode off, settings put back.' })"
+    $msg = "$($s.Name): played $(Format-Play $secs)$(if ($s.MaxCpu -gt 0) { ", CPU up to $([int]$s.MaxCpu)°C" })$(if ($s.MaxGpu -gt 0) { ", GPU up to $([int]$s.MaxGpu)°C" })$(Format-SessionPing $s.Pings $s.Lost)."
+    Set-Status "$msg$(if ($s.Gm) { ' Game Mode off, settings put back.' })"
     if ($AppSettings.GmSum -ne $false -and $script:Tray -and $secs -ge 120) { $script:Tray.ShowBalloonTip(8000, 'Game session', $msg, [System.Windows.Forms.ToolTipIcon]::Info) }
     if ($ui.PageLib.Visibility -eq 'Visible') { Show-Lib }
 }
@@ -6580,7 +6780,8 @@ function Set-Tray([bool]$On) {
         $t = New-Object System.Windows.Forms.NotifyIcon
         $t.Icon = try { [Drawing.Icon]::ExtractAssociatedIcon((Get-Process -Id $PID).Path) } catch { [Drawing.SystemIcons]::Application }
         $t.Text = $AppName; $t.Visible = $true
-        $t.Add_MouseClick({ $Window.Show(); $Window.WindowState = 'Normal'; [void]$Window.Activate() })
+        $t.Add_MouseClick({ if ($_.Button -eq 'Left') { $Window.Show(); $Window.WindowState = 'Normal'; [void]$Window.Activate() } })
+        $t.ContextMenuStrip = New-Object System.Windows.Forms.ContextMenuStrip; $t.ContextMenuStrip.Add_Opening({ Update-TrayMenu $this })
         $script:Tray = $t
     } elseif (-not $On -and $script:Tray) { $script:Tray.Visible = $false; $script:Tray.Dispose(); $script:Tray = $null }
 }
@@ -6595,6 +6796,9 @@ function Test-Alerts {
     if ($Sensors.GpuTemp -ge 87) { Send-Alert 'gpu' 'Graphics card is very hot' "$([int]$Sensors.GpuTemp)°C. Clean the dust filters or raise the fan curve." }
     if ($Sensors.CpuTemp -ge 95) { Send-Alert 'cpu' 'CPU is very hot' "$([int]$Sensors.CpuTemp)°C. Check the cooler and the case fans." }
     if (($script:AlertTick++ % 40) -ne 0) { return }   # the rest about once a minute
+    if ($null -eq $script:DrvAge) { $v = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object Name -eq $GpuName | Select-Object -First 1; $script:DrvAge = if ($v.DriverDate) { [int]((Get-Date) - $v.DriverDate).TotalDays } else { 0 } }
+    $today = (Get-Date).ToString('yyyy-MM-dd')
+    if ($script:DrvAge -gt 120 -and $AppSettings.DrvWarned -ne $today) { Set-AppSetting 'DrvWarned' $today; Send-Alert 'drv' 'Graphics driver is out of date' "Your $GpuName driver is $([int]($script:DrvAge / 30)) months old. New drivers often add FPS: update it in the NVIDIA app or AMD Software." }
     $d = Get-PSDrive $env:SystemDrive[0] -ErrorAction SilentlyContinue
     if ($d -and $d.Free -lt [math]::Max(5GB, 0.05 * ($d.Free + $d.Used))) { Send-Alert 'disk' 'Windows drive almost full' "$(Format-Size $d.Free) free. Open Hype Tweaks > Cleaner." }
     if ($License -and $License.Type -ne 'Lifetime' -and $License.Expires) {
@@ -6670,6 +6874,37 @@ function Show-AccentRow {
     $cur = if ($AppSettings.Accent) { "$($AppSettings.Accent)" } else { 'Red' }
     foreach ($b in $ui.ThemeRow.Children) { $b.BorderBrush = 'White'; $b.BorderThickness = $(if ($b.Tag -eq $cur) { 2.5 } else { 0 }) }
 }
+
+# ---------------------------------------------------------------- customize: app size, background, own color, hub tiles, start page, hidden pages
+$Scales = [ordered]@{ '90%' = 0.9; '100%' = 1.0; '110%' = 1.1; '125%' = 1.25 }
+function Set-AppScale([double]$S) { $ui.Root.LayoutTransform = New-Object Windows.Media.ScaleTransform $S, $S }
+function Set-Fx([bool]$On) { foreach ($n in 'FxGlow1', 'FxGlow2', 'FxGrid') { $ui[$n].Visibility = if ($On) { 'Visible' } else { 'Collapsed' } } }
+function Update-NavHidden { $h = @($AppSettings.HiddenPages); foreach ($n in $Pages.Keys) { $ui[$n].Visibility = if ($n -in $h) { 'Collapsed' } else { 'Visible' } } }
+function Show-PillRow($Row, $Keys, [string]$Cur, [scriptblock]$Click) {
+    $Row.Children.Clear(); foreach ($k in $Keys) { $b = New-Pill $k ($k -eq $Cur) $k $Click; $b.Margin = '0,0,8,0'; [void]$Row.Children.Add($b) }
+}
+function Show-Customize {
+    Show-PillRow $ui.ScaleRow $Scales.Keys $(if ($Scales.Contains("$($AppSettings.Scale)")) { "$($AppSettings.Scale)" } else { '100%' }) { Set-AppSetting 'Scale' $this.Tag; Set-AppScale $Scales[$this.Tag]; Show-Customize }
+    Show-PillRow $ui.TileRow $TileSizes.Keys $(if ($TileSizes.Contains("$($AppSettings.TileSize)")) { "$($AppSettings.TileSize)" } else { 'Medium' }) { Set-AppSetting 'TileSize' $this.Tag; Show-Customize; if ($null -ne $script:LibGames) { Show-Lib } }
+    $ui.SwFx.IsChecked = $AppSettings.Fx -ne $false
+    $ui.TxtHex.Text = if (Get-AccentFamily "$($AppSettings.Accent)") { "$($AppSettings.Accent)" } elseif ($Accents["$($AppSettings.Accent)"]) { "#$($Accents["$($AppSettings.Accent)"][0])" } else { '#FF2E4A' }
+    $sp = "$($AppSettings.StartPage)"; $spName = if ($sp -and $ui[$sp]) { "$($ui[$sp].Content)" } else { 'Dashboard' }
+    $ui.TxtStartPage.Text = "Hype Tweaks opens on $spName. To change it, right-click any page in the sidebar > Open this page at start."
+    $ui.BtnStartPageReset.IsEnabled = $spName -ne 'Dashboard'
+    $h = @(@($AppSettings.HiddenPages) | Where-Object { $_ -and $ui[$_] })
+    $ui.TxtHiddenPages.Text = if ($h) { "$($h.Count) hidden: $(($h | ForEach-Object { "$($ui[$_].Content)" }) -join ', '). They still show up in search." } else { 'None. Right-click a page in the sidebar > Hide from sidebar to tidy it up.' }
+    $ui.BtnShowPages.IsEnabled = [bool]$h
+}
+$ui.SwFx.Add_Click({ Set-AppSetting 'Fx' ([bool]$ui.SwFx.IsChecked); Set-Fx ([bool]$ui.SwFx.IsChecked) })
+$ui.TxtHex.Add_TextChanged({ $f = Get-AccentFamily $ui.TxtHex.Text.Trim(); if ($f) { $ui.HexPreview.Background = [Windows.Media.BrushConverter]::new().ConvertFromString("#$($f[0])") } })
+$ui.BtnHex.Add_Click({
+    $f = Get-AccentFamily $ui.TxtHex.Text.Trim()
+    if (-not $f) { Set-Status 'Enter a color as 6 hex digits, like #00E5FF.' $true; return }
+    Set-AppSetting 'Accent' "#$($f[0])"; Show-AccentRow
+    if ((Show-Dialog 'New color saved' "Hype Tweaks uses #$($f[0]) after a restart." @('Restart now', 'Later') 'success') -eq 'Restart now') { Restart-App }
+})
+$ui.BtnStartPageReset.Add_Click({ Set-AppSetting 'StartPage' $null; Show-Customize; Set-Status 'Hype Tweaks opens on the Dashboard again.' })
+$ui.BtnShowPages.Add_Click({ Set-AppSetting 'HiddenPages' @(); Update-NavHidden; Show-Customize; Set-Status 'Every page is back in the sidebar.' })
 
 # ---------------------------------------------------------------- startup extras: tray alerts, announcement, key-expiry reminder
 $Window.Add_ContentRendered({
@@ -6926,8 +7161,8 @@ $Pages = @{ NavDash = 'PageDash'; NavPerf = 'PagePerf'; NavInput = 'PageInput'; 
             NavGpu = 'PageGpu'; NavAudio = 'PageAudio'; NavSvc = 'PageSvc'; NavStorage = 'PageStorage'; NavSec = 'PageSec'; NavLib = 'PageLib'; NavFpsTool = 'PageFpsTool'; NavHist = 'PageHist'; NavHwid = 'PageHwid'; NavStretch = 'PageStretch'; NavOc = 'PageOc' }
 $PageWords = @{ NavFixer = 'repair fix sfc dism bluetooth winsock network reset search start menu sound audio printer'; NavFpsTool = 'overlay fps counter presentmon frame test 1% lows frametime'; NavLib = 'games hub library launch play steam epic riot battle.net config settings file'; NavStorage = 'ssd hdd trim drive disk page file space wear'
     NavSec = 'defender antivirus firewall tpm secure boot exclusion'; NavGpu = 'gpu nvidia amd clocks overclock afterburner pcie power'; NavAudio = 'sound headset headphones volume'
-    NavSvc = 'services background'; NavHist = 'history undo log changes'; NavHwid = 'hwid serial number hardware id uuid mac address motherboard disk'; NavStretch = 'stretched stretch res resolution 4:3 1440x1080 black bars'; NavOc = 'overclock oc xmp expo pbo undervolt power limit afterburner'; NavClean = 'junk temp cache space'; NavTasks = 'process end task'; NavBench = 'benchmark score report card share'; NavStart = 'boot time startup speed'; NavMouse = 'polling rate hz dpi acceleration'
-    NavNet = 'ping dns tcp wifi ethernet server region mac address changer spoof'; NavBoost = 'priority'; NavRec = 'recommended best settings'; NavSettings = 'theme color accent alerts setup code' }
+    NavSvc = 'services background'; NavHist = 'history undo log changes'; NavHwid = 'hwid serial number hardware id uuid mac address motherboard disk'; NavStretch = 'stretched stretch res resolution 4:3 1440x1080 black bars'; NavOc = 'overclock oc xmp expo pbo undervolt power limit afterburner'; NavClean = 'junk temp cache space'; NavTasks = 'process end task'; NavBench = 'benchmark score report card share'; NavStart = 'boot time startup speed'; NavKeys = 'key tester chatter keyboard'; NavDisplay = 'dead pixel test ufo ghosting motion'; NavMouse = 'polling rate hz dpi acceleration sensitivity converter cm 360 valorant cs2'
+    NavNet = 'ping dns tcp wifi ethernet server region mac address changer spoof'; NavBoost = 'priority'; NavRec = 'recommended best settings'; NavSettings = 'theme color accent alerts setup code customize size scale background hex start page hide' }
 foreach ($n in $Pages.Keys) {
     $ui[$n].Add_Checked({
         if ($ui.TxtSearch.Text) { $ui.TxtSearch.Text = '' }   # leaving search puts the cards back
@@ -6940,15 +7175,26 @@ foreach ($n in $Pages.Keys) {
         $page.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, $slide)
         switch ($this.Name) {
             'NavStart' { Show-Startup; Show-Boot } 'NavBoost' { Show-Boost } 'NavNet' { Show-Dns; Show-Mac } 'NavDebloat' { Show-Debloat }
-            'NavClean' { Show-AutoClean; Show-Disk; if (-not $script:CleanScanned) { $script:CleanScanned = $true; Start-Clean $true } } 'NavBench' { Show-Bench (Read-Bench) } 'NavTools' { Update-DlInstalled } 'NavFans' { Show-Fans; Update-DlInstalled } 'NavSettings' { Show-Settings } 'NavDisplay' { Show-Display } 'NavPad' { $PadTimer.Start() } 'NavApps' { Show-Apps } 'NavInput' { Show-Timer }
+            'NavClean' { Show-AutoClean; Show-Disk; if (-not $script:CleanScanned) { $script:CleanScanned = $true; Start-Clean $true } } 'NavBench' { Show-Bench (Read-Bench) } 'NavTools' { Update-DlInstalled } 'NavFans' { Show-Fans; Update-DlInstalled } 'NavSettings' { Show-Settings; Show-Customize } 'NavDisplay' { Show-Display } 'NavPad' { $PadTimer.Start() } 'NavApps' { Show-Apps } 'NavInput' { Show-Timer }
             'NavProfiles' { Show-Profiles } 'NavColor' { Show-Color } 'NavTasks' { $Tasks.Refresh(); Update-TaskStats; $TaskTimer.Start() }
             'NavMon' { if (-not $script:UpdChecked) { $script:UpdChecked = $true; Start-UpdateCheck } }
-            'NavRec' { Show-Rec } 'NavMouse' { Show-Mouse } 'NavKeys' { Show-FilterKeys } 'NavPerf' { Show-Fps }
+            'NavRec' { Show-Rec } 'NavMouse' { Show-Mouse; Show-Sens } 'NavKeys' { Show-FilterKeys } 'NavPerf' { Show-Fps }
             'NavGpu' { Show-Gpu } 'NavAudio' { Show-Audio } 'NavStorage' { if (-not $script:DiskShown) { $script:DiskShown = $true; Show-Storage } } 'NavSec' { if (-not $script:SecShown) { $script:SecShown = $true; Show-Security } }
-            'NavLib' { if ($null -eq $script:LibGames) { Start-LibScan } else { Show-Lib } } 'NavFpsTool' { Show-FpsTool } 'NavHist' { Show-History } 'NavHwid' { if (-not $script:HwidItems) { Show-Hwid } } 'NavStretch' { Show-Stretch } 'NavOc' { Show-Oc }
+            'NavLib' { if ($null -eq $script:LibGames) { Start-LibScan } else { Show-Lib }; if (-not $script:CapsShown) { $script:CapsShown = $true; Start-CapScan } } 'NavFpsTool' { Show-FpsTool } 'NavHist' { Show-History } 'NavHwid' { if (-not $script:HwidItems) { Show-Hwid } } 'NavStretch' { Show-Stretch } 'NavOc' { Show-Oc }
         }
     })
 }
+# sidebar right-click: start page and hiding; saved size, background and hidden pages apply right away
+foreach ($n in $Pages.Keys) {
+    $ui[$n].ContextMenu = New-Menu $n ([ordered]@{
+        'Open this page at start' = { Set-AppSetting 'StartPage' $this.Tag; Set-Status "Hype Tweaks now opens on $($ui[$this.Tag].Content)."; Show-Customize }
+        'Hide from sidebar' = {
+            if ($this.Tag -in 'NavDash', 'NavSettings') { Set-Status 'Dashboard and Settings always stay in the sidebar.' $true; return }
+            Set-AppSetting 'HiddenPages' @(@(@($AppSettings.HiddenPages) | Where-Object { $_ }) + $this.Tag | Select-Object -Unique)
+            Update-NavHidden; Show-Customize; Set-Status "$($ui[$this.Tag].Content) hidden. Settings > Customize > Show all brings it back." } })
+}
+if ($Scales.Contains("$($AppSettings.Scale)")) { Set-AppScale $Scales["$($AppSettings.Scale)"] }
+Set-Fx ($AppSettings.Fx -ne $false); Update-NavHidden
 $ui.BtnCheckUpd.Add_Click({ Start-UpdateCheck })
 $ui.BtnOpenWU.Add_Click({ Start-Process 'ms-settings:windowsupdate' })
 $ui.BtnDevMgr.Add_Click({ Start-Process 'devmgmt.msc' })
@@ -7278,6 +7524,226 @@ $ui.BtnShareCard.Add_Click({
     } catch { Set-Status "Could not make the report card: $($_.Exception.Message)" $true }
 })
 
+# ---------------------------------------------------------------- sensitivity converter: same cm/360 in every game (yaw = degrees per count at sensitivity 1)
+# shortcut: games with one fixed yaw only (Fortnite and Rainbow Six scale differently), add more as their yaw is confirmed
+$SensGames = [ordered]@{ 'Valorant' = 0.07; 'CS2' = 0.022; 'Apex Legends' = 0.022; 'Overwatch 2' = 0.0066; 'Call of Duty' = 0.0066; 'Destiny 2' = 0.0066; 'TF2' = 0.022 }
+function Convert-Sens([double]$Sens, [string]$From, [string]$To) { $Sens * $SensGames[$From] / $SensGames[$To] }
+function Get-Cm360([double]$Sens, [string]$Game, [double]$Dpi) { 360 / ($Sens * $SensGames[$Game] * $Dpi) * 2.54 }
+function Show-Sens {
+    if (-not $script:SensPick) { $script:SensPick = @('Valorant', 'CS2') }
+    foreach ($i in 0, 1) {
+        $row = @($ui.SensFrom, $ui.SensTo)[$i]
+        Show-PillRow $row $SensGames.Keys $script:SensPick[$i] $(if ($i -eq 0) { { $script:SensPick[0] = $this.Tag; Show-Sens } } else { { $script:SensPick[1] = $this.Tag; Show-Sens } })
+        foreach ($b in $row.Children) { $b.Margin = '0,0,6,6' }
+    }
+    $s = 0.0; $d = 0.0
+    if (-not [double]::TryParse($ui.TxtSens.Text.Replace(',', '.'), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$s) -or $s -le 0 -or
+        -not [double]::TryParse($ui.TxtDpi.Text, [ref]$d) -or $d -le 0) { $ui.TxtSensOut.Text = 'Enter your sensitivity and DPI.'; $ui.TxtSensSub.Text = ''; return }
+    $out = Convert-Sens $s $script:SensPick[0] $script:SensPick[1]
+    $ui.TxtSensOut.Text = "$($script:SensPick[1]): $([math]::Round($out, 4).ToString([Globalization.CultureInfo]::InvariantCulture))"
+    $ui.TxtSensSub.Text = "{0:0.#} cm per full turn (360°) at {1} DPI, the same in both games. eDPI: {2:0}" -f (Get-Cm360 $s $script:SensPick[0] $d), $d, ($s * $d)
+}
+$ui.TxtSens.Add_TextChanged({ if ($script:SensPick) { Show-Sens } }); $ui.TxtDpi.Add_TextChanged({ if ($script:SensPick) { Show-Sens } })
+
+# ---------------------------------------------------------------- key tester: a key that goes down again within 40 ms of going up is chatter (a worn switch)
+function Show-KeyChips {
+    $ui.KeyChips.Children.Clear(); $k = $script:KeyTest
+    foreach ($n in $k.Order) {
+        $bad = $k.Chatter[$n]
+        [void]$ui.KeyChips.Children.Add([HT.Theme]::Parse("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' CornerRadius='7' Padding='10,5' Margin='0,0,6,6' Background='$(if ($bad) { '#3A0D14' } else { '#1C1C1F' })' BorderBrush='$(if ($bad) { '#FF2E4A' } else { '#2E2E33' })' BorderThickness='1'><TextBlock Text='$(ConvertTo-XmlText "$n$(if ($k.Count[$n] -gt 1) { "  x$($k.Count[$n])" })$(if ($bad) { "  chatter x$bad" })")' Foreground='$(if ($bad) { '#FF7A8C' } else { '#E8EAF0' })' FontSize='12.5'/></Border>"))
+    }
+    $c = @($k.Chatter.Keys).Count
+    $ui.TxtKeyTest.Text = if (-not $k.On) { if ($c) { "$c key(s) chattered: they sometimes type twice. Clean under the keycap with compressed air; if it continues, the switch needs replacing (or raise the debounce time in your keyboard's software)." } elseif ($k.Order.Count) { "$($k.Order.Count) keys tested, no chatter. Your keyboard is fine." } else { 'Press Start, then press each key once, slowly.' } }
+        else { "Testing: press each key once. $($k.Order.Count) keys so far$(if ($c) { ", $c chattered" }). Press Stop when done." }
+}
+$Window.Add_PreviewKeyDown({
+    $k = $script:KeyTest; if (-not $k -or -not $k.On) { return }
+    $n = "$(if ($_.Key -eq 'System') { $_.SystemKey } else { $_.Key })"; $_.Handled = $true   # keys go to the test, not to the app
+    if ($_.IsRepeat) { return }
+    $now = [Diagnostics.Stopwatch]::GetTimestamp() * 1000.0 / [Diagnostics.Stopwatch]::Frequency
+    if ($k.Up.ContainsKey($n) -and ($now - $k.Up[$n]) -lt 40) { $k.Chatter[$n] = 1 + [int]$k.Chatter[$n] }
+    if (-not $k.Count.ContainsKey($n)) { $k.Order.Add($n) }
+    $k.Count[$n] = 1 + [int]$k.Count[$n]; Show-KeyChips
+})
+$Window.Add_PreviewKeyUp({ $k = $script:KeyTest; if ($k -and $k.On) { $n = "$(if ($_.Key -eq 'System') { $_.SystemKey } else { $_.Key })"; $k.Up[$n] = [Diagnostics.Stopwatch]::GetTimestamp() * 1000.0 / [Diagnostics.Stopwatch]::Frequency; $_.Handled = $true } })
+$ui.BtnKeyTest.Add_Click({
+    if ($script:KeyTest -and $script:KeyTest.On) { $script:KeyTest.On = $false; $ui.BtnKeyTest.Content = 'Start'; Show-KeyChips; return }
+    $script:KeyTest = @{ On = $true; Up = @{}; Count = @{}; Chatter = @{}; Order = New-Object System.Collections.Generic.List[string] }
+    $ui.BtnKeyTest.Content = 'Stop'; [Windows.Input.Keyboard]::ClearFocus(); Show-KeyChips
+})
+
+# ---------------------------------------------------------------- screen tests
+function Step-DeadPx($W) { $t = $W.Tag; $t.I++; if ($t.I -ge $t.C.Count) { $W.Close() } else { $W.Background = $t.C[$t.I] } }
+$ui.BtnDeadPx.Add_Click({
+    $w = New-Object Windows.Window -Property @{ WindowStyle = 'None'; ResizeMode = 'NoResize'; WindowState = 'Maximized'; Topmost = $true; Cursor = [Windows.Input.Cursors]::None; Background = 'Black'; ShowInTaskbar = $false }
+    $w.Tag = @{ I = 0; C = @('Black', 'White', '#FF0000', '#00FF00', '#0000FF', '#808080') }
+    $w.Add_MouseDown({ Step-DeadPx $this }); $w.Add_KeyDown({ if ($_.Key -eq 'Escape') { $this.Close() } else { Step-DeadPx $this } })
+    [void]$w.ShowDialog()
+})
+$ui.BtnUfo.Add_Click({ Start-Process explorer.exe 'https://www.testufo.com/' })
+
+# ---------------------------------------------------------------- Game Hub: recent screenshots and clips (Game Bar, Steam, NVIDIA, Win+PrtScn)
+$CapWork = {
+    param($steam)
+    $dirs = @("$env:USERPROFILE\Videos", "$env:USERPROFILE\Pictures\Screenshots")
+    $files = foreach ($d in $dirs) { Get-ChildItem -LiteralPath $d -Recurse -Depth 2 -File -Include *.png, *.jpg, *.mp4 -ErrorAction SilentlyContinue }
+    if ($steam) { $files += Get-ChildItem "$steam\userdata\*\760\remote\*\screenshots\*.jpg" -File -ErrorAction SilentlyContinue }
+    ConvertTo-Json @($files | Sort-Object LastWriteTime -Descending | Select-Object -First 12 | ForEach-Object { [pscustomobject]@{ Path = $_.FullName; Name = $_.Name; Date = $_.LastWriteTime.ToString('MMM d') } }) -Compress
+}
+function Start-CapScan {
+    $ui.TxtCaps.Text = 'Looking for screenshots and clips...'
+    Invoke-Bg $CapWork $(try { ((Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction Stop).SteamPath -replace '/', '\') } catch { '' }) { param($out) Show-Caps $out }
+}
+function Show-Caps([string]$Out) {
+    $ui.CapList.Children.Clear()
+    $caps = @(try { ($Out | ConvertFrom-Json) | ForEach-Object { $_ } } catch { }) | Where-Object { $_ }
+    $ui.TxtCaps.Text = if ($caps) { 'Your newest captures from Xbox Game Bar, Steam, NVIDIA and Win+PrtScn. Click one to open it.' } else { 'No screenshots or clips found yet. Win+Alt+PrtScn takes a game screenshot; Win+Alt+R records a clip.' }
+    foreach ($c in $caps) {
+        $vid = $c.Path -match '(?i)\.mp4$'
+        $t = [HT.Theme]::Parse(@"
+<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Width='170' Height='120' Margin='4' CornerRadius='10' Background='#111113' BorderThickness='1' Cursor='Hand' ToolTip='$(ConvertTo-XmlText $c.Name)'>
+ <Border.Style><Style TargetType='Border'><Setter Property='BorderBrush' Value='#1F1F23'/><Style.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter Property='BorderBrush' Value='#FF2E4A'/></Trigger></Style.Triggers></Style></Border.Style>
+ <Grid><Border x:Name='Img' CornerRadius='9'/>
+  <TextBlock Text='$(if ($vid) { '&#xE768;' })' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='26' Foreground='#CCFFFFFF' HorizontalAlignment='Center' VerticalAlignment='Center'/>
+  <Border VerticalAlignment='Bottom' CornerRadius='0,0,9,9' Background='#CC000000' Padding='8,4'><TextBlock Text='$(ConvertTo-XmlText "$($c.Date)  ·  $($c.Name)")' FontSize='10.5' Foreground='#D6D6DC' TextTrimming='CharacterEllipsis'/></Border></Grid></Border>
+"@)
+        if (-not $vid) { try { $bi = New-Object Windows.Media.Imaging.BitmapImage; $bi.BeginInit(); $bi.UriSource = [uri]$c.Path; $bi.DecodePixelWidth = 340; $bi.CacheOption = 'OnLoad'; $bi.EndInit(); $t.FindName('Img').Background = New-Object Windows.Media.ImageBrush -Property @{ ImageSource = $bi; Stretch = 'UniformToFill' } } catch { } }
+        $t.Tag = $c.Path
+        $t.Add_MouseLeftButtonUp({ Start-Process explorer.exe "`"$($this.Tag)`"" })
+        $t.ContextMenu = New-Menu $c.Path ([ordered]@{ 'Open' = { Start-Process explorer.exe "`"$($this.Tag)`"" }; 'Show in folder' = { Start-Process explorer.exe "/select,`"$($this.Tag)`"" } })
+        [void]$ui.CapList.Children.Add($t)
+    }
+}
+$ui.BtnCapRefresh.Add_Click({ Start-CapScan })
+
+# ---------------------------------------------------------------- Game Hub: Steam news per game (public Steam API, no account needed)
+$NewsWork = {
+    param($ids)
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $r = @{}
+    foreach ($id in $ids) {
+        try { $n = (Invoke-RestMethod "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=$id&count=1&maxlength=1&format=json" -TimeoutSec 6).appnews.newsitems[0]
+              if ($n) { $r["$id"] = @{ Title = "$($n.title)"; Url = "$($n.url)"; Date = [int64]$n.date } } } catch { }
+    }
+    $r | ConvertTo-Json -Compress
+}
+function Get-SteamId($G) { if ("$($G.Launch)" -match '^steam://rungameid/(\d+)$') { $Matches[1] } }
+function Start-NewsScan {
+    $ids = @(@($script:LibGames) | ForEach-Object { Get-SteamId $_ } | Where-Object { $_ } | Select-Object -First 40)
+    if (-not $ids) { return }
+    Invoke-Bg $NewsWork $ids { param($out) $script:News = @{}; try { ($out | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $script:News[$_.Name] = $_.Value } } catch { }; Show-Lib }
+}
+function Get-GameNews($G) { $id = Get-SteamId $G; if ($id -and $script:News) { $script:News[$id] } }
+
+# ---------------------------------------------------------------- per-game options: "Name|value" lists in settings (Game Mode on/off per game, apps to close per game)
+function Get-GameOpt([string]$Key, [string]$Name) { foreach ($x in @($AppSettings[$Key])) { $s = "$x"; $i = $s.LastIndexOf('|'); if ($i -gt 0 -and $s.Substring(0, $i) -eq $Name) { return $s.Substring($i + 1) } } }
+function Set-GameOpt([string]$Key, [string]$Name, $Value) {
+    $l = @(@($AppSettings[$Key]) | Where-Object { $s = "$_"; $i = $s.LastIndexOf('|'); $i -gt 0 -and $s.Substring(0, $i) -ne $Name })
+    if ("$Value") { $l += "$Name|$Value" }
+    Set-AppSetting $Key $l
+}
+function Test-GmFor([string]$Name) { switch ("$(Get-GameOpt 'GmGames' $Name)") { 'on' { $true } 'off' { $false } default { [bool]$AppSettings.GmOn } } }
+
+# ---------------------------------------------------------------- hotkeys (Ctrl+Alt+S / G / O)
+function Switch-Stretch {   # returns what it did
+    $n = Get-NativeMode; $c = [HT.Native]::CurrentMode()
+    if ([HT.Native]::CurrentFixed() -eq 1 -or $c[0] -ne $n[0]) { [void](Set-StretchMode $n 0 0); return 'Normal resolution' }
+    $p = if ($script:StretchPick) { $script:StretchPick } else { @(1440, 1080) }; $modes = Get-StretchModes; $k = "$($p[0])x$($p[1])"
+    if (-not $modes.ContainsKey($k)) { return "$($p[0]) x $($p[1]) is not available on this screen" }
+    if (-not $AppSettings.NativeMode) { Set-AppSetting 'NativeMode' "$($c[0])x$($c[1])@$($c[2])" }
+    if ((Set-StretchMode @($p[0], $p[1], $modes[$k]) 1 0) -eq 0) { "Stretched $($p[0]) x $($p[1])" } else { 'The screen refused that resolution' }
+}
+function Show-Toast([string]$Text) { Set-Status $Text; if ($script:Tray) { $script:Tray.ShowBalloonTip(2500, $AppName, $Text, [System.Windows.Forms.ToolTipIcon]::None) } }
+function Switch-Gm { Set-AppSetting 'GmOn' (-not $AppSettings.GmOn); $ui.SwGm.IsChecked = [bool]$AppSettings.GmOn; "Auto Game Mode $(if ($AppSettings.GmOn) { 'on' } else { 'off' })" }
+function Switch-Overlay { if ($script:Overlay) { Stop-Overlay } else { Start-Overlay }; $ui.SwOverlay.IsChecked = [bool]$script:Overlay; "FPS overlay $(if ($script:Overlay) { 'on' } else { 'off' })" }
+$HotkeyList = @(@(1, 0x53, 'Ctrl+Alt+S'), @(2, 0x47, 'Ctrl+Alt+G'), @(3, 0x4F, 'Ctrl+Alt+O'))
+function Set-Hotkeys([bool]$On) {
+    foreach ($h in $HotkeyList) { [HT.Hotkeys]::Remove($h[0]) }
+    if (-not $On) { return }
+    $bad = @(foreach ($h in $HotkeyList) { if (-not [HT.Hotkeys]::Add($Window, $h[0], 3, $h[1])) { $h[2] } })   # 3 = Ctrl+Alt
+    if ($bad) { Set-Status "Another app already uses $($bad -join ', '); those hotkeys are off." $true }
+}
+[HT.Hotkeys]::add_Pressed([Action[int]]{ param($id) try { Show-Toast $(switch ($id) { 1 { Switch-Stretch } 2 { Switch-Gm } 3 { Switch-Overlay } }) } catch { Set-Status $_.Exception.Message $true } })
+$ui.SwHotkeys.IsChecked = $AppSettings.Hotkeys -ne $false
+$ui.SwHotkeys.Add_Click({ Set-AppSetting 'Hotkeys' ([bool]$ui.SwHotkeys.IsChecked); Set-Hotkeys ([bool]$ui.SwHotkeys.IsChecked) })
+
+# ---------------------------------------------------------------- tray menu: right-click the icon by the clock
+function Update-TrayMenu($M) {
+    $M.Items.Clear()
+    $add = { param($text, $tag, $click) $i = New-Object System.Windows.Forms.ToolStripMenuItem $text; $i.Tag = $tag; $i.Add_Click($click); [void]$M.Items.Add($i) }
+    & $add "Open $AppName" $null { $Window.Show(); $Window.WindowState = 'Normal'; [void]$Window.Activate() }
+    $games = @(@(@($script:LibGames) + @(Get-CustomGames)) | Where-Object { $_ -and ($_.Launch -or $_.Exe) } | Sort-Object { if ($Play[$_.Name]) { [datetime]$Play[$_.Name].Last } else { [datetime]::MinValue } } -Descending | Select-Object -First 5)
+    if ($games) { [void]$M.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)); foreach ($g in $games) { & $add "Play $($g.Name)" $g { Start-Game $this.Tag } } }
+    [void]$M.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+    & $add "Auto Game Mode: $(if ($AppSettings.GmOn) { 'on' } else { 'off' })" $null { Show-Toast (Switch-Gm) }
+    & $add 'Stretched res on / off' $null { Show-Toast (Switch-Stretch) }
+    & $add "FPS overlay: $(if ($script:Overlay) { 'on' } else { 'off' })" $null { Show-Toast (Switch-Overlay) }
+    [void]$M.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+    & $add "Quit $AppName" $null { $Window.Close() }
+}
+
+# ---------------------------------------------------------------- Discord status (Rich Presence through the Discord app on this PC)
+$DiscordAppId = ''   # the Discord application ID (discord.com/developers > New Application); empty = feature hidden
+function Update-Discord {
+    if (-not $DiscordAppId -or -not $AppSettings.Discord) { if ([HT.Discord]::Connected) { [HT.Discord]::Close() }; $script:DiscordLast = $null; return }
+    if (-not [HT.Discord]::Connected) {
+        if ($script:DiscordTry -and ((Get-Date) - $script:DiscordTry).TotalSeconds -lt 30) { return }   # Discord closed: try again every 30 s
+        $script:DiscordTry = Get-Date; $script:DiscordLast = $null
+        [HT.Discord]::Start($DiscordAppId); return   # the status is sent on the next tick, once connected
+    }
+    $s = $script:GameNow; $playing = $s -and -not $s.Pending
+    $opt = [int](100 * @($Cards | Where-Object { $_.Sw.IsChecked }).Count / [math]::Max(1, $Cards.Count))
+    $start = if ($playing) { $s.Start } else { $script:AppStart }
+    $act = @{ details = $(if ($playing) { "Playing $($s.Name)" } else { 'Tuning my PC' }); state = "PC $opt% optimized"
+        timestamps = @{ start = [int64]([DateTimeOffset]$start).ToUnixTimeSeconds() }; assets = @{ large_image = 'logo'; large_text = $AppName } }
+    $key = "$($act.details)|$($act.state)"; if ($key -eq $script:DiscordLast) { return }   # Discord allows few updates: send only changes
+    if ([HT.Discord]::Send((@{ cmd = 'SET_ACTIVITY'; args = @{ pid = $PID; activity = $act }; nonce = [guid]::NewGuid().ToString() } | ConvertTo-Json -Depth 6 -Compress))) { $script:DiscordLast = $key }
+}
+$AppStart = Get-Date
+$DiscordTimer = New-Object Windows.Threading.DispatcherTimer; $DiscordTimer.Interval = [TimeSpan]::FromSeconds(5); $DiscordTimer.Add_Tick({ Update-Discord })
+$ui.SwDiscord.IsChecked = [bool]$AppSettings.Discord
+if (-not $DiscordAppId) { $ui.SwDiscord.IsEnabled = $false; $ui.TxtDiscord.Text = 'Coming soon: show what you play and your optimization score on your Discord profile.' }
+$ui.SwDiscord.Add_Click({ Set-AppSetting 'Discord' ([bool]$ui.SwDiscord.IsChecked); $script:DiscordTry = $null; Update-Discord; Set-Status $(if ($ui.SwDiscord.IsChecked) { 'Discord status on. Discord must be open on this PC.' } else { 'Discord status off.' }) })
+$Window.Add_Closed({ $DiscordTimer.Stop(); [HT.Discord]::Close() })
+
+# ---------------------------------------------------------------- cloud backup: tweaks and settings saved with the license key (license server /sync)
+$CloudKeys = 'Accent', 'Scale', 'TileSize', 'Fx', 'StretchGames', 'CustomGames', 'GmOn', 'GmPower', 'GmUpd', 'GmClose', 'GmCloseList', 'GmSum', 'GmGames', 'GmCloseFor', 'OvItems', 'HiddenPages', 'StartPage', 'Hotkeys', 'Discord', 'AutoUpdate', 'Restore', 'Confirm', 'Alerts'
+$CloudWork = {
+    param($o)
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $w = New-Object Net.WebClient; $w.Headers['Content-Type'] = 'application/json'; $w.Encoding = [Text.Encoding]::UTF8
+        $w.UploadString("$($o.Url)/sync/$($o.Op)", (@{ key = $o.Key; pc = $o.Pc; data = $o.Data } | ConvertTo-Json -Compress))
+    } catch [Net.WebException] { $r = $_.Exception.Response; "ERR:$(if ($r) { [int]$r.StatusCode } else { 0 })" } catch { 'ERR:0' }
+}
+function Get-CloudMessage([string]$Out) {
+    switch -Regex ($Out) { '^ERR:404' { 'Cloud backup is not switched on yet on the server. Try again after the next update.'; break } '^ERR:403' { 'Cloud backup only works on the PC your key is locked to.'; break } '^ERR:4' { 'The server refused the backup (it may be too big).'; break } '^ERR' { 'Could not reach the server. Check your connection.' } }
+}
+function Start-Cloud([string]$Op, $Data, [scriptblock]$Done) {
+    if (-not $LockOn -or -not $License) { Set-Status 'Cloud backup needs an activated key.' $true; return }
+    $ui.BtnCloudPut.IsEnabled = $false; $ui.BtnCloudGet.IsEnabled = $false
+    $script:CloudDone = $Done
+    Invoke-Bg $CloudWork @{ Url = $LockUrl; Op = $Op; Key = $License.Canon; Pc = Get-PcId; Data = $Data } { param($out)
+        $ui.BtnCloudPut.IsEnabled = $true; $ui.BtnCloudGet.IsEnabled = $true
+        $err = Get-CloudMessage "$out"; if ($err) { Set-Status $err $true; return }
+        & $script:CloudDone "$out" }
+}
+$ui.BtnCloudPut.Add_Click({
+    $set = @{}; foreach ($k in $CloudKeys) { if ($null -ne $AppSettings[$k]) { $set[$k] = $AppSettings[$k] } }
+    Start-Cloud 'put' (@{ v = 1; code = Get-SetupCode; settings = $set; date = (Get-Date).ToString('s') } | ConvertTo-Json -Depth 4 -Compress) { param($out) Set-AppSetting 'CloudDate' (Get-Date).ToString('g'); $ui.TxtCloud.Text = "Backed up $($AppSettings.CloudDate)."; Set-Status 'Tweaks and settings backed up to the cloud.' }
+})
+$ui.BtnCloudGet.Add_Click({
+    Start-Cloud 'get' '' { param($out)
+        $d = try { (($out | ConvertFrom-Json).data | ConvertFrom-Json) } catch { $null }
+        if (-not $d -or $d.v -ne 1) { Set-Status 'There is no backup for this key yet. Press Back up now first.' $true; return }
+        if ((Show-Dialog 'Restore from the cloud' "Restore the backup from $($d.date -replace 'T', ' ')? Your Hype Tweaks settings are replaced, then you pick which tweaks to apply." @('Restore', 'Cancel') 'question') -ne 'Restore') { return }
+        foreach ($p in $d.settings.PSObject.Properties) { if ($p.Name -in $CloudKeys) { Set-AppSetting $p.Name $p.Value } }   # only known settings: the backup is data, never code
+        try { $set = @(Read-SetupCode $d.code); if ($set) { Invoke-SetupImport $set } } catch { Set-Status $_.Exception.Message $true }
+        if ((Show-Dialog 'Settings restored' 'Restart Hype Tweaks to use the restored colors, size and layout?' @('Restart now', 'Later') 'success') -eq 'Restart now') { Restart-App }
+    }
+})
+if ($AppSettings.CloudDate) { $ui.TxtCloud.Text = "Saves your tweaks and settings online with your key. Last backup: $($AppSettings.CloudDate)." }
+
 # MAC address changer: the driver's NetworkAddress value overrides the burned-in MAC; removing it brings the original back
 $NicClass = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}'
 function ConvertTo-Mac([string]$s) {   # 12 hex digits, or $null if not a usable unicast address
@@ -7526,7 +7992,8 @@ $Window.Add_ContentRendered({
         $script:RestoreRunning = $true
         Invoke-Bg $RestoreWork @{ SkipIfRecent = $true } { param($out) $script:RestoreRunning = $false; Show-RestoreResult $out }
     } else { $ui.TxtSafety.Text = 'Safety: daily restore point is off (Settings). Tweak backups and Undo still work.' }
-    if (-not $ScreenshotDir) { $GameTimer.Start(); if ($null -eq $script:LibGames) { Start-LibScan } }
+    if (-not $ScreenshotDir) { $GameTimer.Start(); if ($null -eq $script:LibGames) { Start-LibScan }; Set-Hotkeys ($AppSettings.Hotkeys -ne $false); $DiscordTimer.Start(); Update-Discord }
+    if (-not $ScreenshotDir -and $AppSettings.StartPage -and $ui["$($AppSettings.StartPage)"] -and "$($AppSettings.StartPage)" -ne 'NavDash') { $ui["$($AppSettings.StartPage)"].IsChecked = $true }
     if ("$(Get-Content $UpdTriedFile -ErrorAction SilentlyContinue)".Trim() -eq "v$AppVersion") { Remove-Item $UpdTriedFile -ErrorAction SilentlyContinue; Set-Status "Updated to v$AppVersion. See what's new under Settings > All releases." }
     if (-not $ScreenshotDir -and $AppSettings.AutoUpdate) { Start-AppUpdCheck }
     if (-not $ScreenshotDir -and -not (Test-ColorDefault $script:ColorKept)) { Set-ScreenColor $script:ColorKept }
@@ -8046,6 +8513,35 @@ if ($SelfTest) {
     if ((Format-Play 5400) -ne '1.5 h' -or (Format-Play 30) -ne '1 min' -or (Format-Ago (Get-Date).ToString('o')) -ne 'today') { throw 'playtime format' }
     $AppSettings.StretchGames = @('Valorant|1440x1080', 'A|B|1280x960'); if ((Get-StretchFor 'Valorant')[1] -ne 1080 -or (Get-StretchFor 'A|B')[0] -ne 1280 -or (Get-StretchFor 'Fortnite')) { throw 'stretch per game' }; $AppSettings.StretchGames = $null
     if ((Get-GameExeMap)['valorant-win64-shipping.exe'] -ne 'Valorant') { throw "exe map: $((Get-GameExeMap).Keys -join ',')" }
+    $af = @(Get-AccentFamily '#FF2E4A'); if ($af.Count -ne 11 -or $af[0] -ne 'FF2E4A' -or $af[10] -notmatch '^FF[0-9A-F]{4}$' -or (Get-AccentFamily 'red') -or (Get-AccentFamily '#12345')) { throw "accent family: $($af -join ',')" }
+    $AppSettings.CustomGames = @('My Emu|C:\Emu\emu.exe', 'Shortcut|C:\Games\x.lnk', 'bad'); $cg = @(Get-CustomGames)
+    if ($cg.Count -ne 2 -or $cg[0].Name -ne 'My Emu' -or $cg[0].Exe -ne 'C:\Emu\emu.exe' -or $cg[1].Launch -ne 'C:\Games\x.lnk' -or $cg[1].Exe) { throw 'custom games' }
+    if ((Get-GameExeMap)['emu.exe'] -ne 'My Emu') { throw 'custom game detection' }
+    if ((New-GameTile $cg[0]).ContextMenu.Items.Count -lt 5) { throw 'custom game menu' }; $AppSettings.CustomGames = $null
+    [void]@(Get-Launchers); Show-Launchers; if (-not $ui.LauncherRow.Children.Count) { throw 'launcher row' }
+    Show-Customize; if ($ui.ScaleRow.Children.Count -ne 4 -or $ui.TileRow.Children.Count -ne 3) { throw 'customize' }; Set-AppScale 1.1; Set-AppScale 1; Set-Fx $false; Set-Fx $true
+    if (-not $ui.NavMouse.ContextMenu) { throw 'sidebar menu' }
+    if (([HT.Theme]::Parse("<TextBlock xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Text='a$([char]0)b'/>")).Text -ne 'ab') { throw 'NUL in XAML' }
+    $sv2 = Convert-Sens 0.4 'Valorant' 'CS2'; if ([math]::Abs($sv2 - 1.2727) -gt 0.001 -or [math]::Abs((Get-Cm360 1 'CS2' 800) - 51.95) -gt 0.1) { throw "sensitivity: $sv2" }
+    $script:SensPick = $null; Show-Sens; if ($ui.SensFrom.Children.Count -ne $SensGames.Count -or $ui.TxtSensOut.Text -notmatch '^CS2: 1\.27') { throw "sensitivity page: $($ui.TxtSensOut.Text)" }
+    $AppSettings.GmGames = @('Valorant|off', 'A|B|on'); $AppSettings.GmOn = $true
+    if ((Test-GmFor 'Valorant') -or -not (Test-GmFor 'A|B') -or -not (Test-GmFor 'CS2') -or (Get-GameOpt 'GmGames' 'A') -ne $null) { throw 'per-game game mode' }
+    $AppSettings.GmOn = $false; $AppSettings.GmGames = $null
+    $pl = New-Object System.Collections.Generic.List[int]; 30, 31, 29, 30, 200, 30 | ForEach-Object { $pl.Add($_) }
+    if ((Format-SessionPing $pl 1) -ne ', ping 58 ms avg, 1 spike(s), 14.3% lost' -or (Format-SessionPing $pl.GetRange(0, 3) 0)) { throw "session ping: $(Format-SessionPing $pl 1)" }
+    if ((Get-SteamId @{ Launch = 'steam://rungameid/730' }) -ne '730' -or (Get-SteamId @{ Launch = 'com.epicgames.launcher://x' })) { throw 'steam id' }
+    $script:News = @{ '730' = [pscustomobject]@{ Title = 'Big patch'; Url = 'https://example.com'; Date = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() } }
+    $nt = New-GameTile ([pscustomobject]@{ Name = 'CS2'; Store = 'Steam'; Launch = 'steam://rungameid/730'; Dir = $env:TEMP; Exe = $null; Img = $null; Size = 0 })
+    $mi = @($nt.ContextMenu.Items | ForEach-Object { "$($_.Header)" }); $script:News = $null
+    if (-not ($mi -match '^News: Big patch') -or -not ($mi -contains 'Verify game files (Steam)') -or -not ($mi -match '^Game Mode for this game')) { throw "tile menu: $($mi -join ' | ')" }
+    Show-Caps (& $CapWork ''); if (-not $ui.TxtCaps.Text) { throw 'captures' }
+    Show-Caps '[{"Path":"C:\\none.mp4","Name":"clip.mp4","Date":"Dec 1"}]'; if ($ui.CapList.Children.Count -ne 1) { throw 'capture tile' }
+    $script:KeyTest = @{ On = $true; Up = @{ A = 0.0 }; Count = @{ A = 2 }; Chatter = @{ A = 1 }; Order = New-Object System.Collections.Generic.List[string] }; $script:KeyTest.Order.Add('A')
+    Show-KeyChips; $script:KeyTest.On = $false; Show-KeyChips; if ($ui.KeyChips.Children.Count -ne 1 -or $ui.TxtKeyTest.Text -notmatch 'chattered') { throw 'key tester' }; $script:KeyTest = $null
+    Add-Type -AssemblyName System.Windows.Forms; $tm = New-Object System.Windows.Forms.ContextMenuStrip; Update-TrayMenu $tm; if ($tm.Items.Count -lt 6) { throw 'tray menu' }; $tm.Dispose()
+    Set-Hotkeys $true; Set-Hotkeys $false
+    if ((Get-CloudMessage 'ERR:403') -notmatch 'locked' -or (Get-CloudMessage 'ERR:404') -notmatch 'server' -or (Get-CloudMessage 'ERR:0') -notmatch 'connection' -or (Get-CloudMessage '{"ok":true}')) { throw 'cloud messages' }
+    if ([HT.Discord]::Send('{}') -or [HT.Discord]::Connected) { throw 'discord offline' }
     $rc = New-ReportCard; $rc.Measure([Windows.Size]::new(1200, 630)); $rc.Arrange([Windows.Rect]::new(0, 0, 1200, 630)); if ($rc.ActualWidth -ne 1200) { throw 'report card' }
     Show-GamePing (& $GamePingWork ([ordered]@{ 'US East (Virginia)' = 'us-east-1'; 'Europe (Frankfurt)' = 'eu-central-1' })); if ($ui.GamePingList.Children.Count -ne 2 -or $ui.GamePingList.Children[0].Children[2].Text -notmatch '^\d+ ms$') { throw 'game ping' }
     $fk = Join-Path $env:TEMP 'ht-fake-pm.exe'; [IO.File]::WriteAllBytes($fk, [byte[]](0x4D, 0x5A, 1, 2, 3))
