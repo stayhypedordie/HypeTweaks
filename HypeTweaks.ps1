@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.31'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.32'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -3499,13 +3499,14 @@ $Xaml = @'
       <ScrollViewer x:Name="PageSpecs" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
         <StackPanel Margin="32,6,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,430,0"><TextBlock Text="LARP Specs" Style="{StaticResource H1}"/>
-            <TextBlock Text="Change the names Task Manager, Device Manager and system info show for your processor, graphics cards and drives. Only the name changes: the parts, their speed and your games stay exactly the same." Style="{StaticResource Sub}" TextWrapping="Wrap"/></StackPanel>
+            <TextBlock Text="Change the names Task Manager, Device Manager and Settings show for your processor, graphics cards and drives, and the PC maker and model in Settings > System > About. Only the name changes: the parts, their speed and your games stay exactly the same." Style="{StaticResource Sub}" TextWrapping="Wrap"/></StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
               <Button x:Name="BtnSpecsTm" Content="Open Task Manager" Style="{StaticResource Ghost}"/>
               <Button x:Name="BtnSpecsReset" Content="Restore real names" Style="{StaticResource Ghost}"/>
               <Button x:Name="BtnSpecsApply" Content="Apply" Style="{StaticResource BtnBig}" Margin="0"/></StackPanel></Grid>
+          <WrapPanel x:Name="SpecBuilds" Margin="0,0,0,10"><TextBlock Text="Whole PC presets:" Style="{StaticResource Small}" VerticalAlignment="Center" Margin="0,0,10,8"/></WrapPanel>
           <StackPanel x:Name="SpecsList"/>
-          <Border Style="{StaticResource Card}" Margin="0,2,0,0" Padding="16,12"><TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="Processor names show the next time Task Manager opens. Graphics card and drive names show after a restart. Processor presets only list chips with the same cores and threads as yours, so Task Manager stays consistent. Cores, threads, speeds, cache, VRAM, RAM speed and slots, and sizes are read live from the hardware itself, so no setting can change them."/></Border>
+          <Border Style="{StaticResource Card}" Margin="0,2,0,0" Padding="16,12"><TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="Processor, graphics card and drive names show the next time Task Manager opens, and maker and model in Settings > System > About right away. Any name works. The processor presets above the line have the same cores and threads as yours, so they match the rest of Task Manager. Cores, threads, speeds, cache, VRAM, RAM speed and slots, and sizes are read live from the hardware itself, so no setting can change them."/></Border>
         </StackPanel>
       </ScrollViewer>
 
@@ -4346,6 +4347,10 @@ function Set-AppSetting([string]$Name, $Value) {
     $AppSettings[$Name] = $Value
     New-Item $DataDir -ItemType Directory -Force | Out-Null; $AppSettings | ConvertTo-Json | Set-Content $SettingsFile
 }
+function Get-RealCpu([string]$Name) {   # LARP Specs renames leak into Win32_Processor.Name; tips and estimates must use the real chip
+    $o = if ($AppSettings.SpecOrig) { $AppSettings.SpecOrig.'Registry::HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor|ProcessorNameString' }
+    if ($o) { "$o".Trim() } else { $Name }
+}
 
 $ui = @{}
 foreach ($node in $xml.SelectNodes('//*[@*[local-name()="Name"]]')) {
@@ -4806,7 +4811,7 @@ function Show-SystemInfo {
     $cpu = Get-CimInstance Win32_Processor -Property Name, NumberOfCores, NumberOfLogicalProcessors | Select-Object -First 1
     $gpu = (Get-CimInstance Win32_VideoController | Where-Object { $_.Name -notmatch 'Virtual|Basic Display|Remote|Parsec|Mirage|Citrix' } | ForEach-Object Name) -join ', '
     $up  = (Get-Date) - $os.LastBootUpTime
-    $ui.TxtCpuName.Text = $cpu.Name.Trim()
+    $ui.TxtCpuName.Text = Get-RealCpu $cpu.Name.Trim()
     $ui.SysInfo.Children.Clear()
     Add-InfoRow $ui.SysInfo 'Windows' "$($os.Caption -replace 'Microsoft ', '') (build $($os.BuildNumber))"
     Add-InfoRow $ui.SysInfo 'Processor' "$($cpu.Name.Trim())  |  $($cpu.NumberOfCores) cores / $($cpu.NumberOfLogicalProcessors) threads"
@@ -4883,7 +4888,7 @@ foreach ($c in @(@('Processor Information', '% Processor Utility'), @('Processor
 # ---------------------------------------------------------------- monitor tiles (2-minute graphs)
 $Deg = "$([char]0xB0)C"
 $CpuInfo = Get-CimInstance Win32_Processor -Property Name, MaxClockSpeed | Select-Object -First 1   # named fields: the full object takes ~1 s
-$CpuName = "$($CpuInfo.Name)".Trim()
+$CpuName = Get-RealCpu "$($CpuInfo.Name)".Trim()
 $GpuName = (Get-CimInstance Win32_VideoController | Where-Object { $_.Name -notmatch 'Virtual|Basic Display|Remote|Parsec|Mirage|Citrix' } | Sort-Object AdapterRAM -Descending | Select-Object -First 1).Name
 $VramTotal = (Get-ItemProperty 'HKLM:\SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0*' -Name 'HardwareInformation.qwMemorySize' -ErrorAction SilentlyContinue |
               ForEach-Object { [double]$_.'HardwareInformation.qwMemorySize' } | Measure-Object -Maximum).Maximum
@@ -7764,21 +7769,32 @@ $ui.BtnHwidCopy.Add_Click({
 # ---------------------------------------------------------------- spec names: the registry names Task Manager shows (K = key, V = value, N = current name)
 $SpecCpuKey = 'Registry::HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor'   # volatile: Windows rewrites it at every boot
 function Get-SpecParts {
-    $r = @([pscustomobject]@{ S = 'Processor'; K = $SpecCpuKey; V = 'ProcessorNameString'; N = "$((Get-ItemProperty "$SpecCpuKey\0" -ErrorAction SilentlyContinue).ProcessorNameString)".Trim() })
-    foreach ($k in @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue)) {
-        $d = (Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue).DriverDesc; if ($d) { $r += [pscustomobject]@{ S = 'Graphics card'; K = "Registry::$($k.Name)"; V = 'DriverDesc'; N = $d } } }
-    foreach ($d in @(Get-CimInstance Win32_DiskDrive -ErrorAction SilentlyContinue)) {
+    $oem = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\OEMInformation'; $o = Get-ItemProperty $oem -ErrorAction SilentlyContinue
+    $bios = Get-ItemProperty 'HKLM:\HARDWARE\DESCRIPTION\System\BIOS' -ErrorAction SilentlyContinue   # shown when Windows has no maker name of its own
+    $cpu = "$((Get-ItemProperty "$SpecCpuKey\0" -ErrorAction SilentlyContinue).ProcessorNameString)"
+    $r = @([pscustomobject]@{ S = 'Manufacturer'; K = $oem; V = 'Manufacturer'; O = "$($o.Manufacturer)"; N = $(if ($o.Manufacturer) { $o.Manufacturer } else { "$($bios.SystemManufacturer)" }) },
+        [pscustomobject]@{ S = 'Model'; K = $oem; V = 'Model'; O = "$($o.Model)"; N = $(if ($o.Model) { $o.Model } else { "$($bios.SystemProductName)" }) },
+        [pscustomobject]@{ S = 'Processor'; K = $SpecCpuKey; V = 'ProcessorNameString'; O = $cpu; N = $cpu.Trim() })
+    $main = (Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object Name -eq "$GpuName" | Select-Object -First 1).PNPDeviceID   # WMI keeps the real name, so this survives a rename
+    foreach ($g in @(Get-PnpDevice -Class Display -PresentOnly -ErrorAction SilentlyContinue | Sort-Object { $_.InstanceId -ne $main }, { $_.InstanceId -notlike 'PCI\*' })) {   # main card first: whole PC presets fill the first box   # the device's FriendlyName: Task Manager and Device Manager pick it up at once (DriverDesc needs a reboot)
+        $k = "Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Enum\$($g.InstanceId)"; $f = "$((Get-ItemProperty $k -ErrorAction SilentlyContinue).FriendlyName)"
+        if ($g.FriendlyName) { $r += [pscustomobject]@{ S = 'Graphics card'; K = $k; V = 'FriendlyName'; O = $f; N = $g.FriendlyName } } }
+    foreach ($d in @(Get-CimInstance Win32_DiskDrive -ErrorAction SilentlyContinue | Sort-Object Index)) {   # Disk 0 first, as in Task Manager
         $k = "Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Enum\$($d.PNPDeviceID)"; $n = (Get-ItemProperty $k -ErrorAction SilentlyContinue).FriendlyName
-        if ($n) { $r += [pscustomobject]@{ S = 'Drive'; K = $k; V = 'FriendlyName'; N = $n } } }
+        if ($n) { $r += [pscustomobject]@{ S = 'Drive'; K = $k; V = 'FriendlyName'; O = $n; N = $n } } }
     $r
 }
 function Get-SpecOrig { $h = @{}; if ($AppSettings.SpecOrig) { $AppSettings.SpecOrig.PSObject.Properties | ForEach-Object { $h[$_.Name] = $_.Value } }; $h }
 function Set-SpecName([string]$K, [string]$V, [string]$Name) {
     $keys = if ($K -eq $SpecCpuKey) { @(Get-ChildItem $K).PSPath } else { @($K) }   # each CPU thread has its own copy of the name
-    foreach ($k in $keys) { Set-ItemProperty $k $V $Name -ErrorAction Stop }
+    foreach ($k in $keys) {
+        if (-not $Name) { Remove-ItemProperty $k $V -ErrorAction SilentlyContinue; continue }   # restoring a name Windows never had
+        if ($k -like '*\OEMInformation' -and -not (Test-Path $k)) { New-Item $k -Force -ErrorAction Stop | Out-Null }   # device keys of unplugged parts must never be recreated
+        Set-ItemProperty $k $V $Name -ErrorAction Stop
+    }
 }
 if ($AppSettings.SpecCpu -and -not $SelfTest -and -not $ScreenshotDir) { try { Set-SpecName $SpecCpuKey 'ProcessorNameString' $AppSettings.SpecCpu } catch { } }   # boot put the real name back
-$SpecCpuPresets = @(   # name as Windows spells it, real cores, real threads: Task Manager shows the true counts, so only matching ones are offered
+$SpecCpuPresets = @(   # name as Windows spells it, real cores, real threads: Task Manager shows the true counts, so matching ones are listed first
     @('AMD Ryzen 9 9950X3D 16-Core Processor', 16, 32), @('AMD Ryzen 9 9950X 16-Core Processor', 16, 32), @('AMD Ryzen 9 7950X3D 16-Core Processor', 16, 32), @('AMD Ryzen 9 7950X 16-Core Processor', 16, 32), @('AMD Ryzen 9 5950X 16-Core Processor', 16, 32),
     @('AMD Ryzen 9 9900X3D 12-Core Processor', 12, 24), @('AMD Ryzen 9 9900X 12-Core Processor', 12, 24), @('AMD Ryzen 9 7900X3D 12-Core Processor', 12, 24), @('AMD Ryzen 9 7900X 12-Core Processor', 12, 24), @('AMD Ryzen 9 5900X 12-Core Processor', 12, 24),
     @('AMD Ryzen 7 9800X3D 8-Core Processor', 8, 16), @('AMD Ryzen 7 9700X 8-Core Processor', 8, 16), @('AMD Ryzen 7 7800X3D 8-Core Processor', 8, 16), @('AMD Ryzen 7 7700X 8-Core Processor', 8, 16), @('AMD Ryzen 7 5800X3D 8-Core Processor', 8, 16), @('AMD Ryzen 7 5700X3D 8-Core Processor', 8, 16),
@@ -7788,14 +7804,30 @@ $SpecCpuPresets = @(   # name as Windows spells it, real cores, real threads: Ta
     @('Intel(R) Core(TM) i5-14600K', 14, 20), @('Intel(R) Core(TM) i5-13600K', 14, 20), @('Intel(R) Core(TM) i5-14400F', 10, 16), @('Intel(R) Core(TM) i5-12400F', 6, 12),
     @('Intel(R) Core(TM) i9-9900K CPU @ 3.60GHz', 8, 16), @('Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz', 8, 8)
 )
-function Get-CpuPresets([int]$Cores, [int]$Threads) {   # same cores and threads as this PC; none match (rare chip): offer them all
+function Get-CpuPresets([int]$Cores, [int]$Threads) {   # every chip; the ones with this PC's cores and threads first, above a '-' separator
     $m = @($SpecCpuPresets | Where-Object { $_[1] -eq $Cores -and $_[2] -eq $Threads } | ForEach-Object { $_[0] })
-    if ($m) { $m } else { @($SpecCpuPresets | ForEach-Object { $_[0] }) }
+    $rest = @($SpecCpuPresets | ForEach-Object { $_[0] } | Where-Object { $m -notcontains $_ })
+    if ($m) { $m + '-' + $rest } else { $rest }
 }
 $SpecPresets = @{   # spelled the way each maker's driver / firmware writes them, so they look real in Task Manager
+    'Manufacturer' = 'ASUS', 'MSI', 'GIGABYTE', 'ASRock', 'Alienware', 'Dell Inc.', 'HP', 'LENOVO', 'Razer', 'Corsair', 'NZXT', 'Origin PC', 'Maingear', 'CyberPowerPC', 'iBUYPOWER'
+    'Model' = 'ROG Strix G16', 'ROG Maximus Z890 Hero', 'MEG Trident X2', 'MAG Infinite S3', 'AORUS Master', 'Alienware Aurora R16', 'OMEN 45L', 'Legion Tower 7i', 'Razer Blade 18', 'Corsair ONE i500', 'NZXT Player: Three', 'Maingear North', 'Origin PC Neuron'
     'Graphics card' = 'NVIDIA GeForce RTX 5090', 'NVIDIA GeForce RTX 5080', 'NVIDIA GeForce RTX 5070 Ti', 'NVIDIA GeForce RTX 5070', 'NVIDIA GeForce RTX 5060 Ti', 'NVIDIA GeForce RTX 4090', 'NVIDIA GeForce RTX 4080 SUPER', 'NVIDIA GeForce RTX 4070 Ti SUPER',
         'AMD Radeon RX 9070 XT', 'AMD Radeon RX 9070', 'AMD Radeon RX 7900 XTX', 'Intel(R) Arc(TM) B580 Graphics'
     'Drive' = 'Samsung SSD 9100 PRO 4TB', 'Samsung SSD 990 PRO 2TB', 'Samsung SSD 990 PRO 4TB', 'WD_BLACK SN8100 2TB', 'WD_BLACK SN850X 2TB', 'Crucial T705 2TB', 'Kingston FURY Renegade 2TB', 'Seagate FireCuda 540 2TB'
+}
+$SpecBuilds = [ordered]@{   # fills the first box of each kind; nothing changes until Apply
+    'Best gaming PC' = @{ Manufacturer = 'Origin PC'; Model = 'Origin PC Neuron'; Processor = 'AMD Ryzen 9 9950X3D 16-Core Processor'; 'Graphics card' = 'NVIDIA GeForce RTX 5090'; Drive = 'Samsung SSD 9100 PRO 4TB' }
+    'Mid PC' = @{ Manufacturer = 'CyberPowerPC'; Model = 'Gamer Xtreme VR'; Processor = 'AMD Ryzen 5 7600X 6-Core Processor'; 'Graphics card' = 'NVIDIA GeForce RTX 5060 Ti'; Drive = 'Kingston NV2 1TB' }
+    'Trash PC' = @{ Manufacturer = 'Acer'; Model = 'Aspire XC-704'; Processor = 'Intel(R) Celeron(R) CPU N4020 @ 1.10GHz'; 'Graphics card' = 'Intel(R) UHD Graphics 600'; Drive = 'ST500DM002-1BD142' }
+}
+function Set-SpecBuild([string]$Name) {
+    $set = $SpecBuilds[$Name]; $done = @{}
+    foreach ($tb in @($script:SpecBoxes)) { $k = $tb.Tag.S; if ($set[$k] -and -not $done[$k]) { $tb.Text = $set[$k]; $done[$k] = 1 } }
+}
+foreach ($n in $SpecBuilds.Keys) {
+    $b = New-Object Windows.Controls.Button; $b.Content = $n; $b.Tag = $n; $b.Style = $Window.FindResource('Ghost'); $b.Margin = '0,0,8,8'
+    $b.Add_Click({ Set-SpecBuild $this.Tag; Set-Status "$($this.Tag) names filled in. Click Apply to use them." }); [void]$ui.SpecBuilds.Children.Add($b)
 }
 function Show-Specs {
     $ui.SpecsList.Children.Clear(); $script:SpecParts = @(Get-SpecParts); $orig = Get-SpecOrig; $script:SpecBoxes = @()
@@ -7805,11 +7837,12 @@ function Show-Specs {
         $sp = New-Object Windows.Controls.StackPanel
         [void]$sp.Children.Add([HT.Theme]::Parse("<TextBlock xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Text='$(ConvertTo-XmlText $grp.Name.ToUpper())' FontSize='11' FontWeight='SemiBold' Foreground='#FF4A62' Margin='0,0,0,6'/>"))
         foreach ($p in $grp.Group) {
-            $real = $orig["$($p.K)|$($p.V)"]
+            $real = $orig["$($p.K)|$($p.V)"]; $had = $orig.ContainsKey("$($p.K)|$($p.V)")
             $tb = New-Object Windows.Controls.TextBox; $tb.Text = $p.N; $tb.Tag = $p; $tb.Height = 32; $tb.Padding = '10,0'; $tb.MaxLength = 120
-            $tb.ToolTip = if ($real -and $real -ne $p.N) { "Real name: $real" } else { 'Type a new name or pick a preset, then Apply' }
+            $tb.ToolTip = if ($had -and $real -ne $p.N) { "Real name: $(if ($real) { $real } else { 'none (Windows had no name here)' })" } else { 'Type a new name or pick a preset, then Apply' }
             $items = [ordered]@{}; foreach ($n in $SpecPresets[$p.S]) { $items[$n] = { $this.Tag.Text = "$($this.Header)" } }
             $pb = New-Object Windows.Controls.Button; $pb.Content = 'Presets'; $pb.Style = $Window.FindResource('Ghost'); $pb.Margin = '8,0,0,0'; $pb.ContextMenu = New-Menu $tb $items
+            $pb.ToolTip = if ($p.S -eq 'Processor' -and $SpecPresets['Processor'] -contains '-') { 'The ones above the line have the same cores and threads as your processor, so Task Manager matches' } else { 'Pick a name, then Apply' }
             $pb.Add_Click({ $this.ContextMenu.PlacementTarget = $this; $this.ContextMenu.IsOpen = $true })
             $row = New-Object Windows.Controls.DockPanel; $row.Margin = '0,3'; [Windows.Controls.DockPanel]::SetDock($pb, 'Right'); [void]$row.Children.Add($pb); [void]$row.Children.Add($tb)
             [void]$sp.Children.Add($row); $script:SpecBoxes += $tb
@@ -7822,18 +7855,18 @@ $ui.BtnSpecsApply.Add_Click({
     $orig = Get-SpecOrig; $n = 0; $err = $null
     foreach ($tb in @($script:SpecBoxes)) {
         $p = $tb.Tag; $new = $tb.Text.Trim(); if (-not $new -or $new -ceq $p.N) { continue }
-        $id = "$($p.K)|$($p.V)"; if (-not $orig.ContainsKey($id)) { $orig[$id] = $p.N }   # the first change keeps the real name for Restore
+        $id = "$($p.K)|$($p.V)"; if (-not $orig.ContainsKey($id)) { $orig[$id] = $p.O }   # the first change keeps the real name for Restore
         try { Set-SpecName $p.K $p.V $new; $n++; if ($p.K -eq $SpecCpuKey) { Set-AppSetting 'SpecCpu' $new }; Add-History 'specs' "$($p.S) name: $new" 'Applied' } catch { $err = $_.Exception.Message }
     }
     Set-AppSetting 'SpecOrig' ([pscustomobject]$orig); Show-Specs
-    if ($err) { Set-Status "Some names could not be changed: $err" $true } elseif ($n) { Set-Status "$n name$(if ($n -ne 1) { 's' }) changed. Reopen Task Manager; graphics card and drive names show after a restart." } else { Set-Status 'Nothing changed: type a new name first.' }
+    if ($err) { Set-Status "Some names could not be changed: $err" $true } elseif ($n) { Set-Status "$n name$(if ($n -ne 1) { 's' }) changed. Reopen Task Manager to see them." } else { Set-Status 'Nothing changed: type a new name first.' }
 })
 $ui.BtnSpecsReset.Add_Click({
     $orig = Get-SpecOrig; $left = @{}
     foreach ($id in $orig.Keys) { $k, $v = $id -split '\|', 2; try { Set-SpecName $k $v $orig[$id] } catch { if (Test-Path $k) { $left[$id] = $orig[$id] } } }   # a part that is gone needs no restore
     Set-AppSetting 'SpecCpu' $null; Set-AppSetting 'SpecOrig' $(if ($left.Count) { [pscustomobject]$left }); Show-Specs
     if ($orig.Count) { Add-History 'specs' 'Real part names' 'Undone' }
-    Set-Status $(if ($left.Count) { "$($left.Count) name(s) could not be restored. Try again, or restart the PC." } elseif ($orig.Count) { 'Real names restored. Graphics card and drive names show after a restart.' } else { 'Nothing to restore: no names were changed.' })
+    Set-Status $(if ($left.Count) { "$($left.Count) name(s) could not be restored. Try again, or restart the PC." } elseif ($orig.Count) { 'Real names restored. Reopen Task Manager to see them.' } else { 'Nothing to restore: no names were changed.' })
 })
 $ui.BtnSpecsTm.Add_Click({ Start-Process taskmgr })
 
@@ -7949,7 +7982,7 @@ $OcWork = {
 function Get-SmiNum([string[]]$F, [int]$I) { $x = 0.0; if ($I -lt $F.Count -and [double]::TryParse($F[$I].Trim(), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$x)) { $x } else { $null } }
 function Show-OcResult([string]$Out) {
     $ui.OcBusy.Visibility = 'Collapsed'; $ui.BtnOcRefresh.IsEnabled = $true; $ui.OcList.Children.Clear(); $ui.OcSteps.Children.Clear()
-    $r = try { $Out | ConvertFrom-Json } catch { $null }; if (-not $r) { return }
+    $r = try { $Out | ConvertFrom-Json } catch { $null }; if (-not $r) { return }; $r.Cpu = Get-RealCpu "$($r.Cpu)"
     $amd = "$($r.Cpu)" -match 'AMD|Ryzen'; $x3d = "$($r.Cpu)" -match 'X3D'; $k = "$($r.Cpu)" -match '\d{4,5}K'
     $cpuLine = "$($r.Cores) cores, $($r.Threads) threads  ·  base $([math]::Round($r.CpuBase / 1000, 2)) GHz$(if ($r.CpuNow) { "  ·  now $([math]::Round($r.CpuNow / 1000, 2)) GHz" })"
     Add-HealthRow $true "$($r.Cpu)" $cpuLine $ui.OcList
@@ -8015,7 +8048,7 @@ $Pages = @{ NavUninst = 'PageUninst'; NavRecApps = 'PageRecApps'; NavMacro = 'Pa
             NavGpu = 'PageGpu'; NavAudio = 'PageAudio'; NavSvc = 'PageSvc'; NavStorage = 'PageStorage'; NavSec = 'PageSec'; NavLib = 'PageLib'; NavFpsTool = 'PageFpsTool'; NavHist = 'PageHist'; NavHwid = 'PageHwid'; NavSpecs = 'PageSpecs'; NavStretch = 'PageStretch'; NavOc = 'PageOc' }
 $PageWords = @{ NavUninst = 'uninstall uninstaller remove delete program leftovers revo force registry'; NavRecApps = 'recommended apps best browser launcher steam epic discord vencord obs install programs software'; NavMacro = 'macro auto clicker autoclicker anti afk idle kick record play keys mouse'; NavSpotify = 'spotify music song play pause skip next shuffle'; NavAbout = 'about help guide what does every tool explain'; NavFixer = 'repair fix sfc dism bluetooth winsock network reset search start menu sound audio printer'; NavFpsTool = 'overlay fps counter presentmon frame test 1% lows frametime'; NavLib = 'games hub library launch play steam epic riot battle.net config settings file'; NavStorage = 'ssd hdd trim drive disk page file space wear'
     NavSec = 'defender antivirus firewall tpm secure boot exclusion'; NavGpu = 'gpu nvidia amd clocks overclock afterburner pcie power'; NavAudio = 'sound headset headphones volume mixer per app booster eq equalizer bass footsteps loud'
-    NavSvc = 'services background'; NavHist = 'history undo log changes'; NavHwid = 'hwid serial number hardware id uuid mac address motherboard disk'; NavSpecs = 'larp specs spec names rename cpu processor gpu graphics card ssd drive task manager fake'; NavStretch = 'stretched stretch res resolution 4:3 1440x1080 black bars native scaling centered refresh rate'; NavOc = 'overclock oc xmp expo pbo undervolt power limit afterburner'; NavClean = 'junk temp cache space'; NavTasks = 'process end task'; NavBench = 'benchmark score report card share'; NavStart = 'boot time startup speed'; NavKeys = 'key tester chatter keyboard'; NavDisplay = 'dead pixel test ufo ghosting motion'; NavColor = 'oled black deep contrast dark mode'; NavMouse = 'polling rate hz dpi acceleration sensitivity converter cm 360 valorant cs2 fortnite r6 siege marvel rivals'
+    NavSvc = 'services background'; NavHist = 'history undo log changes'; NavHwid = 'hwid serial number hardware id uuid mac address motherboard disk'; NavSpecs = 'larp specs spec names rename manufacturer maker model oem brand cpu processor gpu graphics card ssd drive task manager fake'; NavStretch = 'stretched stretch res resolution 4:3 1440x1080 black bars native scaling centered refresh rate'; NavOc = 'overclock oc xmp expo pbo undervolt power limit afterburner'; NavClean = 'junk temp cache space'; NavTasks = 'process end task'; NavBench = 'benchmark score report card share'; NavStart = 'boot time startup speed'; NavKeys = 'key tester chatter keyboard'; NavDisplay = 'dead pixel test ufo ghosting motion'; NavColor = 'oled black deep contrast dark mode'; NavMouse = 'polling rate hz dpi acceleration sensitivity converter cm 360 valorant cs2 fortnite r6 siege marvel rivals'
     NavNet = 'ping dns tcp wifi ethernet server region mac address changer spoof'; NavBoost = 'priority'; NavRec = 'recommended best settings'; NavSettings = 'theme color accent alerts setup code customize size scale background hex start page hide' }
 foreach ($n in $Pages.Keys) {
     $ui[$n].Add_Checked({
@@ -9198,7 +9231,7 @@ $AboutInfo = [ordered]@{
     NavSec = 'A quick check of what keeps your PC safe, and what anti-cheat games need.'
     NavHist = 'Every change Hype Tweaks made, newest first. Undo any of them here.'
     NavHwid = 'The serial numbers and IDs of every part (read-only).'
-    NavSpecs = 'Rename your processor, graphics cards and drives as Task Manager shows them.'
+    NavSpecs = 'Rename your processor, graphics cards, drives, PC maker and model as Windows shows them.'
     NavUninst = 'Removes programs completely: runs their uninstaller, then finds and deletes the files and registry entries they leave behind.'
     NavRecApps = 'Our pick of the best apps for each job, like browsers, game launchers, Discord, recording and PC tools, with why and one-click install.'
     NavTools = 'Trusted tools and apps installed in one click from their official sources.'
@@ -10170,8 +10203,14 @@ if ($SelfTest) {
     $hk = (Get-FileHash $fk -Algorithm SHA256).Hash.ToLower(); $l = & $PmLockCode $fk "sha256:$hk"; if (-not $l) { throw 'checked open' }
     try { [IO.File]::WriteAllText($fk, 'swap'); throw 'not locked' } catch [IO.IOException] { } finally { $l.Close() }; Remove-Item $fk
     Show-Specs; $sp = @($script:SpecParts)   # read-only: the self-test never renames anything
-    if (-not ($sp | Where-Object { $_.S -eq 'Processor' -and $_.N }) -or $ui.SpecsList.Children.Count -lt 1 -or @($script:SpecBoxes).Count -ne $sp.Count -or @($sp | Where-Object { -not (Test-Path $_.K) }).Count) { throw "spec names: $($sp.Count)" }
-    if ((Get-CpuPresets 8 16) -notcontains 'AMD Ryzen 7 9800X3D 8-Core Processor' -or (Get-CpuPresets 8 16) -contains 'Intel(R) Core(TM) i9-14900K' -or @(Get-CpuPresets 3 5).Count -ne $SpecCpuPresets.Count) { throw 'cpu presets' }
+    if (-not ($sp | Where-Object { $_.S -eq 'Processor' -and $_.N }) -or $ui.SpecsList.Children.Count -lt 1 -or @($script:SpecBoxes).Count -ne $sp.Count -or @($sp | Where-Object { $_.O -and -not (Test-Path $_.K) }).Count -or -not ($sp | Where-Object S -eq 'Model')) { throw "spec names: $($sp.Count)" }
+    $g0 = @($sp | Where-Object S -eq 'Graphics card')[0]; if ($GpuName -and $g0 -and $g0.N -ne $GpuName) { throw "main gpu not first: $($g0.N)" }
+    Set-SpecBuild 'Trash PC'; if (@($script:SpecBoxes | Where-Object { $_.Tag.S -eq 'Processor' })[0].Text -notlike '*Celeron*') { throw 'whole pc preset' }; Show-Specs   # fills boxes only, never applies
+    $keep = $AppSettings.SpecOrig; $AppSettings.SpecOrig = [pscustomobject]@{ "$SpecCpuKey|ProcessorNameString" = 'Real Chip 8-Core Processor  ' }
+    $rc = Get-RealCpu 'Fake 9950X3D'; $AppSettings.SpecOrig = $null; $rn = Get-RealCpu 'Same Chip'; $AppSettings.SpecOrig = $keep
+    if ($rc -ne 'Real Chip 8-Core Processor' -or $rn -ne 'Same Chip') { throw "real cpu name: '$rc' '$rn'" }
+    $cp = [Collections.ArrayList]@(Get-CpuPresets 8 16); $line = $cp.IndexOf('-')
+    if ($line -lt 1 -or $cp.IndexOf('AMD Ryzen 7 9800X3D 8-Core Processor') -gt $line -or $cp.IndexOf('Intel(R) Core(TM) i9-14900K') -lt $line -or $cp.Count -ne $SpecCpuPresets.Count + 1 -or @(Get-CpuPresets 3 5) -contains '-' -or @(Get-CpuPresets 3 5).Count -ne $SpecCpuPresets.Count) { throw 'cpu presets' }
     $hw = & $HwidWork; Show-HwidResult $hw; $hi = @($script:HwidItems)
     if ($hi.Count -lt 6 -or $ui.HwidList.Children.Count -lt 4 -or -not ($hi | Where-Object S -eq 'Motherboard')) { throw "hardware ids: $($hi.Count)" }
     $hv = ($hi | Where-Object { $_.V.Length -gt 8 -and $_.V -notmatch $HwidJunk } | Select-Object -First 1).V
