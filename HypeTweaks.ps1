@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.28'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.29'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -980,7 +980,8 @@ function Update-Policy {
     $new = Read-Policy $txt
     if ($new -and $new.serial -ge [int]$Policy.serial) { $script:Policy = $new; try { New-Item $DataDir -ItemType Directory -Force | Out-Null; Set-Content $PolicyFile $txt } catch { } }
 }
-if (-not $SelfTest -and -not $ScreenshotDir) { Update-Policy }   # offline: keep using the last policy we saw
+# with a saved copy the newest one is fetched right after the window opens (Update-LicenseOnline), so startup never waits on GitHub
+if (-not $SelfTest -and -not $ScreenshotDir -and -not $Policy) { Update-Policy; $PolicyFresh = $true }   # offline: keep using the last policy we saw
 
 function Get-Sha256Hex([string]$Text) { -join ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)) | ForEach-Object { $_.ToString('x2') }) }
 # The one spelling of a key that is saved, hashed and sent: "hypetweaks-" + 24 digits (dashes and spaces dropped), or an old "HT-..." key. $null if neither.
@@ -1034,7 +1035,7 @@ function Get-PcId {
     if ($script:PcId) { return $script:PcId }
     $junk = '^(|0+|F+|None|Default string|To be filled by O\.E\.M\.|System Serial Number|Not Applicable|Not Specified|[0-]+|[F-]+)$'
     $parts = @((Get-CimInstance Win32_ComputerSystemProduct -ErrorAction SilentlyContinue).UUID, (Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue).SerialNumber,
-               @(Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue)[0].ProcessorId) | ForEach-Object { "$_".Trim() } | Where-Object { $_ -notmatch $junk }
+               @(Get-CimInstance Win32_Processor -Property ProcessorId -ErrorAction SilentlyContinue)[0].ProcessorId) | ForEach-Object { "$_".Trim() } | Where-Object { $_ -notmatch $junk }
     if (@($parts).Count -lt 2) { $parts = @($parts) + (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography' -ErrorAction SilentlyContinue).MachineGuid }
     $script:PcId = (Get-Sha256Hex ('hypetweaks-pc|' + ($parts -join '|'))).Substring(0, 16).ToUpper()
     $script:PcId
@@ -1203,14 +1204,19 @@ function New-SvcTweak([string]$Id, [string[]]$Svc, [string]$Title, [string]$Desc
 }
 $FkKey = 'HKCU:\Control Panel\Accessibility\Keyboard Response'
 function Get-FkFlags { $v = "$((Get-RegValue $FkKey 'Flags').Value)"; if ($v -match '^\d+$') { [int]$v } else { 126 } }   # missing = Windows default (shortcut on)
+function Get-TeleTaskOn {   # Enabled of each telemetry task that exists; same list as Get-TeleTasks, without loading the ScheduledTasks module
+    $s = New-Object -ComObject Schedule.Service; $s.Connect()
+    foreach ($x in $TeleTaskList) { try { $s.GetFolder($x[0].TrimEnd('\')).GetTask($x[1]).Enabled } catch { } }
+}
 function Get-TeleTasks {
-    foreach ($x in @(@('\Microsoft\Windows\Application Experience\', 'Microsoft Compatibility Appraiser'), @('\Microsoft\Windows\Application Experience\', 'ProgramDataUpdater'),
-                    @('\Microsoft\Windows\Customer Experience Improvement Program\', 'Consolidator'), @('\Microsoft\Windows\Customer Experience Improvement Program\', 'UsbCeip'),
-                    @('\Microsoft\Windows\Autochk\', 'Proxy'), @('\Microsoft\Windows\DiskDiagnostic\', 'Microsoft-Windows-DiskDiagnosticDataCollector'),
-                    @('\Microsoft\Windows\Feedback\Siuf\', 'DmClient'), @('\Microsoft\Windows\Feedback\Siuf\', 'DmClientOnScenarioDownload'))) {
+    foreach ($x in $TeleTaskList) {
         Get-ScheduledTask -TaskPath $x[0] -TaskName $x[1] -ErrorAction SilentlyContinue
     }
 }
+$TeleTaskList = @(@('\Microsoft\Windows\Application Experience\', 'Microsoft Compatibility Appraiser'), @('\Microsoft\Windows\Application Experience\', 'ProgramDataUpdater'),
+                    @('\Microsoft\Windows\Customer Experience Improvement Program\', 'Consolidator'), @('\Microsoft\Windows\Customer Experience Improvement Program\', 'UsbCeip'),
+                    @('\Microsoft\Windows\Autochk\', 'Proxy'), @('\Microsoft\Windows\DiskDiagnostic\', 'Microsoft-Windows-DiskDiagnosticDataCollector'),
+                    @('\Microsoft\Windows\Feedback\Siuf\', 'DmClient'), @('\Microsoft\Windows\Feedback\Siuf\', 'DmClientOnScenarioDownload'))
 
 # ---------------------------------------------------------------- tweak catalogue
 $IsLaptop = [bool](Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue)
@@ -1244,8 +1250,11 @@ $SyncKeyboard = {
 # Network adapter "Advanced" driver settings, matched by the label the driver shows (names differ per brand).
 # Rules: @(label regex, wanted-option regex). Medium 14 = Ethernet, 9 = Wi-Fi. The backup holds each adapter's old option.
 function Get-NicMatches($t) {
-    foreach ($a in @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.NdisPhysicalMedium -eq $t.Nic[0] -and $_.Status -ne 'Not Present' })) {
-        foreach ($p in @(Get-NetAdapterAdvancedProperty -Name $a.Name -ErrorAction SilentlyContinue)) {
+    $c = $script:NicCache   # set only while the cards are first built: one adapter read instead of one per tweak
+    $nics = if ($c) { if (-not $c.ContainsKey('')) { $c[''] = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue) }; $c[''] } else { @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue) }
+    foreach ($a in @($nics | Where-Object { $_.NdisPhysicalMedium -eq $t.Nic[0] -and $_.Status -ne 'Not Present' })) {
+        $props = if ($c) { if (-not $c.ContainsKey($a.Name)) { $c[$a.Name] = @(Get-NetAdapterAdvancedProperty -Name $a.Name -ErrorAction SilentlyContinue) }; $c[$a.Name] } else { @(Get-NetAdapterAdvancedProperty -Name $a.Name -ErrorAction SilentlyContinue) }
+        foreach ($p in $props) {
             foreach ($r in $t.Nic[1]) {
                 if ($p.DisplayName -notmatch $r[0]) { continue }
                 $want = @(@($p.ValidDisplayValues) -match $r[1])[0]
@@ -1277,9 +1286,10 @@ function Get-UsbPowerRegs($Devices) {
         Reg $k 'EnhancedPowerManagementEnabled' 0; Reg $k 'SelectiveSuspendEnabled' 0; Reg $k 'AllowIdleIrpInD3' 0
     })
 }
-$PadRegs = Get-UsbPowerRegs (Get-PnpDevice -PresentOnly -Class XnaComposite, HIDClass -ErrorAction SilentlyContinue | Where-Object { $_.Class -eq 'XnaComposite' -or $_.FriendlyName -match 'game controller|gamepad|DualSense|DualShock' })
-$BtRegs  = Get-UsbPowerRegs (Get-PnpDevice -PresentOnly -Class Bluetooth -ErrorAction SilentlyContinue | Where-Object InstanceId -like 'USB\*')   # the radio, not paired devices
-$MsiRegs = @(Get-PnpDevice -PresentOnly -Class Display -ErrorAction SilentlyContinue | Where-Object InstanceId -like 'PCI\*' | ForEach-Object {
+$PnpDevs = @(Get-PnpDevice -PresentOnly -Class XnaComposite, HIDClass, Bluetooth, Display -ErrorAction SilentlyContinue)   # one query: each call costs ~0.2 s
+$PadRegs = Get-UsbPowerRegs ($PnpDevs | Where-Object { $_.Class -eq 'XnaComposite' -or ($_.Class -eq 'HIDClass' -and $_.FriendlyName -match 'game controller|gamepad|DualSense|DualShock') })
+$BtRegs  = Get-UsbPowerRegs ($PnpDevs | Where-Object { $_.Class -eq 'Bluetooth' -and $_.InstanceId -like 'USB\*' })   # the radio, not paired devices
+$MsiRegs = @($PnpDevs | Where-Object { $_.Class -eq 'Display' -and $_.InstanceId -like 'PCI\*' } | ForEach-Object {
     Reg "HKLM:\SYSTEM\CurrentControlSet\Enum\$($_.InstanceId)\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" 'MSISupported' 1 })
 $CPU = '54533251-82be-4824-96c1-47b60b740d00'
 # NVIDIA global driver settings (Control Panel > Manage 3D settings > Global). The backup holds the old value, or "was default".
@@ -1699,7 +1709,7 @@ $Tweaks = @(
               (Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppCompat' 'DisableInventory' 1)) }
     @{ Id='teletasks'; Cat='Priv'; Rec=$true; Title='Disable telemetry scheduled tasks'
        Desc='Turns off the background tasks that scan your PC and upload compatibility and usage data (Compatibility Appraiser, CEIP, disk diagnostics, feedback).'
-       Check={ $x = @(Get-TeleTasks); $x.Count -and -not @($x | Where-Object State -ne 'Disabled').Count }
+       Check={ $x = @(Get-TeleTaskOn); $x.Count -and $x -notcontains $true }
        Apply={ $x = @(Get-TeleTasks); if (-not $x) { throw 'None of these tasks exist on this PC.' }
                $on = @($x | Where-Object State -ne 'Disabled' | ForEach-Object { "$($_.TaskPath)|$($_.TaskName)" })
                $x | Disable-ScheduledTask -ErrorAction SilentlyContinue | Out-Null; $on }
@@ -1993,7 +2003,7 @@ $SysWork = {
             'Computer name' = $env:COMPUTERNAME; 'Signed in as' = $env:USERNAME; Architecture = $os.OSArchitecture }
     } catch { }
     try {
-        $c = Get-CimInstance Win32_Processor | Select-Object -First 1
+        $c = Get-CimInstance Win32_Processor -Property Name, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed, CurrentClockSpeed, L2CacheSize, L3CacheSize, SocketDesignation, VirtualizationFirmwareEnabled | Select-Object -First 1
         $sec.Processor = [ordered]@{ Model = $c.Name.Trim(); Cores = "$($c.NumberOfCores) cores / $($c.NumberOfLogicalProcessors) threads"
             'Clock' = "$($c.MaxClockSpeed) MHz base, $($c.CurrentClockSpeed) MHz now"; 'L2 cache' = '{0:N0} KB' -f $c.L2CacheSize; 'L3 cache' = '{0:N0} MB' -f ($c.L3CacheSize / 1024)
             Socket = $c.SocketDesignation; Virtualization = $(if ($c.VirtualizationFirmwareEnabled) { 'On in BIOS' } else { 'Off in BIOS, or in use by Hyper-V' }) }
@@ -2568,7 +2578,7 @@ $Xaml = @'
       <RadioButton x:Name="NavStorage" Style="{StaticResource Nav}" Tag="&#xEDA2;" Content="Storage"/>
       <RadioButton x:Name="NavFixer" Style="{StaticResource Nav}" Tag="&#xE90F;" Content="Fixer"/>
       <RadioButton x:Name="NavTasks" Style="{StaticResource Nav}" Tag="&#xE950;" Content="Task Manager"/>
-      <RadioButton x:Name="NavApps"  Style="{StaticResource Nav}" Tag="&#xE895;" Content="Apps &amp; Updates"/><RadioButton x:Name="NavStart" Style="{StaticResource Nav}" Tag="&#xE7E8;" Content="Startup Apps"/>
+      <RadioButton x:Name="NavApps"  Style="{StaticResource Nav}" Tag="&#xE895;" Content="Apps &amp; Updates"/><RadioButton x:Name="NavUninst" Style="{StaticResource Nav}" Tag="&#xE74D;" Content="Uninstaller"/><RadioButton x:Name="NavStart" Style="{StaticResource Nav}" Tag="&#xE7E8;" Content="Startup Apps"/>
       <RadioButton x:Name="NavBoost" Style="{StaticResource Nav}" Tag="&#xE945;" Content="Game Boost"/>
       <RadioButton x:Name="NavDebloat" Style="{StaticResource Nav}" Tag="&#xE7B8;" Content="Debloat Apps"/>
       <RadioButton x:Name="NavBench" Style="{StaticResource Nav}" Tag="&#xE9D9;" Content="Benchmark"/>
@@ -3883,13 +3893,35 @@ $Xaml = @'
             </StackPanel></Grid>
           <TextBlock x:Name="TxtUpdHead" Text="UPDATES" Style="{StaticResource H2}"/>
           <StackPanel x:Name="AppUpdList"/>
-          <Grid><TextBlock x:Name="TxtAppsHead" Text="INSTALLED PROGRAMS" Style="{StaticResource H2}" VerticalAlignment="Bottom"/>
-            <Grid Width="260" HorizontalAlignment="Right" Margin="0,12,0,8">
-              <TextBox x:Name="TxtAppSearch" Height="34" Padding="16,0,6,0"/>
+          <TextBlock Text="UNINSTALL PROGRAMS" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}"><Grid><StackPanel Margin="0,0,180,0"><TextBlock Text="Uninstaller" FontWeight="SemiBold"/>
+            <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="Removes programs and then cleans up the files and registry entries they leave behind."/></StackPanel>
+            <Button x:Name="BtnGoUninst" Content="Open Uninstaller" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid></Border>
+        </StackPanel>
+      </ScrollViewer>
+      <ScrollViewer x:Name="PageUninst" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,6,32,28">
+          <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,140,0"><TextBlock Text="Uninstaller" Style="{StaticResource H1}"/>
+            <TextBlock Text="Remove programs completely: their own uninstaller runs first, then Hype Tweaks finds the files and registry entries they leave behind. Right-click a program for Force remove and more." Style="{StaticResource Sub}"/></StackPanel>
+            <Button x:Name="BtnUnRefresh" Content="Refresh" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
+          <Border x:Name="LeftCard" Style="{StaticResource Card}" BorderBrush="#FF2E4A" Margin="0,6,0,6" Visibility="Collapsed"><StackPanel>
+            <TextBlock x:Name="TxtLeftHead" FontSize="16" FontWeight="SemiBold" Foreground="White"/>
+            <TextBlock x:Name="TxtLeftSub" Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+            <ProgressBar x:Name="LeftBusy" Style="{StaticResource Bar}" IsIndeterminate="True" Height="4" Margin="0,10,0,0" Visibility="Collapsed"/>
+            <StackPanel x:Name="LeftList" Margin="0,10,0,0"/>
+            <WrapPanel Margin="0,10,0,0">
+              <Button x:Name="BtnLeftScan" Content="Scan for leftovers" Style="{StaticResource Btn}" Margin="0,0,8,0"/>
+              <Button x:Name="BtnLeftDelete" Content="Delete selected" Style="{StaticResource Danger}" Margin="0,0,8,0"/>
+              <Button x:Name="BtnLeftClose" Content="Close" Style="{StaticResource Ghost}" Margin="0"/></WrapPanel>
+          </StackPanel></Border>
+          <Grid Margin="0,10,0,8"><WrapPanel x:Name="UnSortRow" VerticalAlignment="Center"/>
+            <Grid Width="260" HorizontalAlignment="Right">
+              <TextBox x:Name="TxtUnSearch" Height="34" Padding="34,0,6,0"/>
               <TextBlock Text="&#xE721;" FontFamily="{StaticResource Icons}" Foreground="#77777F" Margin="12,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
-              <TextBlock x:Name="TxtAppSearchHint" Text="Filter programs..." Foreground="#5E5E66" Margin="35,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+              <TextBlock x:Name="TxtUnSearchHint" Text="Search programs..." Foreground="#5E5E66" Margin="35,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
             </Grid></Grid>
-          <StackPanel x:Name="AppList"/>
+          <TextBlock x:Name="TxtUnCount" Style="{StaticResource H2}" Margin="2,6,0,10"/>
+          <StackPanel x:Name="UnList"/>
         </StackPanel>
       </ScrollViewer>
 
@@ -4397,7 +4429,7 @@ function Invoke-CardAction($C, [bool]$Apply) {
 }
 $OnTweakClick = { Invoke-CardAction $this.Tag ([bool]$this.IsChecked) }
 $OnUndoClick  = { Invoke-CardAction $this.Tag $false }
-$CardBackup = Read-Backup
+$CardBackup = Read-Backup; $script:NicCache = @{}
 foreach ($t in $Tweaks) {
     $tags = @($(if ($t.Rec) { 'Recommended' }), $(if ($t.Level -eq 'Advanced') { 'Advanced' }), $t.Restart)
     $entry = @{ T = $t }
@@ -4418,6 +4450,7 @@ foreach ($t in $Tweaks) {
     [void]$ui["List$($t.Cat)"].Children.Add($entry.Card)
     [void]$Cards.Add($entry)
 }
+$script:NicCache = $null
 
 # search: matching cards are moved into the results page, and put back in catalogue order when the box is cleared
 function Update-Search([string]$Q) {
@@ -4756,7 +4789,7 @@ function Add-HealthRow([bool]$Ok, $Title, $Detail, $Panel = $ui.HealthList) {
 $CompInfo = New-Object Microsoft.VisualBasic.Devices.ComputerInfo
 function Show-SystemInfo {
     $os  = Get-CimInstance Win32_OperatingSystem
-    $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+    $cpu = Get-CimInstance Win32_Processor -Property Name, NumberOfCores, NumberOfLogicalProcessors | Select-Object -First 1
     $gpu = (Get-CimInstance Win32_VideoController | Where-Object { $_.Name -notmatch 'Virtual|Basic Display|Remote|Parsec|Mirage|Citrix' } | ForEach-Object Name) -join ', '
     $up  = (Get-Date) - $os.LastBootUpTime
     $ui.TxtCpuName.Text = $cpu.Name.Trim()
@@ -4835,7 +4868,8 @@ foreach ($c in @(@('Processor Information', '% Processor Utility'), @('Processor
 }
 # ---------------------------------------------------------------- monitor tiles (2-minute graphs)
 $Deg = "$([char]0xB0)C"
-$CpuName = "$((Get-CimInstance Win32_Processor | Select-Object -First 1).Name)".Trim()
+$CpuInfo = Get-CimInstance Win32_Processor -Property Name, MaxClockSpeed | Select-Object -First 1   # named fields: the full object takes ~1 s
+$CpuName = "$($CpuInfo.Name)".Trim()
 $GpuName = (Get-CimInstance Win32_VideoController | Where-Object { $_.Name -notmatch 'Virtual|Basic Display|Remote|Parsec|Mirage|Citrix' } | Sort-Object AdapterRAM -Descending | Select-Object -First 1).Name
 $VramTotal = (Get-ItemProperty 'HKLM:\SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0*' -Name 'HardwareInformation.qwMemorySize' -ErrorAction SilentlyContinue |
               ForEach-Object { [double]$_.'HardwareInformation.qwMemorySize' } | Measure-Object -Maximum).Maximum
@@ -4868,7 +4902,7 @@ function New-Counter($Cat, $Name, $Inst) { try { $c = New-Object Diagnostics.Per
 $PcPerf = New-Counter 'Processor Information' '% Processor Performance' '_Total'
 $PcIdle = New-Counter 'PhysicalDisk' '% Idle Time' '_Total'; $PcRd = New-Counter 'PhysicalDisk' 'Disk Read Bytes/sec' '_Total'; $PcWr = New-Counter 'PhysicalDisk' 'Disk Write Bytes/sec' '_Total'
 $PcCommit = New-Counter 'Memory' '% Committed Bytes In Use' ''
-$BaseMhz = [double](Get-CimInstance Win32_Processor | Select-Object -First 1).MaxClockSpeed
+$BaseMhz = [double]$CpuInfo.MaxClockSpeed
 $script:NetLast = $null; $script:NetPeak = 1e6
 function Update-MonExtra {
     if ($PcPerf) { $p = $PcPerf.NextValue(); Push-Mon 'Clock' ($p / 1.5) ('{0:N2} GHz' -f ($BaseMhz * $p / 100000)) "$([math]::Round($p))% of base $('{0:N1}' -f ($BaseMhz / 1000)) GHz" } else { Push-Mon 'Clock' $null 'n/a' '' }
@@ -5386,29 +5420,9 @@ function Get-InstalledApps {
         Where-Object { $_.DisplayName -and $_.UninstallString -and $_.SystemComponent -ne 1 -and -not $_.ParentKeyName -and $_.ReleaseType -notmatch 'Update|Hotfix' } |
         Sort-Object DisplayName -Unique | ForEach-Object {
             [pscustomobject]@{ Name = $_.DisplayName; Version = $_.DisplayVersion; Publisher = $_.Publisher; Uninstall = $_.UninstallString
-                               SizeMB = $(if ($_.EstimatedSize -as [int]) { [math]::Round(($_.EstimatedSize -as [int]) / 1024) }) } }
-}
-function Update-AppList {
-    $ui.AppList.Children.Clear()
-    foreach ($a in @(Get-InstalledApps)) {
-        $btn = New-Object Windows.Controls.Button; $btn.Content = 'Uninstall'; $btn.Style = $Window.FindResource('Danger'); $btn.Margin = 0; $btn.Tag = $a
-        $btn.Add_Click({ Uninstall-App $this.Tag })
-        $desc = @($a.Publisher, $(if ($a.Version) { "v$($a.Version)" }), $(if ($a.SizeMB) { "$($a.SizeMB) MB" }) | Where-Object { $_ }) -join "   $([char]0xB7)   "
-        $card = New-Card $a.Name $desc @() $btn; $card.Tag = $a.Name
-        [void]$ui.AppList.Children.Add($card)
-    }
-    $ui.TxtAppsHead.Text = "INSTALLED PROGRAMS ($($ui.AppList.Children.Count))"
-    Update-AppFilter
-}
-function Update-AppFilter {
-    $q = $ui.TxtAppSearch.Text.Trim(); $ui.TxtAppSearchHint.Visibility = if ($q) { 'Collapsed' } else { 'Visible' }
-    foreach ($c in $ui.AppList.Children) { $c.Visibility = if (-not $q -or $c.Tag -like "*$q*") { 'Visible' } else { 'Collapsed' } }
-}
-function Uninstall-App($a) {
-    if ((Show-Dialog $AppName "Uninstall $($a.Name)?`n`nIts own uninstaller opens next. Uninstalling cannot be undone from $AppName." @('Yes', 'No') 'question') -ne 'Yes') { return }
-    Set-Status "Uninstalling $($a.Name): finish in its own window."
-    Invoke-Bg { param($c) (Start-Process cmd.exe -ArgumentList "/c ""$c""" -WindowStyle Hidden -PassThru -Wait).ExitCode } ($a.Uninstall -replace '(?i)(msiexec(\.exe)?"?\s+)/I', '$1/X') {
-        param($out) Update-AppList; Set-Status "Uninstaller closed (code $out). The list is refreshed." }
+                               SizeMB = $(if ($_.EstimatedSize -as [int]) { [math]::Round(($_.EstimatedSize -as [int]) / 1024) })
+                               Key = $_.PSPath; KeyName = $_.PSChildName; Location = $_.InstallLocation; Icon = $_.DisplayIcon
+                               Date = $(try { [datetime]::ParseExact("$($_.InstallDate)", 'yyyyMMdd', $null) } catch { $null }) } }
 }
 function Start-AppUpdateCheck {
     if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) { $ui.TxtUpdHead.Text = 'UPDATES: WINGET IS MISSING. INSTALL "APP INSTALLER" FROM THE MICROSOFT STORE.'; return }
@@ -5436,15 +5450,201 @@ function Start-AppUpgrade([string]$WingetArgs, [string]$What) {
     Invoke-Bg $WingetWork "$WingetArgs --silent --accept-source-agreements --accept-package-agreements --disable-interactivity" { param($out)
         $ok = $out -match '^EXIT 0'
         Set-Status $(if ($ok) { 'Update finished.' } else { "Update had a problem: $(@($out -split "`n" | Where-Object { $_ -match '\w' })[-1])" }) (-not $ok)
-        Update-AppList; Start-AppUpdateCheck
+        if ($script:UnLoaded) { Update-UnList }; Start-AppUpdateCheck
     }
 }
-function Show-Apps { if (-not $script:AppsLoaded) { $script:AppsLoaded = $true; Update-AppList; Start-AppUpdateCheck } }
+function Show-Apps { if (-not $script:AppsLoaded) { $script:AppsLoaded = $true; Start-AppUpdateCheck } }
+$ui.BtnGoUninst.Add_Click({ $ui.NavUninst.Visibility = 'Visible'; $ui.NavUninst.IsChecked = $true })
 $ui.BtnAppsCheck.Add_Click({ Start-AppUpdateCheck })
 $ui.BtnUpdateAll.Add_Click({
     if ((Show-Dialog $AppName "Update all $($AppUpdates.Count) apps now? Close them first; some installers open their own window." @('Yes', 'No') 'question') -eq 'Yes') { Start-AppUpgrade 'upgrade --all' 'all apps' }
 })
-$ui.TxtAppSearch.Add_TextChanged({ Update-AppFilter })
+
+# ---------------------------------------------------------------- Uninstaller: the program's own uninstaller, then its leftovers
+# leftovers: folders named like the program (or Publisher\Program) in the usual places, its shortcuts and registry keys.
+# Never a root folder, a folder holding one, or a folder another installed program lives in.
+$LeftoverWork = {
+    param($j) $o = $j | ConvertFrom-Json
+    function N([string]$t) { ($t -replace '[^\p{L}\p{N}]', '').ToLower() }
+    $gen = 'microsoft', 'windows', 'commonfiles', 'programfiles', 'system32', 'temp', 'cache', 'packages', 'common', 'shared', 'data', 'apps', 'programs', 'users', 'default', 'public',
+           'update', 'updater', 'installer', 'setup', 'uninstall', 'tools', 'games', 'software', 'drivers', 'documents', 'downloads', 'desktop', 'classes', 'policies', 'wow6432node', 'clients'
+    $cands = @{}
+    $plain = $o.Name -replace '\s*[\(\[][^\)\]]*[\)\]]', ''
+    foreach ($r in @($o.Name, $plain, ($plain -replace '\s+v?\d+(\.\d+)+.*$', ''), ($plain -replace '\s+(x64|x86|64-bit|32-bit)$', ''), $o.KeyName, $(if ($o.Location) { Split-Path $o.Location -Leaf }))) {
+        if ($r -and $r -notmatch '^\{?[0-9A-Fa-f]{8}-[0-9A-Fa-f-]{27}\}?$' -and $r -notmatch '_is1$') { $k = N $r; if ($k.Length -ge 4 -and $k -notin $gen) { $cands[$k] = 1 } }
+        if ($r -match '^(.+)_is1$') { $k = N $Matches[1]; if ($k.Length -ge 4 -and $k -notin $gen) { $cands[$k] = 1 } }   # Inno Setup keys: "Name_is1"
+    }
+    foreach ($k in @($cands.Keys)) { $cands[$k] = -not @($o.OtherNames | Where-Object { "$_".StartsWith($k) }).Count }   # "Python" also fits "Python Launcher": listed, but not ticked
+    $pubs = @{}
+    if ($o.Publisher) { foreach ($p in @($o.Publisher, (($o.Publisher -split '[\s,]')[0]), ($o.Publisher -replace ',?\s+(inc|llc|ltd|corp|corporation|gmbh|co|limited|s\.?a\.?)\.?$', ''))) { $k = N $p; if ($k.Length -ge 3) { $pubs[$k] = 1 } } }
+    $others = @($o.Others | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') + '\' })
+    $prot = @($o.Protect | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') + '\' })
+    $out = New-Object Collections.ArrayList
+    function Add-Dir([string]$d, [bool]$Sure = $true) {
+        $full = $d.TrimEnd('\') + '\'
+        if (@($prot | Where-Object { $_.StartsWith($full, 'OrdinalIgnoreCase') }).Count) { return }   # a root, or holds one
+        if (@($others | Where-Object { $_.StartsWith($full, 'OrdinalIgnoreCase') }).Count) { return }   # another program lives in it
+        if (@($out | Where-Object { $_.Kind -eq 'Folder' -and $full.StartsWith($_.Path + '\', 'OrdinalIgnoreCase') }).Count) { return }   # already inside a listed folder
+        foreach ($x in @($out | Where-Object { $_.Kind -eq 'Folder' -and ($_.Path + '\').StartsWith($full, 'OrdinalIgnoreCase') })) { $out.Remove($x) }
+        $size = (Get-ChildItem -LiteralPath $d -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+        [void]$out.Add([pscustomobject]@{ Kind = 'Folder'; Path = $d.TrimEnd('\'); Size = [int64]$size; Sure = $Sure })
+    }
+    if ($o.Location -and $o.Location.Length -gt 3 -and (Test-Path -LiteralPath $o.Location -PathType Container)) { Add-Dir $o.Location }
+    foreach ($root in @($o.Roots)) {
+        if (-not $root -or -not (Test-Path -LiteralPath $root)) { continue }
+        foreach ($d in Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue) {
+            $k = N $d.Name
+            if ($cands.ContainsKey($k)) { Add-Dir $d.FullName $cands[$k] }
+            elseif ($pubs.ContainsKey($k)) { foreach ($c in Get-ChildItem -LiteralPath $d.FullName -Directory -Force -ErrorAction SilentlyContinue) { $ck = N $c.Name; if ($cands.ContainsKey($ck)) { Add-Dir $c.FullName $cands[$ck] } } }
+        }
+    }
+    foreach ($root in @($o.Desktops)) { foreach ($f in Get-ChildItem -LiteralPath $root -Filter *.lnk -File -Force -ErrorAction SilentlyContinue) { $fk = N $f.BaseName; if ($cands.ContainsKey($fk)) { [void]$out.Add([pscustomobject]@{ Kind = 'File'; Path = $f.FullName; Size = [int64]$f.Length; Sure = $cands[$fk] }) } } }
+    foreach ($root in @($o.KeyRoots)) {
+        foreach ($k in Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue) {
+            $n = N $k.PSChildName
+            if ($n -in $gen) { continue }
+            if ($cands.ContainsKey($n)) { [void]$out.Add([pscustomobject]@{ Kind = 'Key'; Path = $k.Name; Size = [int64]0; Sure = $cands[$n] }) }
+            elseif ($pubs.ContainsKey($n)) { foreach ($c in Get-ChildItem -LiteralPath $k.PSPath -ErrorAction SilentlyContinue) { $ck = N $c.PSChildName; if ($cands.ContainsKey($ck)) { [void]$out.Add([pscustomobject]@{ Kind = 'Key'; Path = $c.Name; Size = [int64]0; Sure = $cands[$ck] }) } } }
+        }
+    }
+    if ($o.Key -and (Test-Path -LiteralPath $o.Key)) { [void]$out.Add([pscustomobject]@{ Kind = 'Key'; Path = (Get-Item -LiteralPath $o.Key).Name; Size = [int64]0; Sure = $true }) }   # its entry in the programs list
+    ConvertTo-Json @($out) -Compress
+}
+# delete: folders and shortcuts to the Recycle Bin, registry keys exported to a .reg backup first
+$LeftDelWork = {
+    param($j) $o = $j | ConvertFrom-Json; Add-Type -AssemblyName Microsoft.VisualBasic; $done = 0; $fail = @()
+    if ($o.Backup) { New-Item $o.Backup -ItemType Directory -Force | Out-Null }
+    $n = 0
+    foreach ($i in @($o.Items)) {
+        try {
+            if ($i.Kind -eq 'Key') {
+                if ($o.Backup) { $n++; & reg.exe export $i.Path (Join-Path $o.Backup "$n.reg") /y 2>&1 | Out-Null; if ($LASTEXITCODE -ne 0) { throw 'backup failed' } }   # no backup, no delete
+                Remove-Item -LiteralPath "Registry::$($i.Path)" -Recurse -Force -ErrorAction Stop
+            } elseif ($i.Kind -eq 'Folder') {
+                if ($o.Recycle) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($i.Path, 'OnlyErrorDialogs', 'SendToRecycleBin') } else { Remove-Item -LiteralPath $i.Path -Recurse -Force -ErrorAction Stop }
+            } else {
+                if ($o.Recycle) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($i.Path, 'OnlyErrorDialogs', 'SendToRecycleBin') } else { Remove-Item -LiteralPath $i.Path -Force -ErrorAction Stop }
+            }
+            $done++
+        } catch { $fail += $i.Path }
+    }
+    "$done|$($fail -join ';')"
+}
+function Get-LeftoverArgs($A, [object[]]$All) {
+    $ll = Join-Path $env:USERPROFILE 'AppData\LocalLow'
+    $sm = [Environment]::GetFolderPath('StartMenu') + '\Programs'; $csm = [Environment]::GetFolderPath('CommonStartMenu') + '\Programs'
+    $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData, $env:APPDATA, $env:LOCALAPPDATA, $ll, $sm, $csm, (Join-Path $env:LOCALAPPDATA 'Programs')) | Where-Object { $_ } | Select-Object -Unique
+    $desk = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory'))
+    $prot = @($roots + $desk + @("$env:SystemDrive\", $env:windir, $env:USERPROFILE, $DataDir, $PSScriptRoot, (Split-Path ([Diagnostics.Process]::GetCurrentProcess().MainModule.FileName))) | Where-Object { $_ })
+    @{ Name = $A.Name; Publisher = $A.Publisher; KeyName = $A.KeyName; Location = $A.Location; Key = $A.Key; Roots = $roots; Desktops = $desk
+       KeyRoots = @('HKCU:\Software', 'HKLM:\SOFTWARE', 'HKLM:\SOFTWARE\WOW6432Node'); Protect = $prot
+       Others = @($All | Where-Object { $_.Name -ne $A.Name -and $_.Location -and $_.Location.Length -gt 3 } | ForEach-Object { $_.Location })
+       OtherNames = @($All | Where-Object { $_.Name -ne $A.Name } | ForEach-Object { ("$($_.Name)" -replace '[^\p{L}\p{N}]', '').ToLower() }) }
+}
+$UnSorts = [ordered]@{ 'Name' = { $_.Name }; 'Size' = { -[double]$_.SizeMB }; 'Newest' = { if ($_.Date) { -$_.Date.Ticks } else { 0 } } }
+function Get-AppIcon($A) {
+    $p = ("$($A.Icon)" -replace ',\s*-?\d+\s*$', '').Trim().Trim('"')
+    if (-not $p -or -not (Test-Path -LiteralPath $p -PathType Leaf)) { return }
+    if (-not $script:UnIcons) { $script:UnIcons = @{} }
+    if (-not $script:UnIcons.ContainsKey($p)) { $script:UnIcons[$p] = Get-ExeIcon $p }
+    $script:UnIcons[$p]
+}
+function New-UnRow($A) {
+    $b = New-Object Windows.Controls.Border; $b.Style = $Window.FindResource('Card'); $b.Margin = '0,0,0,8'; $b.Padding = '14,10'; $b.Tag = $A
+    $g = New-Object Windows.Controls.Grid; foreach ($w in 'Auto', '*', 'Auto') { $cd = New-Object Windows.Controls.ColumnDefinition; $cd.Width = $(if ($w -eq '*') { New-Object Windows.GridLength 1, 'Star' } else { [Windows.GridLength]::Auto }); $g.ColumnDefinitions.Add($cd) }
+    $ib = New-Object Windows.Controls.Border; $ib.Width = 38; $ib.Height = 38; $ib.CornerRadius = 9; $ib.Background = '#1A1A1E'; $ib.Margin = '0,0,14,0'
+    $ic = Get-AppIcon $A
+    if ($ic) { $im = New-Object Windows.Controls.Image; $im.Source = $ic; $im.Width = 26; $im.Height = 26; $ib.Child = $im }
+    else { $ib.Child = New-Object Windows.Controls.TextBlock -Property @{ Text = "$($A.Name)".Substring(0, 1).ToUpper(); Foreground = '#C9C9CF'; FontWeight = 'Bold'; HorizontalAlignment = 'Center'; VerticalAlignment = 'Center' } }
+    [void]$g.Children.Add($ib)
+    $sp = New-Object Windows.Controls.StackPanel; $sp.VerticalAlignment = 'Center'; [Windows.Controls.Grid]::SetColumn($sp, 1)
+    [void]$sp.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = $A.Name; FontSize = 14; FontWeight = 'SemiBold'; Foreground = '#EDEDEF'; TextTrimming = 'CharacterEllipsis' }))
+    $desc = @($A.Publisher, $(if ($A.Version) { "v$($A.Version)" }), $(if ($A.SizeMB) { Format-Size ($A.SizeMB * 1MB) }), $(if ($A.Date) { "installed $($A.Date.ToString('MMM d, yyyy'))" })) | Where-Object { $_ }
+    [void]$sp.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = ($desc -join "   $([char]0xB7)   "); FontSize = 12; Foreground = '#85858D'; TextTrimming = 'CharacterEllipsis'; Margin = '0,2,0,0' }))
+    [void]$g.Children.Add($sp)
+    $btn = New-Object Windows.Controls.Button; $btn.Content = 'Uninstall'; $btn.Style = $Window.FindResource('Danger'); $btn.Margin = '12,0,0,0'; $btn.VerticalAlignment = 'Center'; $btn.Tag = $A
+    $btn.Add_Click({ Start-Uninstall $this.Tag }); [Windows.Controls.Grid]::SetColumn($btn, 2); [void]$g.Children.Add($btn)
+    $b.Child = $g
+    $menu = [ordered]@{ 'Uninstall' = { Start-Uninstall $this.Tag }; 'Force remove (skip its uninstaller)' = { Start-Uninstall $this.Tag -Force } }
+    if ($A.Location -and (Test-Path -LiteralPath $A.Location)) { $menu['Open install folder'] = { Start-Process explorer.exe "`"$($this.Tag.Location)`"" } }
+    $menu['Search online'] = { Start-Process "https://www.google.com/search?q=$([uri]::EscapeDataString("$($this.Tag.Name) $($this.Tag.Publisher)"))" }
+    $menu['Copy name'] = { [Windows.Clipboard]::SetText($this.Tag.Name); Set-Status "Copied: $($this.Tag.Name)" }
+    $b.ContextMenu = New-Menu $A $menu
+    $b
+}
+function Update-UnList {
+    $script:UnApps = @(Get-InstalledApps); $script:UnLoaded = $true
+    if (-not $script:UnSort) { $script:UnSort = 'Name' }
+    $ui.UnList.Children.Clear()
+    foreach ($a in @($script:UnApps | Sort-Object $UnSorts[$script:UnSort], Name)) { [void]$ui.UnList.Children.Add((New-UnRow $a)) }
+    Show-PillRow $ui.UnSortRow $UnSorts.Keys $script:UnSort { $script:UnSort = $this.Tag; Update-UnList }
+    foreach ($b in $ui.UnSortRow.Children) { $b.Margin = '0,0,6,0' }
+    Update-UnFilter
+}
+function Update-UnFilter {
+    $q = $ui.TxtUnSearch.Text.Trim(); $ui.TxtUnSearchHint.Visibility = if ($q) { 'Collapsed' } else { 'Visible' }; $n = 0; $mb = 0
+    foreach ($c in $ui.UnList.Children) { $on = -not $q -or "$($c.Tag.Name) $($c.Tag.Publisher)" -like "*$q*"; $c.Visibility = if ($on) { 'Visible' } else { 'Collapsed' }; if ($on) { $n++; $mb += [double]$c.Tag.SizeMB } }
+    $ui.TxtUnCount.Text = "$n PROGRAM(S)$(if ($mb) { "   $([char]0xB7)   $((Format-Size ($mb * 1MB)).ToUpper())" })"
+}
+function Show-Uninst { if (-not $script:UnLoaded) { Update-UnList } }
+function Set-LeftState([string]$Head, [string]$Sub, [bool]$Busy, [bool]$CanScan) {
+    $ui.LeftCard.Visibility = 'Visible'; $ui.TxtLeftHead.Text = $Head; $ui.TxtLeftSub.Text = $Sub
+    $ui.LeftBusy.Visibility = if ($Busy) { 'Visible' } else { 'Collapsed' }; $ui.BtnLeftScan.IsEnabled = $CanScan -and -not $Busy
+    $ui.BtnLeftDelete.IsEnabled = -not $Busy -and @($ui.LeftList.Children | Where-Object { $_.IsChecked }).Count -gt 0; $ui.BtnLeftClose.IsEnabled = -not $Busy
+    $ui.LeftCard.BringIntoView()
+}
+function Start-Uninstall($A, [switch]$Force) {
+    if ($script:UnBusy) { Set-Status 'Finish the uninstall that is already running first.' $true; return }
+    $q = if ($Force) { "Force remove $($A.Name)?`n`nIts uninstaller is skipped. Next you pick which of its files and registry entries to delete. Use this when the normal uninstall fails." }
+         else { "Uninstall $($A.Name)?`n`nIts own uninstaller opens next. When it is done, Hype Tweaks looks for the files and registry entries it left behind." }
+    if ((Show-Dialog $AppName $q @('Yes', 'No') $(if ($Force) { 'warn' } else { 'question' })) -ne 'Yes') { return }
+    $script:UnCur = $A; $ui.LeftList.Children.Clear()
+    if ($Force) { Start-LeftScan; return }
+    $script:UnBusy = $true; Set-LeftState "Uninstalling $($A.Name)" 'Finish the steps in its uninstaller window.' $true $false
+    Invoke-Bg { param($c) (Start-Process cmd.exe -ArgumentList "/c ""$c""" -WindowStyle Hidden -PassThru -Wait).ExitCode } ($A.Uninstall -replace '(?i)(msiexec(\.exe)?"?\s+)/I', '$1/X') {
+        param($out) $script:UnBusy = $false
+        if (Test-Path -LiteralPath $script:UnCur.Key) {   # some uninstallers hand off to another window and return at once
+            Set-LeftState "$($script:UnCur.Name): uninstaller closed" 'If its window is still open, finish it first. Then scan for leftovers. If you cancelled, just close this.' $false $true
+        } else { Start-LeftScan }
+    }
+}
+function Start-LeftScan {
+    $a = $script:UnCur; if (-not $a) { return }
+    $script:UnBusy = $true; $ui.LeftList.Children.Clear(); Set-LeftState "Looking for leftovers of $($a.Name)" 'Checking Program Files, AppData, ProgramData, shortcuts and the registry...' $true $false
+    Invoke-Bg $LeftoverWork (ConvertTo-Json (Get-LeftoverArgs $a @(Get-InstalledApps)) -Depth 4 -Compress) { param($out)
+        $script:UnBusy = $false; $items = @(try { ($out | ConvertFrom-Json) | ForEach-Object { $_ } } catch { }) | Where-Object { $_ -and $_.Path }   # ForEach-Object: PowerShell 5 returns a JSON list as one item
+        Show-Leftovers $items; Update-UnList
+    }
+}
+function Show-Leftovers($Items) {
+    $ui.LeftList.Children.Clear(); $Items = @($Items | ForEach-Object { $_ } | Where-Object { $_ -and $_.Path })
+    foreach ($i in $Items) {
+        $cb = New-Object Windows.Controls.CheckBox; $cb.IsChecked = $i.Sure -ne $false; $cb.Tag = $i; $cb.Margin = '0,0,0,6'; $cb.Foreground = '#D0D0D6'
+        $cb.Content = "$(@{ Folder = 'Folder'; File = 'Shortcut'; Key = 'Registry' }[$i.Kind]):   $($i.Path)$(if ($i.Size) { "   ($(Format-Size $i.Size))" })$(if ($i.Sure -eq $false) { '   (shared name: check before deleting)' })"
+        $cb.Add_Click({ $ui.BtnLeftDelete.IsEnabled = @($ui.LeftList.Children | Where-Object { $_.IsChecked }).Count -gt 0 })
+        [void]$ui.LeftList.Children.Add($cb)
+    }
+    $n = $Items.Count; $name = $script:UnCur.Name
+    if ($n) { Set-LeftState "$n leftover(s) from $name" 'Untick anything you want to keep. Folders go to the Recycle Bin; registry keys are backed up first.' $false $true }
+    else { Set-LeftState "$name is fully removed" 'No leftover files or registry entries were found.' $false $true }
+}
+$ui.BtnLeftScan.Add_Click({ Start-LeftScan })
+$ui.BtnLeftClose.Add_Click({ $ui.LeftCard.Visibility = 'Collapsed'; $ui.LeftList.Children.Clear(); $script:UnCur = $null })
+$ui.BtnLeftDelete.Add_Click({
+    $sel = @($ui.LeftList.Children | Where-Object { $_.IsChecked } | ForEach-Object { $_.Tag }); if (-not $sel) { return }
+    if ((Show-Dialog $AppName "Delete $($sel.Count) leftover(s) of $($script:UnCur.Name)?`n`nFolders and shortcuts go to the Recycle Bin. Registry keys are saved to a .reg backup first, in Hype Tweaks' data folder." @('Delete', 'Cancel') 'warn') -ne 'Delete') { return }
+    $bk = Join-Path $DataDir "Uninstall backups\$(("$($script:UnCur.Name)" -replace '[\\/:*?"<>|]', '_').Trim()) $(Get-Date -Format 'yyyy-MM-dd HHmm')"
+    $script:UnBusy = $true; Set-LeftState "Deleting leftovers of $($script:UnCur.Name)" '' $true $false
+    Invoke-Bg $LeftDelWork (ConvertTo-Json @{ Items = $sel; Recycle = $true; Backup = $bk } -Depth 4 -Compress) { param($out)
+        $script:UnBusy = $false; $d, $f = "$out" -split '\|', 2; $fails = @("$f" -split ';' | Where-Object { $_ })
+        $ui.LeftList.Children.Clear()
+        foreach ($x in $fails) { [void]$ui.LeftList.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = "Could not delete (in use or protected): $x"; Foreground = '#FFB3BC'; TextWrapping = 'Wrap'; Margin = '0,0,0,4' })) }
+        Set-LeftState "Removed $d leftover(s) of $($script:UnCur.Name)" $(if ($fails) { "$($fails.Count) could not be deleted. Close the program if it is still running, or restart and scan again." } else { 'All done. Deleted folders can be restored from the Recycle Bin.' }) $false $true
+        Update-UnList; Set-Status "Uninstaller: removed $d leftover(s)."
+    }
+})
+$ui.BtnUnRefresh.Add_Click({ Update-UnList; Set-Status 'Program list refreshed.' })
+$ui.TxtUnSearch.Add_TextChanged({ Update-UnFilter })
 
 # ---------------------------------------------------------------- tool downloads (links only: the browser opens the official page)
 $ToolLinks = @(   # name, what it is for, official page, winget id
@@ -7646,7 +7846,7 @@ function Show-StretchGames {
 $OcWork = {
     param($smi)
     $r = [ordered]@{}
-    try { $c = Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1; $r.Cpu = "$($c.Name)".Trim(); $r.CpuBase = [int]$c.MaxClockSpeed; $r.Cores = [int]$c.NumberOfCores; $r.Threads = [int]$c.NumberOfLogicalProcessors } catch { }
+    try { $c = Get-CimInstance Win32_Processor -Property Name, MaxClockSpeed, NumberOfCores, NumberOfLogicalProcessors -ErrorAction Stop | Select-Object -First 1; $r.Cpu = "$($c.Name)".Trim(); $r.CpuBase = [int]$c.MaxClockSpeed; $r.Cores = [int]$c.NumberOfCores; $r.Threads = [int]$c.NumberOfLogicalProcessors } catch { }
     try { $pp = (Get-Counter '\Processor Information(_Total)\% Processor Performance' -SampleInterval 1 -MaxSamples 1 -ErrorAction Stop).CounterSamples[0].CookedValue; $r.CpuNow = [int]($r.CpuBase * $pp / 100) } catch { }
     try { $m = @(Get-CimInstance Win32_PhysicalMemory -ErrorAction Stop); $r.RamNow = [int]($m | Measure-Object ConfiguredClockSpeed -Minimum).Minimum; $r.RamRated = [int]($m | Measure-Object Speed -Maximum).Maximum; $r.RamType = [int]$m[0].SMBIOSMemoryType; $r.RamParts = (@($m | ForEach-Object { "$($_.PartNumber)".Trim() } | Select-Object -Unique) -join ', ') } catch { }
     if ($smi) {
@@ -7718,12 +7918,12 @@ $ui.BtnOcRefresh.Add_Click({ Show-Oc })
 
 # ---------------------------------------------------------------- events
 $ui.BtnChangeKey.Add_Click({ [void](Request-License 'Enter a new key. If you cancel, your current key stays active.' 'Cancel') })
-$Pages = @{ NavRecApps = 'PageRecApps'; NavMacro = 'PageMacro'; NavSpotify = 'PageSpotify'; NavAbout = 'PageAbout'; NavDash = 'PageDash'; NavPerf = 'PagePerf'; NavInput = 'PageInput'; NavNet = 'PageNet'; NavPriv = 'PagePriv'; NavWin = 'PageWin'
+$Pages = @{ NavUninst = 'PageUninst'; NavRecApps = 'PageRecApps'; NavMacro = 'PageMacro'; NavSpotify = 'PageSpotify'; NavAbout = 'PageAbout'; NavDash = 'PageDash'; NavPerf = 'PagePerf'; NavInput = 'PageInput'; NavNet = 'PageNet'; NavPriv = 'PagePriv'; NavWin = 'PageWin'
             NavClean = 'PageClean'; NavStart = 'PageStart'; NavBoost = 'PageBoost'; NavDebloat = 'PageDebloat'; NavBench = 'PageBench'; NavMon = 'PageMon'; NavSettings = 'PageSettings'
             NavDisplay = 'PageDisplay'; NavPad = 'PagePad'; NavApps = 'PageApps'; NavTools = 'PageTools'; NavFans = 'PageFans'; NavFixer = 'PageFixer'
             NavProfiles = 'PageProfiles'; NavColor = 'PageColor'; NavTasks = 'PageTasks'; NavRec = 'PageRec'; NavMouse = 'PageMouse'; NavKeys = 'PageKeys'
             NavGpu = 'PageGpu'; NavAudio = 'PageAudio'; NavSvc = 'PageSvc'; NavStorage = 'PageStorage'; NavSec = 'PageSec'; NavLib = 'PageLib'; NavFpsTool = 'PageFpsTool'; NavHist = 'PageHist'; NavHwid = 'PageHwid'; NavStretch = 'PageStretch'; NavOc = 'PageOc' }
-$PageWords = @{ NavRecApps = 'recommended apps best browser launcher steam epic discord vencord obs install programs software'; NavMacro = 'macro auto clicker autoclicker anti afk idle kick record play keys mouse'; NavSpotify = 'spotify music song play pause skip next shuffle'; NavAbout = 'about help guide what does every tool explain'; NavFixer = 'repair fix sfc dism bluetooth winsock network reset search start menu sound audio printer'; NavFpsTool = 'overlay fps counter presentmon frame test 1% lows frametime'; NavLib = 'games hub library launch play steam epic riot battle.net config settings file'; NavStorage = 'ssd hdd trim drive disk page file space wear'
+$PageWords = @{ NavUninst = 'uninstall uninstaller remove delete program leftovers revo force registry'; NavRecApps = 'recommended apps best browser launcher steam epic discord vencord obs install programs software'; NavMacro = 'macro auto clicker autoclicker anti afk idle kick record play keys mouse'; NavSpotify = 'spotify music song play pause skip next shuffle'; NavAbout = 'about help guide what does every tool explain'; NavFixer = 'repair fix sfc dism bluetooth winsock network reset search start menu sound audio printer'; NavFpsTool = 'overlay fps counter presentmon frame test 1% lows frametime'; NavLib = 'games hub library launch play steam epic riot battle.net config settings file'; NavStorage = 'ssd hdd trim drive disk page file space wear'
     NavSec = 'defender antivirus firewall tpm secure boot exclusion'; NavGpu = 'gpu nvidia amd clocks overclock afterburner pcie power'; NavAudio = 'sound headset headphones volume mixer per app booster eq equalizer bass footsteps loud'
     NavSvc = 'services background'; NavHist = 'history undo log changes'; NavHwid = 'hwid serial number hardware id uuid mac address motherboard disk'; NavStretch = 'stretched stretch res resolution 4:3 1440x1080 black bars native scaling centered refresh rate'; NavOc = 'overclock oc xmp expo pbo undervolt power limit afterburner'; NavClean = 'junk temp cache space'; NavTasks = 'process end task'; NavBench = 'benchmark score report card share'; NavStart = 'boot time startup speed'; NavKeys = 'key tester chatter keyboard'; NavDisplay = 'dead pixel test ufo ghosting motion'; NavColor = 'oled black deep contrast dark mode'; NavMouse = 'polling rate hz dpi acceleration sensitivity converter cm 360 valorant cs2 fortnite r6 siege marvel rivals'
     NavNet = 'ping dns tcp wifi ethernet server region mac address changer spoof'; NavBoost = 'priority'; NavRec = 'recommended best settings'; NavSettings = 'theme color accent alerts setup code customize size scale background hex start page hide' }
@@ -7739,7 +7939,7 @@ foreach ($n in $Pages.Keys) {
         $page.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, $slide)
         switch ($this.Name) {
             'NavStart' { Show-Startup; Show-Boot } 'NavBoost' { Show-Boost } 'NavNet' { Show-Dns; Show-Mac } 'NavDebloat' { Show-Debloat }
-            'NavClean' { Show-AutoClean; Show-Disk; if (-not $script:CleanScanned) { $script:CleanScanned = $true; Start-Clean $true } } 'NavBench' { Show-Bench (Read-Bench) } 'NavTools' { Update-DlInstalled } 'NavRecApps' { Show-RecApps; Update-DlInstalled } 'NavFans' { Show-Fans; Update-DlInstalled } 'NavSettings' { Show-Settings; Show-Customize } 'NavDisplay' { Show-Display } 'NavPad' { $PadTimer.Start() } 'NavApps' { Show-Apps } 'NavInput' { Show-Timer }
+            'NavClean' { Show-AutoClean; Show-Disk; if (-not $script:CleanScanned) { $script:CleanScanned = $true; Start-Clean $true } } 'NavBench' { Show-Bench (Read-Bench) } 'NavTools' { Update-DlInstalled } 'NavRecApps' { Show-RecApps; Update-DlInstalled } 'NavUninst' { Show-Uninst } 'NavFans' { Show-Fans; Update-DlInstalled } 'NavSettings' { Show-Settings; Show-Customize } 'NavDisplay' { Show-Display } 'NavPad' { $PadTimer.Start() } 'NavApps' { Show-Apps } 'NavInput' { Show-Timer }
             'NavProfiles' { Show-Profiles } 'NavColor' { Show-Color } 'NavSpotify' { Update-Spotify; Show-SpOptions; $SpTimer.Start() } 'NavAbout' { Show-About } 'NavMacro' { Show-Macro; $MacroTimer.Start() } 'NavTasks' { $Tasks.Refresh(); Update-TaskStats; $TaskTimer.Start() }
             'NavMon' { if (-not $script:UpdChecked) { $script:UpdChecked = $true; Start-UpdateCheck } }
             'NavRec' { Show-Rec } 'NavMouse' { Show-Mouse; Show-Sens } 'NavKeys' { Show-FilterKeys } 'NavPerf' { Show-Fps }
@@ -8908,6 +9108,7 @@ $AboutInfo = [ordered]@{
     NavSec = 'A quick check of what keeps your PC safe, and what anti-cheat games need.'
     NavHist = 'Every change Hype Tweaks made, newest first. Undo any of them here.'
     NavHwid = 'The serial numbers and IDs of every part (read-only).'
+    NavUninst = 'Removes programs completely: runs their uninstaller, then finds and deletes the files and registry entries they leave behind.'
     NavRecApps = 'Our pick of the best apps for each job, like browsers, game launchers, Discord, recording and PC tools, with why and one-click install.'
     NavTools = 'Trusted tools and apps installed in one click from their official sources.'
     NavAbout = 'This page.'
@@ -9828,6 +10029,39 @@ if ($SelfTest) {
         if (($d -in 'Top', 'Bottom') -ne ($NavPanel.Orientation -eq 'Horizontal')) { throw "dock $d orientation" }
     }
     if ($ui.SideBg.BorderThickness.Right -ne 1 -or $ui.TxtVersion.Visibility -ne 'Visible' -or $ui.NavDash.Margin.Left -ne 12) { throw 'dock back to left' }
+    $tr = Join-Path $env:TEMP "ht-uninst-test-$PID"; Remove-Item $tr -Recurse -Force -ErrorAction SilentlyContinue
+    foreach ($d in 'PF\Contoso Widget Pro\bin', 'AD\HTTestContoso\Contoso Widget Pro', 'AD\Contoso Widget Pro Shared', 'LD\ContosoWidgetPro', 'PF\Other App\Contoso Widget Pro', 'PD\Contoso Widget Pro', 'DK') { New-Item (Join-Path $tr $d) -ItemType Directory -Force | Out-Null }
+    Set-Content (Join-Path $tr 'PF\Contoso Widget Pro\bin\a.dll') ('x' * 2048); Set-Content (Join-Path $tr 'DK\Contoso Widget Pro.lnk') 'x'; Set-Content (Join-Path $tr 'DK\Notepad.lnk') 'x'
+    $rk = 'HKCU:\Software\HTTestContoso'; New-Item "$rk\Contoso Widget Pro" -Force | Out-Null; New-Item "$rk\Keep Me" -Force | Out-Null; New-Item 'HKCU:\Software\HTTestUninstEntry' -Force | Out-Null
+    $fa = [pscustomobject]@{ Name = 'Contoso Widget Pro 2.4.1 (x64)'; Publisher = 'HTTestContoso, Inc.'; KeyName = '{01234567-89AB-CDEF-0123-456789ABCDEF}'; Location = (Join-Path $tr 'PF\Contoso Widget Pro'); Key = 'HKCU:\Software\HTTestUninstEntry' }
+    $la = @{ Name = $fa.Name; Publisher = $fa.Publisher; KeyName = $fa.KeyName; Location = $fa.Location; Key = $fa.Key; Roots = @('PF', 'AD', 'LD', 'PD' | ForEach-Object { Join-Path $tr $_ }); Desktops = @(Join-Path $tr 'DK')
+             KeyRoots = @('HKCU:\Software'); Protect = @(@('PF', 'AD', 'LD', 'PD', 'DK') | ForEach-Object { Join-Path $tr $_ }) + $tr; Others = @((Join-Path $tr 'PD\Contoso Widget Pro\Some Game')) }   # another program installed inside: that folder must stay
+    $lo = @((& $LeftoverWork (ConvertTo-Json $la -Depth 4 -Compress) | ConvertFrom-Json) | ForEach-Object { $_ }); $lp = @($lo | ForEach-Object { $_.Path.Replace($tr, '~') })
+    $want = '~\PF\Contoso Widget Pro', '~\AD\HTTestContoso\Contoso Widget Pro', '~\DK\Contoso Widget Pro.lnk', 'HKEY_CURRENT_USER\Software\HTTestContoso\Contoso Widget Pro', 'HKEY_CURRENT_USER\Software\HTTestUninstEntry'
+    "uninstaller leftovers: $($lp -join ' | ')"
+    foreach ($w in $want) { if ($w -notin $lp) { throw "leftover missed: $w" } }
+    foreach ($w in '~\AD\Contoso Widget Pro Shared', '~\PF\Other App\Contoso Widget Pro', '~\PD\Contoso Widget Pro', '~\DK\Notepad.lnk', 'HKEY_CURRENT_USER\Software\HTTestContoso\Keep Me', 'HKEY_CURRENT_USER\Software\HTTestContoso') { if ($w -in $lp) { throw "leftover too wide: $w" } }
+    if ($lp -contains '~\LD\ContosoWidgetPro' -eq $false) { throw 'leftover: name without spaces missed' }
+    $pf = @($lo | Where-Object { $_.Path -eq $fa.Location })
+    if (@($lo | Where-Object { $_.Path -like '*Contoso Widget Pro\bin*' }).Count -or $pf.Count -ne 1 -or [int64]$pf[0].Size -lt 2048) { throw "leftover folder size or nesting: $(@($lo | ForEach-Object { "$($_.Path)=$($_.Size)" }) -join ', ')" }
+    if (@($lo | Where-Object { $_.Sure -ne $true }).Count) { throw 'leftover marked unsure' }
+    $la.OtherNames = @('contosowidgetprohelper'); $ls = @((& $LeftoverWork (ConvertTo-Json $la -Depth 4 -Compress) | ConvertFrom-Json) | ForEach-Object { $_ })   # another program's name starts the same
+    $bad = @($ls | Where-Object { ($_.Path -eq $fa.Location -or $_.Path -like '*HTTestUninstEntry') -ne [bool]$_.Sure }); if ($bad.Count -or $ls.Count -ne $lo.Count) { throw "leftover shared names: $(@($ls | ForEach-Object { "$($_.Path)=$($_.Sure)" }) -join ', ')" }
+    $bk = Join-Path $tr 'backup'; $dr = & $LeftDelWork (ConvertTo-Json @{ Items = @($lo); Recycle = $false; Backup = $bk } -Depth 4 -Compress)
+    if ($dr -ne "$($lo.Count)|" -or (Test-Path "$rk\Contoso Widget Pro") -or -not (Test-Path "$rk\Keep Me") -or (Test-Path $fa.Location) -or @(Get-ChildItem $bk -Filter *.reg).Count -ne 2) { throw "leftover delete: $dr" }
+    Remove-Item $rk -Recurse -Force; Remove-Item $tr -Recurse -Force
+    $sa = @(Get-InstalledApps)[0]; $ga = Get-LeftoverArgs $sa @(Get-InstalledApps); if ($ga.Protect -notcontains $env:ProgramFiles -or $ga.Roots -notcontains $env:APPDATA -or @($ga.Others) -contains $sa.Location) { throw 'leftover args' }
+    Update-UnList; if ($ui.UnList.Children.Count -lt 3 -or $ui.UnSortRow.Children.Count -ne 3 -or $ui.TxtUnCount.Text -notmatch '^\d+ PROGRAM') { throw "uninstaller list: $($ui.TxtUnCount.Text)" }
+    $script:UnSort = 'Size'; Update-UnList; $s1 = [double]$ui.UnList.Children[0].Tag.SizeMB; $s2 = [double]$ui.UnList.Children[1].Tag.SizeMB; if ($s1 -lt $s2) { throw 'uninstaller sort' }; $script:UnSort = 'Name'
+    $ui.TxtUnSearch.Text = 'zzzz-nothing'; if (@($ui.UnList.Children | Where-Object Visibility -eq 'Visible').Count) { throw 'uninstaller search' }; $ui.TxtUnSearch.Text = ''
+    "uninstaller: $($ui.TxtUnCount.Text), $(@($ui.UnList.Children | Where-Object { $_.Child.Children[0].Child -is [Windows.Controls.Image] }).Count) with icons"
+    # startup speed-ups must read the same values as the slow calls they replaced (the PC id ties licenses to this PC)
+    if (@(Get-CimInstance Win32_Processor -Property ProcessorId)[0].ProcessorId -ne @(Get-CimInstance Win32_Processor)[0].ProcessorId) { throw 'narrow processor query: ProcessorId differs' }
+    $tOn = @(Get-TeleTaskOn); $tOld = @(Get-TeleTasks | ForEach-Object { $_.State -ne 'Disabled' })
+    if (($tOn -join ',') -ne ($tOld -join ',')) { throw "telemetry task check: $($tOn -join ',') vs $($tOld -join ',')" }
+    $nt = @($Tweaks | Where-Object Nic); $script:NicCache = @{}; $n1 = @($nt | ForEach-Object { Test-Tweak $_ }) -join ','; $script:NicCache = $null; $n2 = @($nt | ForEach-Object { Test-Tweak $_ }) -join ','
+    if ($n1 -ne $n2) { throw "nic cache: $n1 vs $n2" }
+    "startup checks: pc id ok, telemetry tasks $($tOn -join ','), $($nt.Count) adapter tweaks same with cache"
     Show-RecApps; $na = @($RecApps.Values | ForEach-Object { $_ }).Count
     if ($ui.AppsList.Children.Count -ne 2 * $RecApps.Count -or @($ui.AppsList.Children | Where-Object { $_ -is [Windows.Controls.Primitives.UniformGrid] } | ForEach-Object { $_.Children.Count } | Measure-Object -Sum).Sum -ne $na) { throw 'recommended apps' }
     foreach ($c in $RecApps.Keys) { if (@($RecApps[$c] | Where-Object { $_[6] }).Count -ne 1 -or @($RecApps[$c] | Where-Object { $_.Count -lt 7 -or $_[3] -notmatch '^https://' }).Count) { throw "recommended apps data: $c" } }
@@ -9874,6 +10108,9 @@ if ($SelfTest) {
 if (-not $ScreenshotDir) {
     $License = if (Test-Path $LicenseFile) { Test-LicenseKey (Get-Content $LicenseFile -Raw) }
     $note = Get-LicenseProblem
+    if ($note -and -not $PolicyFresh -and (Test-Path $LicenseFile)) {   # the saved policy may be older than an extension or unpause: check the newest before asking
+        Update-Policy; $License = Test-LicenseKey (Get-Content $LicenseFile -Raw); $note = Get-LicenseProblem
+    }
     if (-not $note -and -not (Test-LockProof $License)) {   # no recent proof that this key belongs to this PC: ask the server
         $st = Invoke-LockCheck $License
         if ($st -ne 'ok') { $note = $LockMessages[$st] }
