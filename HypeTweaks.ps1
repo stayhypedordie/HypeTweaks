@@ -7,7 +7,8 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.40'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.41'                          # bump for each release; the GitHub release tag must be v<this>
+$WinBuild   = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber   # not OSVersion: Windows tells the .exe it is an old version (no Windows 10/11 entry in its manifest)
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -5781,7 +5782,7 @@ function Show-SystemInfo {
     Add-HealthRow ($hags -and $hags.Value -eq 2) 'Hardware-accelerated GPU scheduling' $(if ($hags -and $hags.Value -eq 2) { 'On.' } else { 'Off. Turning it on lowers latency on modern GPUs (FPS & Performance page, then restart).' })
     $hvci = Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity' 'Enabled'
     if ($hvci -and $hvci.Value -eq 1) { Add-HealthRow $false 'Memory integrity: on' 'Safer, but can cost a few % FPS in some games. Your choice: Windows Security > Device security > Core isolation.' }
-    if ([Environment]::OSVersion.Version.Build -lt 22000) { Add-HealthRow $false 'Windows 10' 'Windows 10 no longer gets free security updates. Windows 11 also schedules games better on new CPUs.' }
+    if ($WinBuild -lt 22000) { Add-HealthRow $false 'Windows 10' 'Windows 10 no longer gets free security updates. Windows 11 also schedules games better on new CPUs.' }
     $reboot = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
     if ($reboot) { Add-HealthRow $false 'Restart pending' 'Updates are waiting for a restart. Restart before gaming so they do not install mid-game.' }
     Add-HealthRow ($up.TotalDays -lt 7) "Uptime: $([int]$up.TotalDays) day(s)" $(if ($up.TotalDays -lt 7) { 'Good.' } else { 'Restart once a week: it clears memory leaks and stutter.' })
@@ -10617,7 +10618,7 @@ function Show-GpuDrv {
 }
 function Start-GpuDrvCheck {
     Show-GpuDrv; if (-not $NvSmi) { return }
-    Invoke-Bg $GpuDrvWork @{ Smi = $NvSmi; Ids = "$($AppSettings.GpuIds)"; Laptop = [bool]$IsLaptop; Os = $(if ([Environment]::OSVersion.Version.Build -ge 22000) { 135 } else { 57 }) } { param($out)
+    Invoke-Bg $GpuDrvWork @{ Smi = $NvSmi; Ids = "$($AppSettings.GpuIds)"; Laptop = [bool]$IsLaptop; Os = $(if ($WinBuild -ge 22000) { 135 } else { 57 }) } { param($out)
         $script:GpuAsked = $true; $d = try { $out | ConvertFrom-Json } catch { $null }; if (-not $d.Cur -or -not @($d.List).Count) { Show-GpuDrv; return }
         if ($ScreenshotDir) { $script:GpuDrv = $d; $script:GpuPick = Get-DrvPick $d ''; Show-GpuDrv; return }   # a picture run saves nothing
         if ($AppSettings.GpuIds -ne $d.Ids) { Set-AppSetting 'GpuIds' $d.Ids }
@@ -10790,7 +10791,7 @@ foreach ($b in 'BtnTimer05', 'BtnTimer1', 'BtnTimerOff') {
         $want = [uint32]$this.Tag
         if ($want) { [void][HT.Native]::SetTimerRes($want, $true); $script:TimerHeld = $want }
         Show-Timer
-        $tip = if ($want -and [Environment]::OSVersion.Version.Build -ge 22000 -and -not (Test-Tweak ($Tweaks | Where-Object Id -eq 'timerres'))) { '  On Windows 11, also turn on "Global timer resolution" below so games get it too.' }
+        $tip = if ($want -and $WinBuild -ge 22000 -and -not (Test-Tweak ($Tweaks | Where-Object Id -eq 'timerres'))) { '  On Windows 11, also turn on "Global timer resolution" below so games get it too.' }
         Set-Status $(if ($want) { "Timer resolution set to $($want / 10000) ms while $AppName is open.$tip" } else { 'Timer resolution back to the Windows default.' })
     })
 }
@@ -13607,6 +13608,7 @@ if ($SelfTest) {
     & $mk "$mt\pd\V\a" 'good'; & $mk "$mt\pd\V.ht-old\a" 'evil'; Set-Content "$mt\restore.json" (ConvertTo-Json @{ Name = 'x'; Dirs = @("$mt\pd\V"); Done = $false }); $ac = [IO.File]::GetAccessControl("$mt\restore.json"); $ac.SetOwner([Security.Principal.WindowsIdentity]::GetCurrent().User); [IO.File]::SetAccessControl("$mt\restore.json", $ac)
     [void](& $sRun @{ Op = 'repair'; Admin = $true }); if ((Get-Content "$mt\pd\V\a") -ne 'good') { throw 'planted restore journal' }
     [HT.Files]::Delete($mt); "game move and saves: ok"
+    if ($WinBuild -ne [int](Get-CimInstance Win32_OperatingSystem).BuildNumber -or ($PSCommandPath -and (Select-String -LiteralPath $PSCommandPath -SimpleMatch ('OSVersion' + '.Version') -Quiet))) { throw "Windows build $WinBuild" }
     "SELFTEST OK: $($Tweaks.Count) tweaks, $(@(Get-StartupItems).Count) startup items, XAML loaded"
     exit 0
 }
