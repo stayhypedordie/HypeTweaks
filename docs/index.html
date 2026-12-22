@@ -32,7 +32,6 @@
       <a href="#safety">Safety</a><a href="#features">Features</a><a href="#inside">What's inside</a><a href="#faq">FAQ</a>
     </nav>
     <div class="top-cta">
-      <a class="btn ghost sm" href="https://discord.gg/E7GRfgSe7Q" rel="noopener" aria-label="Discord"><svg><use href="#i-discord"/></svg><span>Discord</span></a>
       <a class="btn red sm" href="https://github.com/stayhypedordie/HypeTweaks/releases/latest/download/Hype.Tweaks.exe"><svg><use href="#i-down"/></svg><span>Download</span></a>
     </div>
   </div>
@@ -46,7 +45,7 @@
       <a class="btn red lg" href="https://github.com/stayhypedordie/HypeTweaks/releases/latest/download/Hype.Tweaks.exe">
         <svg><use href="#i-down"/></svg><span>Download for Windows</span><small data-release>latest version</small>
       </a>
-      <a class="btn ghost lg" href="https://discord.gg/E7GRfgSe7Q" rel="noopener"><svg><use href="#i-discord"/></svg><span>Get a key on Discord</span></a>
+      <button class="btn ghost lg" type="button" data-copy="stayhypedornun"><svg><use href="#i-discord"/></svg><span>Get a key: DM stayhypedornun</span></button>
     </div>
     <p class="facts">Windows 10 and 11 <i></i> Runs as administrator <i></i> Updates itself</p>
     <figure class="shot hero-shot">
@@ -124,7 +123,7 @@
     <h2>Up and running in a few minutes.</h2>
     <ol class="steps">
       <li><h3>Download and open it</h3><p>Grab <code>Hype.Tweaks.exe</code> from the latest release. Windows asks for administrator access, because system settings need it.</p></li>
-      <li><h3>Get your key</h3><p>Join the <a href="https://discord.gg/E7GRfgSe7Q" rel="noopener">Discord</a>, get a key and paste it in. A key works on one PC.</p></li>
+      <li><h3>Get your key</h3><p>Message <b>stayhypedornun</b> on Discord for a key, then paste it in. A key works on one PC.</p></li>
       <li><h3>Press Optimize Now</h3><p>The Dashboard applies the safe, recommended tweaks in one go. Or go page by page and pick for yourself.</p></li>
     </ol>
   </section>
@@ -135,7 +134,7 @@
     <details><summary>Windows says it protected my PC. What do I do?</summary><p>The exe is not code-signed yet, so Windows SmartScreen may warn about it. Click <b>More info</b>, then <b>Run anyway</b>. Every release also publishes a SHA-256 checksum next to the exe, so you can check the file is the one that was built.</p></details>
     <details><summary>Why does it need administrator access?</summary><p>Most tweaks change system settings, services and drivers, which Windows only lets administrators change.</p></details>
     <details><summary>How do updates work?</summary><p>Hype Tweaks checks for a new release when it opens and installs it by itself, then restarts. You can switch automatic installs off in Settings and update when you choose.</p></details>
-    <details><summary>How do keys work?</summary><p>Keys come from the Discord server. There are day, week and lifetime keys, and each key locks to one PC.</p></details>
+    <details><summary>How do keys work?</summary><p>Message <b>stayhypedornun</b> on Discord to get one. There are day, week and lifetime keys, and each key locks to one PC.</p></details>
   </section>
 
   <section class="close">
@@ -143,7 +142,7 @@
       <h2>Your PC, tuned for games. Every change reversible.</h2>
       <div class="cta">
         <a class="btn black lg" href="https://github.com/stayhypedordie/HypeTweaks/releases/latest/download/Hype.Tweaks.exe"><svg><use href="#i-down"/></svg><span>Download for Windows</span></a>
-        <a class="btn outline lg" href="https://discord.gg/E7GRfgSe7Q" rel="noopener"><svg><use href="#i-discord"/></svg><span>Join the Discord</span></a>
+        <button class="btn outline lg" type="button" data-copy="stayhypedornun"><svg><use href="#i-discord"/></svg><span>Get a key: DM stayhypedornun</span></button>
       </div>
     </div>
   </section>
@@ -153,12 +152,19 @@
   <a class="brand" href="#"><img src="img/logo.png" alt="" width="24" height="24"><span>Hype <b>Tweaks</b></span></a>
   <nav aria-label="Footer">
     <a href="https://github.com/stayhypedordie/HypeTweaks/releases" rel="noopener">Releases</a>
-    <a href="https://discord.gg/E7GRfgSe7Q" rel="noopener">Discord</a>
   </nav>
   <p>Not affiliated with Microsoft. Windows is a trademark of Microsoft Corporation.</p>
 </footer>
 
 <script>
+// key buttons copy the Discord username, since keys come by DM
+document.querySelectorAll('[data-copy]').forEach(b => b.addEventListener('click', () => {
+  const t = b.querySelector('span'), old = t.textContent;
+  navigator.clipboard.writeText(b.dataset.copy).then(() => {
+    t.textContent = 'Copied. DM it on Discord';
+    setTimeout(() => { t.textContent = old; }, 2500);
+  }, () => {});
+}));
 // show the real latest version and file size on the download button
 fetch('https://api.github.com/repos/stayhypedordie/HypeTweaks/releases/latest')
   .then(r => r.ok ? r.json() : null)

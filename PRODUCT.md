@@ -10,7 +10,7 @@ web
 Website: static HTML/CSS in `docs/`, served by GitHub Pages from this repository (user's choice). The product itself is a Windows desktop app (PowerShell + WPF, shipped as `Hype.Tweaks.exe`).
 
 ## Users
-PC gamers on Windows 10/11 who want higher, steadier FPS and lower input and network latency without hunting through registry guides, forum posts and a dozen separate tools. They download a small exe, get a key through the Discord server, and tune their PC in one sitting.
+PC gamers on Windows 10/11 who want higher, steadier FPS and lower input and network latency without hunting through registry guides, forum posts and a dozen separate tools. They download a small exe, get a key by messaging stayhypedornun on Discord, and tune their PC in one sitting.
 
 ## Product Purpose
 Hype Tweaks is a Windows performance, latency and network tweaker. It applies 139 tweaks across 42 pages (FPS and scheduler, GPU, overclocking, fans, input and mouse, display and stretched resolutions, network and DNS, privacy and debloat, cleanup, storage, security), plus gaming tools (Game Hub launcher, FPS overlay and test, benchmark, macros, Spotify widget). Success: a player opens it, presses Optimize Now, and their PC is measurably snappier, with nothing they can't undo.
@@ -23,7 +23,7 @@ Users find it through Discord and word of mouth, download `Hype.Tweaks.exe` from
 
 ## Capabilities and Constraints
 - Download link: https://github.com/stayhypedordie/HypeTweaks/releases/latest/download/Hype.Tweaks.exe
-- Keys and support: Discord, https://discord.gg/E7GRfgSe7Q
+- Keys and support: DM stayhypedornun on Discord. Do not link the Discord server on the website (owner's choice, 2026-12-21).
 - Windows only; runs as administrator; auto-updates; one copy at a time.
 - Prices are not published on the website (handled in Discord). Do not invent prices.
 
