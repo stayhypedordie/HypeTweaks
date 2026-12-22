@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.43'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.44'                          # bump for each release; the GitHub release tag must be v<this>
 $WinBuild   = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber   # not OSVersion: Windows tells the .exe it is an old version (no Windows 10/11 entry in its manifest)
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
@@ -48,6 +48,9 @@ public static bool SetFilterKeys(uint flags, uint wait, uint delay, uint repeat,
 [DllImport("user32.dll", EntryPoint = "SetWindowPos")] static extern bool SetWindowPosTop(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint f);
 // games that go fullscreen push other topmost windows down; putting the overlay back on top every tick keeps it visible
 public static void KeepOnTop(IntPtr h) { SetWindowPosTop(h, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040); }   // NOSIZE NOMOVE NOACTIVATE SHOWWINDOW
+public static void Place(IntPtr h, int x, int y, int w, int hh) { SetWindowPosTop(h, new IntPtr(-1), x, y, w, hh, 0x0010 | 0x0040); }   // on top, without taking the focus
+[DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint f);
+public static bool KeepAwake(bool on) { return SetThreadExecutionState(on ? 0x80000001 : 0x80000000) != 0; }   // CONTINUOUS (+ SYSTEM_REQUIRED): Windows forgets it when the app closes
 public static int ForegroundPid() { uint p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return (int)p; }
 [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWL(IntPtr h, int i);
 [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern IntPtr SetWL(IntPtr h, int i, IntPtr v);
@@ -339,12 +342,29 @@ public static class Theme {
     public static Dictionary<string, string> Map = new Dictionary<string, string>();
     // the look: Lift = lighter surfaces, Round = corners, Text = text size, Tight = less space in cards, Font, Bright = white text needs a darker accent behind it
     public static int Lift; public static double Round = 1, Text = 1; public static bool Tight, Bright; public static string Font = "";
+    public static bool Tint; public static int Base, Ink = 0xFFFFFF;   // own back and text color: every grey becomes the same step between the two
+    static bool Grey(int c) { int r = c >> 16, g = (c >> 8) & 255, b = c & 255; return Math.Max(r, Math.Max(g, b)) - Math.Min(r, Math.Min(g, b)) <= 16; }
+    static int Ramp(int c) {
+        double t = ((c >> 16) + ((c >> 8) & 255) + (c & 255)) / 765.0; int o = 0;
+        for (int i = 16; i >= 0; i -= 8) { int a = (Base >> i) & 255, z = (Ink >> i) & 255; o |= (int)Math.Round(a + (z - a) * t) << i; } return o;
+    }
+    // for greys that code sets on a text later. Only with a clearly colored text color: a result that is grey itself would be changed again and again
+    static readonly Dictionary<int, System.Windows.Media.Brush> inks = new Dictionary<int, System.Windows.Media.Brush>();
+    public static System.Windows.Media.Brush InkFor(System.Windows.Media.Color c) {
+        int v = c.R << 16 | c.G << 8 | c.B; if (!Tint || c.A != 255 || v < 0x505050 || !Grey(v) || Grey(Ramp(v))) return null;
+        System.Windows.Media.Brush b; if (!inks.TryGetValue(v, out b)) { int o = Ramp(v); b = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb((byte)(o >> 16), (byte)(o >> 8), (byte)o)); b.Freeze(); inks[v] = b; }
+        return b;
+    }
     static string Mul(string n, double k) { return Math.Round(double.Parse(n, CultureInfo.InvariantCulture) * k, 1).ToString(CultureInfo.InvariantCulture); }
     static string Look(string s) {
         if (Lift > 0) s = Regex.Replace(s, "#([0-9A-Fa-f]{2})?([0-9A-Fa-f]{6})(?![0-9A-Fa-f])", m => {
             int c = int.Parse(m.Groups[2].Value, NumberStyles.HexNumber), r = c >> 16, g = (c >> 8) & 255, b = c & 255;   // dark greys only; see-through black stays
             if (Math.Max(r, Math.Max(g, b)) > 0x4F || Math.Max(r, Math.Max(g, b)) - Math.Min(r, Math.Min(g, b)) > 8 || (m.Groups[1].Success && c == 0)) return m.Value;
             return "#" + m.Groups[1].Value + (r + Lift).ToString("X2") + (g + Lift).ToString("X2") + (b + Lift).ToString("X2"); });
+        if (Tint) {
+            s = Regex.Replace(s, "#([0-9A-Fa-f]{2})?([0-9A-Fa-f]{6})(?![0-9A-Fa-f])", m => { int c = int.Parse(m.Groups[2].Value, NumberStyles.HexNumber); return !Grey(c) || (m.Groups[1].Success && c == 0) ? m.Value : "#" + m.Groups[1].Value + Ramp(c).ToString("X6"); });
+            s = Regex.Replace(s, "(Foreground(?:=|\" Value=)['\"])White(?=['\"])", "${1}#" + Ink.ToString("X6"));
+        }
         if (Round != 1) s = Regex.Replace(s, "(CornerRadius(?:=|\" Value=)['\"])([\\d.,]+)", m => m.Groups[1].Value + Regex.Replace(m.Groups[2].Value, "[\\d.]+", n => { double v = double.Parse(n.Value, CultureInfo.InvariantCulture); return v >= 4 && v <= 10 ? Mul(n.Value, Round) : n.Value; }));   // bigger ones are circles
         if (Text != 1) s = Regex.Replace(s, "(FontSize(?:=|\" Value=)['\"])([\\d.]+)", m => m.Groups[1].Value + Mul(m.Groups[2].Value, Text));
         if (Tight) s = Regex.Replace(s, "(Padding(?:=|\" Value=)['\"])20,16", "${1}16,10").Replace("Margin='-20,0,0,0'", "Margin='-16,0,0,0'").Replace("Value=\"0,0,0,10\"", "Value=\"0,0,0,6\"").Replace("Margin='0,0,0,10'", "Margin='0,0,0,6'").Replace("5,0,5,10", "5,0,5,6").Replace("6,0,6,10", "6,0,6,6").Replace("Value=\"0,20,0,10\"", "Value=\"0,14,0,6\"").Replace("32,24,32,28", "26,16,26,20");
@@ -354,6 +374,73 @@ public static class Theme {
     public static string Apply(string s) { if (s == null) return s; s = Look(s); foreach (var kv in Map) s = Regex.Replace(s, Regex.Escape(kv.Key), kv.Value, RegexOptions.IgnoreCase); return s; }
     // control characters (a NUL from a registry name, say) make XAML throw; they are never meant to be shown, so drop them here for every caller
     public static object Parse(string s) { return System.Windows.Markup.XamlReader.Parse(Apply(System.Text.RegularExpressions.Regex.Replace(s, "[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F]", ""))); }
+}
+// runs after every layout, before it is drawn, over all windows, menus and tips of the app: shows texts in the chosen language. Only what is on screen changes;
+// the names behind buttons stay English, so no code has to know about languages. Anything without a translation stays English.
+public static class Live {
+    public static readonly Dictionary<string, string> Map = new Dictionary<string, string>(StringComparer.Ordinal);
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<System.Windows.Controls.TextBlock, string> done = new System.Runtime.CompilerServices.ConditionalWeakTable<System.Windows.Controls.TextBlock, string>();
+    static bool on, busy; public static int Errors;
+    public static string Of(string s) { string r; return s != null && Map.TryGetValue(s, out r) ? r : s; }
+    public static void Start(System.Windows.UIElement any) { if (on) return; on = true; any.LayoutUpdated += delegate { Pass(); }; }
+    static void Pass() {
+        if (busy) return; busy = true;
+        try { foreach (System.Windows.PresentationSource p in System.Windows.PresentationSource.CurrentSources) if (p.CheckAccess() && p.RootVisual != null) Walk(p.RootVisual); }
+        catch (Exception) { Errors++; } finally { busy = false; }   // a text in English is better than a broken window
+    }
+    public static void Walk(System.Windows.DependencyObject o) {
+        var u = o as System.Windows.UIElement; if (u != null && u.Visibility != System.Windows.Visibility.Visible) return;
+        var t = o as System.Windows.Controls.TextBlock; if (t != null) { Fix(t); return; }
+        int n = System.Windows.Media.VisualTreeHelper.GetChildrenCount(o); for (int i = 0; i < n; i++) Walk(System.Windows.Media.VisualTreeHelper.GetChild(o, i));
+    }
+    static void Fix(System.Windows.Controls.TextBlock t) {
+        string r, was, s = t.Text;
+        if (Map.Count > 0 && Map.TryGetValue(s, out r) && r != s && !(done.TryGetValue(t, out was) && was == s)) {   // "Network" is "Red" in Spanish, and Red is a color here: never translate a translation
+            t.SetCurrentValue(System.Windows.Controls.TextBlock.TextProperty, r); done.Remove(t); done.Add(t, r);
+        }
+        if (!Theme.Tint) return;
+        var b = t.Foreground as System.Windows.Media.SolidColorBrush; if (b == null) return; var k = Theme.InkFor(b.Color);
+        if (k != null && System.Windows.DependencyPropertyHelper.GetValueSource(t, System.Windows.Controls.TextBlock.ForegroundProperty).BaseValueSource == System.Windows.BaseValueSource.Local) t.SetCurrentValue(System.Windows.Controls.TextBlock.ForegroundProperty, k);
+    }
+}
+// falling characters behind the pages (Matrix look). Moves only while its window is in front, so it never costs anything during a game
+public class Rain : System.Windows.FrameworkElement {
+    const double W = 15, H = 18; const int Levels = 7;
+    readonly System.Windows.Media.DrawingVisual v = new System.Windows.Media.DrawingVisual(); readonly System.Windows.Threading.DispatcherTimer t = new System.Windows.Threading.DispatcherTimer();
+    readonly Random rnd = new Random(7); readonly System.Windows.Media.Brush[] ink = new System.Windows.Media.Brush[Levels]; System.Windows.Media.GlyphTypeface face; readonly List<ushort> glyphs = new List<ushort>();
+    double[] head = new double[0], speed; int[] len; int rows, tick; public bool Still; public int Frames;
+    public Rain(System.Windows.Media.Color c, bool still) {
+        Still = still; IsHitTestVisible = false; ClipToBounds = true; AddVisualChild(v);
+        for (int i = 0; i < Levels; i++) {   // 0 = the bright head
+            double k = i == 0 ? 0.5 : 0; ink[i] = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb((byte)(i == 0 ? 115 : 74 - i * 10), (byte)(c.R + (255 - c.R) * k), (byte)(c.G + (255 - c.G) * k), (byte)(c.B + (255 - c.B) * k))); ink[i].Freeze();
+        }
+        foreach (var f in new[] { "MS Gothic", "Consolas" }) {   // the Japanese font is not on every PC
+            if (glyphs.Count > 0 || !new System.Windows.Media.Typeface(f).TryGetGlyphTypeface(out face)) continue;
+            ushort g; string set = f == "Consolas" ? "0123456789ABCDEF:=*+<>" : "0123456789:=*+"; if (f != "Consolas") for (char x = '\uFF66'; x <= '\uFF9D'; x++) set += x;
+            foreach (char x in set) if (face.CharacterToGlyphMap.TryGetValue(x, out g) && g != 0) glyphs.Add(g); if (f != "Consolas" && glyphs.Count < 40) glyphs.Clear();
+        }
+        t.Interval = TimeSpan.FromMilliseconds(120); t.Tick += delegate { var w = System.Windows.Window.GetWindow(this); if (!Still && IsVisible && w != null && w.IsActive) { Step(); Draw(); } };
+        Loaded += delegate { t.Start(); }; Unloaded += delegate { t.Stop(); };
+    }
+    protected override int VisualChildrenCount { get { return 1; } }
+    protected override System.Windows.Media.Visual GetVisualChild(int i) { return v; }
+    protected override void OnRenderSizeChanged(System.Windows.SizeChangedInfo i) {
+        base.OnRenderSizeChanged(i); int n = (int)Math.Ceiling(ActualWidth / W); rows = (int)Math.Ceiling(ActualHeight / H);
+        if (n != head.Length) { head = new double[n]; speed = new double[n]; len = new int[n]; for (int c = 0; c < n; c++) { New(c); head[c] = rnd.Next(-rows / 2, rows + len[c]); } }
+        Draw();
+    }
+    void New(int c) { len[c] = rnd.Next(8, 26); speed[c] = 0.35 + rnd.NextDouble() * 0.85; head[c] = -rnd.Next(0, Math.Max(2, rows)); }
+    public void Step() { tick++; for (int c = 0; c < head.Length; c++) { head[c] += speed[c]; if (head[c] - len[c] > rows) New(c); } }
+    public void Draw() {
+        Frames++; if (glyphs.Count == 0) return;
+        var g = new List<ushort>[Levels]; var at = new List<System.Windows.Point>[Levels]; for (int i = 0; i < Levels; i++) { g[i] = new List<ushort>(); at[i] = new List<System.Windows.Point>(); }
+        for (int c = 0; c < head.Length; c++) for (int k = 0, y = (int)Math.Floor(head[c]); k < len[c]; k++, y--) {
+            if (y < 0 || y > rows) continue; int l = k == 0 ? 0 : 1 + (k - 1) * (Levels - 1) / len[c], h = (c * 7919 + y * 104729) & 0xFFFF; if (h % 9 == 0) h += tick / 4;   // a cell keeps its character; some flicker
+            g[l].Add(glyphs[h % glyphs.Count]); at[l].Add(new System.Windows.Point(c * W, -(y + 1) * H));   // glyph offsets count upward
+        }
+        using (var d = v.RenderOpen()) for (int i = 0; i < Levels; i++) if (g[i].Count > 0)
+            d.DrawGlyphRun(ink[i], new System.Windows.Media.GlyphRun(face, 0, false, 14, 1f, g[i], new System.Windows.Point(0, 0), new double[g[i].Count], at[i], null, null, null, null, null));
+    }
 }
 // mouse polling rate: every report the mouse sends arrives as one WM_INPUT once the window registers for raw mouse input
 // finds games no store knows about, by the engine and store files that sit next to a game's exe
@@ -1139,6 +1226,23 @@ public class DriveScan {
         }
     }
 }
+// picking the default sound device. Microsoft has no official way: this is the undocumented one every audio switcher uses. The self-test runs it before each release, so a Windows change shows up there
+[ComImport, Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9")] class PolicyConfigCom { }
+[Guid("F8679F50-850A-41CF-9C72-430F290290C8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPolicyConfig {
+    int GetMixFormat(IntPtr a, IntPtr b); int GetDeviceFormat(IntPtr a, int b, IntPtr c); int ResetDeviceFormat(IntPtr a); int SetDeviceFormat(IntPtr a, IntPtr b, IntPtr c); int GetProcessingPeriod(IntPtr a, int b, IntPtr c, IntPtr d); int SetProcessingPeriod(IntPtr a, IntPtr b);
+    int GetShareMode(IntPtr a, IntPtr b); int SetShareMode(IntPtr a, IntPtr b); int GetPropertyValue(IntPtr a, IntPtr b, IntPtr c); int SetPropertyValue(IntPtr a, IntPtr b, IntPtr c);
+    [PreserveSig] int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string id, int role);
+}
+public static class AudioSwitch {
+    // "" when Windows really uses that device now, else why not
+    public static string Use(string id) {
+        try {
+            var p = (IPolicyConfig)new PolicyConfigCom(); for (int role = 0; role < 3; role++) { int hr = p.SetDefaultEndpoint(id, role); if (hr != 0) return "0x" + hr.ToString("X8"); }
+            return string.Equals(MicTest.DefaultId(0), id, StringComparison.OrdinalIgnoreCase) ? "" : "no change";
+        } catch (Exception e) { return e.Message; }
+    }
+}
 // microphone test: records a few seconds to memory, plays them back, and judges the level. Nothing is written to disk
 public class MicTest {
     const int Rate = 48000, Ch = 2;
@@ -1157,6 +1261,10 @@ public class MicTest {
     public static bool SetVolume(string id, int pct) {
         IMMDevice d; object o; var iid = typeof(IAudioEndpointVolume).GUID; var g = Guid.Empty; var en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
         return en.GetDevice(id, out d) == 0 && d.Activate(ref iid, 23, IntPtr.Zero, out o) == 0 && ((IAudioEndpointVolume)o).SetMasterVolumeLevelScalar(Math.Max(0, Math.Min(100, pct)) / 100f, ref g) == 0;
+    }
+    public static bool SetMute(string id, bool on) {
+        IMMDevice d; object o; var iid = typeof(IAudioEndpointVolume).GUID; var g = Guid.Empty; var en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+        return en.GetDevice(id, out d) == 0 && d.Activate(ref iid, 23, IntPtr.Zero, out o) == 0 && ((IAudioEndpointVolume)o).SetMute(on, ref g) >= 0;
     }
     public void Stop() { stop = true; }
     void Go(System.Threading.ThreadStart what) {
@@ -3145,6 +3253,7 @@ $Xaml = @'
       <RadioButton x:Name="NavRecApps" Style="{StaticResource Nav}" Tag="&#xE734;" Content="Recommended Apps"/>
       <TextBlock Tag="TOOLS" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
       <RadioButton x:Name="NavTools" Style="{StaticResource Nav}" Tag="&#xE896;" Content="Tools &amp; Downloads"/>
+      <RadioButton x:Name="NavTime" Style="{StaticResource Nav}" Tag="&#xE916;" Content="Timers &amp; Reminders"/>
       <TextBlock Tag="INFO" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
       <RadioButton x:Name="NavHist" Style="{StaticResource Nav}" Tag="&#xE81C;" Content="History"/>
       <RadioButton x:Name="NavHwid" Style="{StaticResource Nav}" Tag="&#xE8EC;" Content="Hardware IDs"/>
@@ -3603,6 +3712,17 @@ $Xaml = @'
           <TextBlock Text="Monitor" Style="{StaticResource H1}"/>
           <TextBlock Text="Live CPU, GPU, memory, disk, network, clocks and temperatures over the last 2 minutes, plus driver and Windows Update checks and driver installs." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
           <UniformGrid x:Name="MonGrid" Columns="3" Margin="0,0,-10,0"/>
+          <TextBlock Text="Temperature history" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <Grid><WrapPanel x:Name="TempRow"/><StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+              <Border Width="14" Height="3" Background="#FF2E4A" Margin="0,0,6,0"/><TextBlock Text="CPU" Style="{StaticResource Small}" Margin="0,0,14,0"/><Border Width="14" Height="3" Background="#C9C9CF" Margin="0,0,6,0"/><TextBlock Text="Graphics card" Style="{StaticResource Small}"/></StackPanel></Grid>
+            <Grid Margin="0,12,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="44"/><ColumnDefinition/></Grid.ColumnDefinitions>
+              <Grid x:Name="TempScale" Height="150"/>
+              <Grid x:Name="TempChart" Grid.Column="1" Height="150" ClipToBounds="True"><Canvas x:Name="TempLines"/>
+                <Path x:Name="TempGpu" Stroke="#C9C9CF" StrokeThickness="1.6" StrokeLineJoin="Round"/><Path x:Name="TempCpu" Stroke="#FF2E4A" StrokeThickness="1.8" StrokeLineJoin="Round"/></Grid></Grid>
+            <Grid Margin="44,4,0,0"><TextBlock x:Name="TxtTempFrom" Style="{StaticResource Small}"/><TextBlock Text="now" Style="{StaticResource Small}" HorizontalAlignment="Right"/></Grid>
+            <TextBlock x:Name="TxtTemp" Style="{StaticResource Small}" Margin="0,8,0,0"/>
+          </StackPanel></Border>
           <TextBlock Text="Drivers &amp; updates" Style="{StaticResource H2}"/>
           <Border Style="{StaticResource Card}"><StackPanel>
             <Grid>
@@ -3627,6 +3747,42 @@ $Xaml = @'
               <Button x:Name="BtnGpuBack" Content="Go back to an older one" Style="{StaticResource Ghost}" Margin="0,0,8,0"/>
               <Button x:Name="BtnDevMgr" Content="Device Manager" Style="{StaticResource Ghost}" Margin="0"/>
             </WrapPanel>
+          </StackPanel></Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- TIMERS -->
+      <ScrollViewer x:Name="PageTime" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,24,32,28">
+          <TextBlock Text="Timers &amp; Reminders" Style="{StaticResource H1}"/>
+          <TextBlock Text="Turn the PC off later, keep it awake, take breaks, and hear about free games." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
+          <TextBlock x:Name="TxtTimeOff" Text="Notifications are off in Settings, so the reminders on this page stay silent." Style="{StaticResource Small}" Foreground="#FFB648" Margin="0,0,0,12" Visibility="Collapsed"/>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <TextBlock Text="Sleep timer" FontWeight="SemiBold"/>
+            <TextBlock x:Name="TxtOff" Style="{StaticResource Small}"/>
+            <WrapPanel Margin="0,10,0,0"><WrapPanel x:Name="OffRow"/><Button x:Name="BtnOffCancel" Content="Cancel the timer" Style="{StaticResource Danger}" Padding="12,5" Margin="0" Visibility="Collapsed"/></WrapPanel>
+          </StackPanel></Border>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <Grid><StackPanel Margin="0,0,80,0"><TextBlock Text="Keep the PC awake" FontWeight="SemiBold"/>
+                <TextBlock Style="{StaticResource Small}" Text="While this is on, the PC does not go to sleep by itself (good for downloads). The screen can still turn off. Works while Hype Tweaks runs, also in the tray."/></StackPanel>
+              <ToggleButton x:Name="SwAwake" Style="{StaticResource Switch}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
+          </StackPanel></Border>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <TextBlock Text="Break reminder" FontWeight="SemiBold"/>
+            <TextBlock Style="{StaticResource Small}" Text="A notification when you have played this long without a break. Ten minutes without a game counts as a break."/>
+            <WrapPanel x:Name="BreakRow" Margin="0,10,0,0"/>
+          </StackPanel></Border>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <Grid><StackPanel Margin="0,0,80,0"><TextBlock Text="Weekly recap" FontWeight="SemiBold"/>
+                <TextBlock x:Name="TxtRecap" Style="{StaticResource Small}" Text=""/></StackPanel>
+              <ToggleButton x:Name="SwRecap" Style="{StaticResource Switch}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
+          </StackPanel></Border>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <Grid><StackPanel Margin="0,0,80,0"><TextBlock Text="Free games alert" FontWeight="SemiBold"/>
+                <TextBlock x:Name="TxtFree" Style="{StaticResource Small}" Text="Tells you when Epic Games gives away a new game."/></StackPanel>
+              <ToggleButton x:Name="SwFree" Style="{StaticResource Switch}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
+            <StackPanel x:Name="FreeList" Margin="0,10,0,0"/>
+            <Button x:Name="BtnFree" Content="Check now" Style="{StaticResource Ghost}" HorizontalAlignment="Left" Padding="12,5" Margin="0,4,0,0"/>
           </StackPanel></Border>
         </StackPanel>
       </ScrollViewer>
@@ -3715,16 +3871,16 @@ $Xaml = @'
                 <Border Background="#4A90E2" CornerRadius="8" Margin="2,0"><TextBlock Text="Sky" Foreground="White" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Bottom" Margin="6,0,0,4"/></Border>
                 <Border Background="#3FA34D" CornerRadius="8" Margin="2,0"><TextBlock Text="Grass" Foreground="White" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Bottom" Margin="6,0,0,4"/></Border>
                 <Border Background="#FF6B35" CornerRadius="8" Margin="2,0"><TextBlock Text="Sunset" Foreground="White" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Bottom" Margin="6,0,0,4"/></Border>
-                <Border Background="#C81E3A" CornerRadius="8" Margin="4,0,0,0"><TextBlock Text="Enemy" Foreground="White" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Bottom" Margin="6,0,0,4"/></Border>
+                <Border x:Name="PvEnemy" CornerRadius="8" Margin="4,0,0,0"><TextBlock Text="Enemy" Foreground="White" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Bottom" Margin="6,0,0,4"/></Border>
               </UniformGrid>
               <TextBlock Text="Grayscale" Style="{StaticResource Small}" Margin="0,10,0,4"/>
-              <UniformGrid Columns="11" Height="26">
-                <Rectangle Fill="#000000"/><Rectangle Fill="#1A1A1A"/><Rectangle Fill="#333333"/><Rectangle Fill="#4D4D4D"/><Rectangle Fill="#666666"/><Rectangle Fill="#808080"/>
-                <Rectangle Fill="#999999"/><Rectangle Fill="#B3B3B3"/><Rectangle Fill="#CCCCCC"/><Rectangle Fill="#E6E6E6"/><Rectangle Fill="#FFFFFF"/>
+              <UniformGrid x:Name="PvGray" Columns="11" Height="26">
+                <Rectangle/><Rectangle/><Rectangle/><Rectangle/><Rectangle/><Rectangle/>
+                <Rectangle/><Rectangle/><Rectangle/><Rectangle/><Rectangle/>
               </UniformGrid>
               <TextBlock Text="Shadow detail: you should just see all 6 steps (enemies hiding in dark corners)" Style="{StaticResource Small}" Margin="0,10,0,4"/>
-              <UniformGrid Columns="6" Height="30">
-                <Rectangle Fill="#000000"/><Rectangle Fill="#060606"/><Rectangle Fill="#0C0C0C"/><Rectangle Fill="#131313"/><Rectangle Fill="#1A1A1A"/><Rectangle Fill="#222222"/>
+              <UniformGrid x:Name="PvDark" Columns="6" Height="30">
+                <Rectangle/><Rectangle/><Rectangle/><Rectangle/><Rectangle/><Rectangle/>
               </UniformGrid>
             </StackPanel></Border>
           </Grid>
@@ -3876,6 +4032,18 @@ $Xaml = @'
             <ProgressBar x:Name="MicBar" Style="{StaticResource Bar}" Maximum="100" Height="8" Margin="0,6,0,0"/>
             <TextBlock Text="MICROPHONE" Style="{StaticResource Label}" Margin="0,14,0,6"/><WrapPanel x:Name="MicRow"/>
             <TextBlock Style="{StaticResource Small}" Margin="0,4,0,0" Text="The recording stays in memory. It is never saved or sent, and is gone when you record again or close the app."/>
+          </StackPanel></Border>
+          <TextBlock Text="Quick keys" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <Grid><StackPanel Margin="0,0,80,0"><TextBlock Text="Mute the microphone everywhere" FontWeight="SemiBold"/>
+                <TextBlock x:Name="TxtMicMute" Style="{StaticResource Small}" Text=""/></StackPanel>
+              <ToggleButton x:Name="SwMicMute" Style="{StaticResource Switch}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
+          </StackPanel></Border>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <Grid><StackPanel Margin="0,0,150,0"><TextBlock Text="Swap headset and speakers" FontWeight="SemiBold"/>
+                <TextBlock x:Name="TxtAudSwap" Style="{StaticResource Small}"/></StackPanel>
+              <Button x:Name="BtnAudSwap" Content="Swap now" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
+            <TextBlock Text="SWAP BETWEEN" Style="{StaticResource Label}" Margin="0,14,0,6"/><WrapPanel x:Name="AudSwapRow"/>
           </StackPanel></Border>
           <TextBlock Text="Booster &amp; equalizer" Style="{StaticResource H2}"/>
           <Border Style="{StaticResource Card}"><StackPanel>
@@ -4547,6 +4715,13 @@ $Xaml = @'
           </Grid></Border>
           <TextBlock Text="Your monitors" Style="{StaticResource H2}"/>
           <StackPanel x:Name="MonList"/>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <Grid><StackPanel Margin="0,0,80,0"><TextBlock Text="Dim the other screens while you play" FontWeight="SemiBold"/>
+                <TextBlock x:Name="TxtDim" Style="{StaticResource Small}" Text=""/></StackPanel>
+              <ToggleButton x:Name="SwDim" Style="{StaticResource Switch}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
+            <Grid Margin="0,10,0,0" MaxWidth="420" HorizontalAlignment="Left"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="220"/><ColumnDefinition Width="60"/></Grid.ColumnDefinitions><TextBlock Text="Darkness" Style="{StaticResource Small}" Margin="0,0,14,0"/>
+              <Slider x:Name="SlDim" Grid.Column="1" Minimum="30" Maximum="100" VerticalAlignment="Center"/><TextBlock x:Name="TxtDimPct" Grid.Column="2" Style="{StaticResource Small}" Margin="10,0,0,0"/></Grid>
+          </StackPanel></Border>
           <TextBlock Text="Settings" Style="{StaticResource H2}"/>
           <StackPanel x:Name="ListDisplay"/>
           <Border Style="{StaticResource Card}" Background="#121214" BorderBrush="#2A2A2F"><TextBlock Style="{StaticResource Small}" Foreground="#C9C9CF"
@@ -4941,6 +5116,9 @@ $Xaml = @'
               <TextBlock Text="Share your setup" FontWeight="SemiBold"/><TextBlock Text="Copy a short code with every tweak you have on, and send it to a friend. Paste theirs to get the same setup." Style="{StaticResource Small}" TextWrapping="Wrap"/>
               <StackPanel Orientation="Horizontal" Margin="0,10,0,0"><Button x:Name="BtnCodeCopy" Content="Copy my code" Style="{StaticResource Btn}"/><Button x:Name="BtnCodePaste" Content="Paste a code" Style="{StaticResource Ghost}" Margin="0"/></StackPanel></StackPanel></Border>
           </UniformGrid>
+          <TextBlock Text="Language" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}"><StackPanel><WrapPanel x:Name="LangRow"/>
+            <TextBlock Style="{StaticResource Small}" Margin="0,8,0,0" Text="Menus, pages and tweaks are translated. Live results and messages are still in English. The app restarts to switch."/></StackPanel></Border>
           <TextBlock x:Name="HeadLook" Text="Customize: look" Style="{StaticResource H2}"/>
           <Border Style="{StaticResource Card}"><StackPanel>
             <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -4954,6 +5132,10 @@ $Xaml = @'
               <Grid Margin="0,10,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="104"/><ColumnDefinition/></Grid.ColumnDefinitions><TextBlock Text="Background" Style="{StaticResource Small}" Margin="0,7,0,0"/><StackPanel Grid.Column="1"><WrapPanel x:Name="LookBgRow"/>
                 <Grid x:Name="LookDimRow" Visibility="Collapsed" Margin="0,2,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="150"/><ColumnDefinition/></Grid.ColumnDefinitions>
                   <Button x:Name="BtnBgPick" Content="Other picture..." Style="{StaticResource Ghost}" Padding="12,6"/><Slider x:Name="SlBgDim" Grid.Column="1" Minimum="30" Maximum="95" VerticalAlignment="Center"/><TextBlock x:Name="TxtBgDim" Grid.Column="2" Style="{StaticResource Small}" Margin="10,0,0,0" VerticalAlignment="Center"/></Grid></StackPanel></Grid>
+              <Grid Margin="0,4,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="104"/><ColumnDefinition/></Grid.ColumnDefinitions><TextBlock Text="Back color" Style="{StaticResource Small}" Margin="0,7,0,0"/><WrapPanel Grid.Column="1"><Border x:Name="PrevLookBase" Width="30" Height="30" CornerRadius="15" BorderBrush="#5A5A62" BorderThickness="1" Margin="0,0,8,6"/>
+                <Button x:Name="BtnLookBase" Content="Pick a color..." Style="{StaticResource Ghost}" Padding="12,6" Margin="0,0,8,6"/><Button x:Name="BtnLookBaseNo" Content="Normal" Style="{StaticResource Ghost}" Padding="12,6" Margin="0,0,8,6"/></WrapPanel></Grid>
+              <Grid Margin="0,4,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="104"/><ColumnDefinition/></Grid.ColumnDefinitions><TextBlock Text="Text color" Style="{StaticResource Small}" Margin="0,7,0,0"/><WrapPanel Grid.Column="1"><Border x:Name="PrevLookInk" Width="30" Height="30" CornerRadius="15" BorderBrush="#5A5A62" BorderThickness="1" Margin="0,0,8,6"/>
+                <Button x:Name="BtnLookInk" Content="Pick a color..." Style="{StaticResource Ghost}" Padding="12,6" Margin="0,0,8,6"/><Button x:Name="BtnLookInkNo" Content="Normal" Style="{StaticResource Ghost}" Padding="12,6" Margin="0,0,8,6"/></WrapPanel></Grid>
               <StackPanel x:Name="LookMore" Visibility="Collapsed">
               <Grid Margin="0,4,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="104"/><ColumnDefinition/></Grid.ColumnDefinitions><TextBlock Text="Corners" Style="{StaticResource Small}" Margin="0,7,0,0"/><WrapPanel x:Name="LookCornersRow" Grid.Column="1"/></Grid>
               <Grid Margin="0,4,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="104"/><ColumnDefinition/></Grid.ColumnDefinitions><TextBlock Text="Cards" Style="{StaticResource Small}" Margin="0,7,0,0"/><WrapPanel x:Name="LookCardsRow" Grid.Column="1"/></Grid>
@@ -5145,11 +5327,14 @@ $Accents = [ordered]@{ Red = $null
 $AccentKeys = 'FF2E4A', 'FF4A62', 'FF1F3D', '3A0D14', '2A1015', 'FF7A8C', 'A3001B', 'B0001C', 'C81E3A', '2A0A10', 'FFB3BC'   # the red family (errors keep their own red)
 $LookSaved = try { Get-Content (Join-Path $DataDir 'settings.json') -Raw -ErrorAction Stop | ConvertFrom-Json } catch { $null }
 # the look: every value is checked against these lists (the first is the default), so a damaged setting or somebody's code can only fall back
-$LookSets = [ordered]@{ LookBg = 'Black', 'Gray', 'Picture'; LookCorners = 'Soft', 'Square', 'Round'; LookCards = 'Normal', 'Compact'; LookFont = 'Default', 'Bahnschrift', 'Calibri', 'Trebuchet MS', 'Consolas'; LookText = 'Normal', 'Large', 'Larger' }
+$LookSets = [ordered]@{ LookBg = 'Black', 'Gray', 'Picture', 'Rain'; LookCorners = 'Soft', 'Square', 'Round'; LookCards = 'Normal', 'Compact'; LookFont = 'Default', 'Bahnschrift', 'Calibri', 'Trebuchet MS', 'Consolas'; LookText = 'Normal', 'Large', 'Larger' }
 function Get-Look($S) {
     $a = "$($S.Accent)"; $l = [ordered]@{ Accent = @($Accents.Keys | Where-Object { $_ -eq $a })[0] }
     if (-not $l.Accent) { $l.Accent = if ($a -match '^#?([0-9A-Fa-f]{6})$') { "#$($Matches[1].ToUpper())" } else { 'Red' } }
     foreach ($k in $LookSets.Keys) { $v = "$($S.$k)"; $m = @($LookSets[$k] | Where-Object { $_ -eq $v })[0]; $l[$k] = if ($m) { $m } else { $LookSets[$k][0] } }
+    foreach ($k in 'LookBase', 'LookInk') { $l[$k] = if ("$($S.$k)" -match '^#?([0-9A-Fa-f]{6})$') { "#$($Matches[1].ToUpper())" } else { 'Default' } }   # own back and text color, always dark behind and readable in front
+    if ($l.LookBase -ne 'Default') { $c = $l.LookBase.Substring(1); while ((Get-Contrast $c 'FFFFFF') -lt 15) { $c = Get-Mixed $c -0.1 }; $l.LookBase = "#$c" }
+    if ($l.LookInk -ne 'Default') { $c = $l.LookInk.Substring(1); $b = if ($l.LookBase -ne 'Default') { $l.LookBase.Substring(1) } else { '000000' }; while ((Get-Contrast $c $b) -lt 12) { $c = Get-Mixed $c 0.08 }; $l.LookInk = "#$c" }
     $l
 }
 function Get-Contrast([string]$A, [string]$B) {   # WCAG contrast of two hex colors, 1 to 21
@@ -5169,6 +5354,9 @@ function Get-AccentFamily([string]$Hex) {
 function Set-ThemeLook($L) {   # from here on, every XAML string gets this look
     $T = [HT.Theme]; $T::Map.Clear()
     $fam = if ($Accents[$L.Accent]) { $Accents[$L.Accent] } else { Get-AccentFamily $L.Accent }
+    $T::Tint = $L.LookBase -ne 'Default' -or $L.LookInk -ne 'Default'; $ink = if ($L.LookInk -ne 'Default') { $L.LookInk.Substring(1) } else { 'FFFFFF' }
+    $T::Ink = [Convert]::ToInt32($ink, 16); $T::Base = $(if ($L.LookBase -ne 'Default') { [Convert]::ToInt32($L.LookBase.Substring(1), 16) } else { 0 })
+    if ($T::Tint) { $fam = @($(if ($fam) { $fam } else { $AccentKeys }) | ForEach-Object { $_ }); foreach ($i in 6, 7, 8) { while ((Get-Contrast $fam[$i] $ink) -lt 4.5) { $fam[$i] = Get-Mixed $fam[$i] -0.08 } } }   # the text color on buttons
     if ($fam) { for ($i = 0; $i -lt $AccentKeys.Count; $i++) { $T::Map[$AccentKeys[$i]] = $fam[$i] } }
     $T::Bright = $L.Accent -like '#*' -and (Get-Contrast $fam[0] 'FFFFFF') -lt 3
     $T::Lift = $(if ($L.LookBg -eq 'Gray') { 16 } else { 0 }); $T::Tight = $L.LookCards -eq 'Compact'; $T::Font = $(if ($L.LookFont -eq 'Default') { '' } else { $L.LookFont })
@@ -5269,6 +5457,1250 @@ foreach ($node in $xml.SelectNodes('//*[@*[local-name()="Name"]]')) {
     if ($el) { $ui[$n] = $el }
 }
 
+# languages: English text, tab, Spanish, tab, Portuguese. The app works in English inside; HT.Live swaps what is shown. A text that is not in the list stays English
+$LangTable = @'
+Overview	Resumen	Resumo
+Search all tweaks...	Buscar ajustes...	Buscar ajustes...
+Notifications	Notificaciones	Notificações
+Fullscreen (F11)	Pantalla completa (F11)	Tela cheia (F11)
+Click to fold or unfold this group	Haz clic para plegar o desplegar este grupo	Clique para recolher ou abrir este grupo
+Dashboard	Panel	Painel
+Recommended	Recomendado	Recomendado
+Game Profiles	Perfiles de juego	Perfis de jogo
+Benchmark	Prueba de rendimiento	Teste de desempenho
+FPS & Performance	FPS y rendimiento	FPS e desempenho
+Graphics Card	Tarjeta gráfica	Placa de vídeo
+Fans & Cooling	Ventiladores	Ventoinhas
+Game Boost	Impulso de juegos	Turbo de jogos
+Services	Servicios	Serviços
+Display	Pantalla	Tela
+Stretched Res	Resolución estirada	Resolução esticada
+Color & Quality	Color y calidad	Cor e qualidade
+Audio	Audio	Áudio
+Input & Latency	Entrada y latencia	Entrada e latência
+Mouse	Ratón	Mouse
+Aim Test	Prueba de puntería	Teste de mira
+Keyboard	Teclado	Teclado
+Controller	Mando	Controle
+Network & Wi-Fi	Red y Wi-Fi	Rede e Wi-Fi
+Privacy & Bloat	Privacidad	Privacidade
+Windows & QoL	Windows y comodidad	Windows e praticidade
+Debloat Apps	Quitar apps	Remover apps
+Startup Apps	Apps de inicio	Apps de inicialização
+Cleaner	Limpiador	Limpeza
+Storage	Almacenamiento	Armazenamento
+Fixer	Reparador	Reparos
+Crash Reports	Informes de fallos	Relatórios de falhas
+Task Manager	Administrador de tareas	Gerenciador de Tarefas
+Security	Seguridad	Segurança
+Game Hub	Juegos	Jogos
+Game Saves	Partidas guardadas	Jogos salvos
+FPS Overlay & Test	FPS: overlay y prueba	FPS: overlay e teste
+Crosshair	Mira	Mira
+LARP Specs	Specs falsas	Specs falsas
+Apps & Updates	Apps y actualizaciones	Apps e atualizações
+Uninstaller	Desinstalador	Desinstalador
+Recommended Apps	Apps recomendadas	Apps recomendados
+Tools & Downloads	Herramientas y descargas	Ferramentas e downloads
+Timers & Reminders	Temporizadores y avisos	Timers e lembretes
+History	Historial	Histórico
+Hardware IDs	IDs de hardware	IDs de hardware
+About	Acerca de	Sobre
+Settings	Ajustes	Configurações
+Update available	Actualización disponible	Atualização disponível
+Drag to move the sidebar to the left, right, top or bottom	Arrastra para mover la barra a la izquierda, derecha, arriba o abajo	Arraste para mover a barra para a esquerda, direita, topo ou base
+Live system status, one-click optimization and health checks.	Estado del sistema en vivo, optimización con un clic y revisión de salud.	Estado do sistema ao vivo, otimização em um clique e verificação de saúde.
+Customize	Personalizar	Personalizar
+SHOW ON THE DASHBOARD	MOSTRAR EN EL PANEL	MOSTRAR NO PAINEL
+Your choice is saved. Hidden tiles keep updating in the background, so they are ready when you show them again.	Tu elección se guarda. Los mosaicos ocultos se siguen actualizando, así que estarán listos cuando los muestres de nuevo.	Sua escolha fica salva. Os blocos ocultos continuam atualizando e ficam prontos para quando você os mostrar de novo.
+Dismiss	Descartar	Dispensar
+Put them back	Volver a ponerlos	Colocar de volta
+Leave them off	Dejarlos apagados	Deixar desligados
+OPTIMIZED	OPTIMIZADO	OTIMIZADO
+OPTIMIZATION SCORE	PUNTUACIÓN DE OPTIMIZACIÓN	PONTUAÇÃO DE OTIMIZAÇÃO
+Safety: checking restore points...	Seguridad: revisando puntos de restauración...	Segurança: verificando pontos de restauração...
+Every tweak has its own Undo button and is backed up before it changes.	Cada ajuste tiene su propio botón Deshacer y se respalda antes de cambiar.	Cada ajuste tem seu próprio botão Desfazer e é salvo antes de mudar.
+Optimize Now	Optimizar ahora	Otimizar agora
+Create restore point	Crear punto de restauración	Criar ponto de restauração
+Revert everything	Revertir todo	Reverter tudo
+Export setup	Exportar	Exportar
+Import setup	Importar	Importar
+MEMORY	MEMORIA	MEMÓRIA
+My widgets	Mis widgets	Meus widgets
++ Add widget	+ Añadir widget	+ Adicionar widget
+Add live widgets like a clock, CPU, ping, Spotify or notes, then drag them anywhere here. Right-click a widget to remove it.	Añade widgets en vivo como reloj, CPU, ping, Spotify o notas y arrástralos donde quieras. Clic derecho en uno para quitarlo.	Adicione widgets ao vivo como relógio, CPU, ping, Spotify ou notas e arraste para onde quiser. Clique direito em um para remover.
+Click for full system details	Haz clic para ver todos los detalles	Clique para ver todos os detalhes
+SYSTEM	SISTEMA	SISTEMA
+View all details ›	Ver detalles ›	Ver detalhes ›
+HEALTH CHECK	REVISIÓN DE SALUD	VERIFICAÇÃO DE SAÚDE
+Checking...	Revisando...	Verificando...
+Display settings	Ajustes de pantalla	Configurações de tela
+Graphics settings	Ajustes de gráficos	Configurações gráficas
+Driver updates	Drivers	Drivers
+Check again	Revisar otra vez	Verificar de novo
+Recommended settings	Ajustes recomendados	Ajustes recomendados
+Picked for your hardware. One click applies them all and lists what changed.	Elegidos para tu hardware. Un clic los aplica todos y muestra qué cambió.	Escolhidos para o seu hardware. Um clique aplica todos e mostra o que mudou.
+Apply all	Aplicar todo	Aplicar tudo
+YOUR PC	TU PC	SEU PC
+WHAT CHANGED	QUÉ CAMBIÓ	O QUE MUDOU
+Windows settings not on yet	Ajustes de Windows sin activar	Ajustes do Windows ainda desligados
+In-game settings for your PC	Ajustes dentro del juego para tu PC	Configurações nos jogos para o seu PC
+CPU, GPU and scheduler settings for higher, steadier frame rates.	Ajustes de CPU, GPU y planificador para más FPS y más estables.	Ajustes de CPU, GPU e agendador para mais FPS e mais estáveis.
+Apply recommended	Aplicar recomendado	Aplicar recomendado
+Predicted FPS	FPS estimados	FPS estimado
+RESOLUTION	RESOLUCIÓN	RESOLUÇÃO
+QUALITY	CALIDAD	QUALIDADE
+UPSCALING (DLSS / FSR)	ESCALADO (DLSS / FSR)	UPSCALING (DLSS / FSR)
+Estimates from your graphics card's class and your CPU's benchmark score, for average FPS in normal play with the latest patches and drivers. Real FPS varies by map, settings and background apps, often by 20-30%. Run the Benchmark once so the CPU part uses your real score.	Estimaciones según la clase de tu tarjeta gráfica y la nota de tu CPU, para FPS medios en juego normal con los últimos parches y drivers. Los FPS reales varían según mapa, ajustes y apps de fondo, a menudo un 20-30%. Haz la prueba de rendimiento una vez para usar tu nota real de CPU.	Estimativas pela classe da sua placa de vídeo e pela nota da sua CPU, para FPS médio em jogo normal com os últimos patches e drivers. O FPS real varia com mapa, configurações e apps em segundo plano, muitas vezes 20-30%. Rode o teste de desempenho uma vez para usar a nota real da sua CPU.
+Mouse, keyboard and system latency settings for raw, consistent and responsive input.	Ajustes de ratón, teclado y latencia para una respuesta directa y constante.	Ajustes de mouse, teclado e latência para uma resposta direta e constante.
+TIMER RESOLUTION	RESOLUCIÓN DEL TEMPORIZADOR	RESOLUÇÃO DO TIMER
+Default	Predeterminado	Padrão
+Mouse & raw input	Ratón y entrada directa	Mouse e entrada direta
+Acceleration off, 1:1 pointer speed, flat curve and input buffer.	Sin aceleración, velocidad 1:1, curva plana y búfer de entrada.	Sem aceleração, velocidade 1:1, curva plana e buffer de entrada.
+Open	Abrir	Abrir
+Keyboard & Filter Keys	Teclado y Filtro de teclas	Teclado e Teclas de Filtro
+Instant key repeat with Filter Keys, no language or Windows key surprises.	Repetición instantánea con Filtro de teclas, sin sorpresas de idioma ni de la tecla Windows.	Repetição instantânea com Teclas de Filtro, sem surpresas de idioma ou da tecla Windows.
+Biggest real wins for input delay: run your monitor at its highest refresh rate, cap FPS a few frames below it (or use NVIDIA Reflex / AMD Anti-Lag in game), and set your mouse polling rate to 1000 Hz or higher in its own software.	Lo que más reduce el retraso: usa tu monitor a su frecuencia máxima, limita los FPS un poco por debajo (o usa NVIDIA Reflex / AMD Anti-Lag) y pon el ratón a 1000 Hz o más en su programa.	O que mais reduz o atraso: use o monitor na taxa máxima, limite o FPS um pouco abaixo dela (ou use NVIDIA Reflex / AMD Anti-Lag) e coloque o mouse em 1000 Hz ou mais no programa dele.
+Raw, 1:1 aim: no acceleration, no skipped pixels, nothing between your hand and the crosshair.	Puntería directa 1:1: sin aceleración, sin píxeles saltados, nada entre tu mano y la mira.	Mira direta 1:1: sem aceleração, sem pixels pulados, nada entre sua mão e a mira.
+POLLING RATE TEST	PRUEBA DE FRECUENCIA (HZ)	TESTE DE POLLING RATE
+Press Start, then move your mouse fast in circles for 5 seconds. Shows the real report rate your mouse sends (125 to 8000 Hz).	Pulsa Empezar y mueve el ratón rápido en círculos 5 segundos. Muestra la frecuencia real de tu ratón (125 a 8000 Hz).	Clique em Iniciar e mova o mouse rápido em círculos por 5 segundos. Mostra a taxa real do seu mouse (125 a 8000 Hz).
+Start (5 s)	Empezar (5 s)	Iniciar (5 s)
+SENSITIVITY CONVERTER	CONVERSOR DE SENSIBILIDAD	CONVERSOR DE SENSIBILIDADE
+Keep the same aim in every game: the same mouse movement turns you the same amount (cm/360).	Mantén la misma puntería en todos los juegos: el mismo movimiento te gira lo mismo (cm/360).	Mantenha a mesma mira em todos os jogos: o mesmo movimento gira o mesmo tanto (cm/360).
+FROM	DE	DE
+Sensitivity	Sensibilidad	Sensibilidade
+Mouse DPI	DPI del ratón	DPI do mouse
+TO	A	PARA
+ACCELERATION	ACELERACIÓN	ACELERAÇÃO
+Pointer speed	Velocidad del puntero	Velocidade do ponteiro
+Set 1:1 (6/11)	Poner 1:1 (6/11)	Definir 1:1 (6/11)
+Windows mouse settings	Ajustes de ratón de Windows	Configurações de mouse do Windows
+Raw input: most shooters read the mouse directly (raw input), so Windows speed and acceleration only matter on the desktop and in games without it. Turn on "Raw input" in game when you see it. Set DPI and polling rate (1000 Hz or more) in your mouse's own app, and change sensitivity in game, never with Windows pointer speed.	Entrada directa: casi todos los shooters leen el ratón directamente, así que la velocidad y aceleración de Windows solo importan en el escritorio y en juegos sin ella. Activa "Raw input" en el juego si lo ves. Pon los DPI y la frecuencia (1000 Hz o más) en la app de tu ratón y cambia la sensibilidad en el juego, nunca con la velocidad de Windows.	Entrada direta: quase todos os shooters leem o mouse direto, então a velocidade e a aceleração do Windows só importam na área de trabalho e em jogos sem ela. Ative "Raw input" no jogo quando houver. Defina DPI e polling rate (1000 Hz ou mais) no app do mouse e mude a sensibilidade no jogo, nunca pela velocidade do Windows.
+Measure your reaction time and your aim, and see if a new mouse, setting or tweak really helped.	Mide tu reacción y tu puntería, y mira si un ratón, ajuste o cambio nuevo ayudó de verdad.	Meça sua reação e sua mira, e veja se um mouse, ajuste ou mudança realmente ajudou.
+TEST	PRUEBA	TESTE
+TARGET SIZE	TAMAÑO DEL OBJETIVO	TAMANHO DO ALVO
+Start	Empezar	Iniciar
+The time includes your monitor's and mouse's own delay, so it is a little longer than your own reaction.	El tiempo incluye el retraso de tu monitor y ratón, así que es un poco más largo que tu reacción real.	O tempo inclui o atraso do monitor e do mouse, então é um pouco maior que sua reação real.
+Results	Resultados	Resultados
+LAST	ÚLTIMO	ÚLTIMO
+BEST	MEJOR	MELHOR
+A few percent up or down is normal. To judge a change, run the test 3 times before it and 3 times after it. The newest 50 results of each test are kept.	Unos puntos arriba o abajo es normal. Para juzgar un cambio, haz la prueba 3 veces antes y 3 después. Se guardan los 50 resultados más nuevos de cada prueba.	Alguns por cento a mais ou a menos é normal. Para avaliar uma mudança, faça o teste 3 vezes antes e 3 depois. Os 50 resultados mais novos de cada teste ficam salvos.
+Auto clicker, anti-AFK and macros you record and play back. Each one has a hotkey, so you can use it inside a game.	Autoclicker, anti-AFK y macros que grabas y reproduces. Cada uno tiene su atajo para usarlo dentro del juego.	Autoclicker, anti-AFK e macros que você grava e reproduz. Cada um tem um atalho para usar dentro do jogo.
+Some online games ban auto clickers, macros or anti-AFK tools. Only use them where the game allows it.	Algunos juegos online banean autoclickers, macros o anti-AFK. Úsalos solo donde el juego lo permita.	Alguns jogos online banem autoclickers, macros ou anti-AFK. Use só onde o jogo permite.
+Auto clicker	Autoclicker	Autoclicker
+Button	Botón	Botão
+What it does	Qué hace	O que faz
+How often	Cada cuánto	Com que frequência
+Play it	Reproducir	Reproduzir
+Speed	Velocidad	Velocidade
+Faster key repeat with Filter Keys, and no popups or shortcuts that pull you out of a game.	Repetición de teclas más rápida con Filtro de teclas, sin ventanas ni atajos que te saquen del juego.	Repetição de teclas mais rápida com Teclas de Filtro, sem janelas ou atalhos que tirem você do jogo.
+Key tester	Probador de teclas	Testador de teclas
+Checks every key works and catches chatter: a worn switch that types twice from one press. Press Start, then press each key once, slowly.	Comprueba que cada tecla funciona y detecta el doble pulsado: un interruptor gastado que escribe dos veces. Pulsa Empezar y luego cada tecla una vez, despacio.	Verifica se cada tecla funciona e detecta toque duplo: um switch gasto que digita duas vezes. Clique em Iniciar e aperte cada tecla uma vez, devagar.
+Filter keys	Filtro de teclas	Teclas de Filtro
+Windows' Filter Keys can make held keys repeat much faster than the normal keyboard settings allow (as fast as every 5 ms). Great for fast menus, building, chat and typing. Key presses themselves are never delayed: acceptance delay and bounce stay at 0.	El Filtro de teclas de Windows puede repetir las teclas mucho más rápido que los ajustes normales (hasta cada 5 ms). Ideal para menús, construir, chat y escribir. Las pulsaciones nunca se retrasan: la espera y el rebote quedan en 0.	As Teclas de Filtro do Windows podem repetir teclas bem mais rápido que o normal (até a cada 5 ms). Ótimo para menus, construção, chat e digitação. O toque em si nunca atrasa: a espera e o rebote ficam em 0.
+Delay before repeat	Espera antes de repetir	Espera antes de repetir
+Repeat every	Repetir cada	Repetir a cada
+Hold a key here to feel the repeat speed	Mantén una tecla aquí para sentir la velocidad	Segure uma tecla aqui para sentir a velocidade
+Hold a key here to test...	Mantén una tecla aquí para probar...	Segure uma tecla aqui para testar...
+Apply custom	Aplicar personalizado	Aplicar personalizado
+Lower ping on Ethernet and Wi-Fi, test your connection, pick the fastest DNS and repair networking.	Menos ping por cable y Wi-Fi, prueba tu conexión, elige el DNS más rápido y repara la red.	Menos ping no cabo e no Wi-Fi, teste sua conexão, escolha o DNS mais rápido e repare a rede.
+MAC address changer	Cambiador de dirección MAC	Trocar endereço MAC
+Give a network adapter a new MAC address (the hardware ID routers and networks see). Random makes a valid one; Original puts back the one the adapter came with. The adapter disconnects for a few seconds. Right-click an adapter for more.	Da a un adaptador una dirección MAC nueva (el ID que ven routers y redes). Random crea una válida; Original devuelve la de fábrica. El adaptador se desconecta unos segundos. Clic derecho para más.	Dá a um adaptador um novo endereço MAC (o ID que roteadores e redes veem). Random cria um válido; Original volta o de fábrica. O adaptador desconecta por alguns segundos. Clique direito para mais.
+TCP optimizer	Optimizador TCP	Otimizador TCP
+Windows defaults	Valores de Windows	Padrões do Windows
+Apply optimal	Aplicar óptimo	Aplicar ideal
+The same global TCP/IP settings TCP Optimizer changes, read live from Windows. "Apply optimal" turns on the recommended ones; "Windows defaults" puts back every TCP value Hype Tweaks changed.	Los mismos ajustes TCP/IP que cambia TCP Optimizer, leídos en vivo de Windows. "Aplicar óptimo" activa los recomendados; "Valores de Windows" devuelve todo lo que cambió Hype Tweaks.	Os mesmos ajustes TCP/IP que o TCP Optimizer muda, lidos ao vivo do Windows. "Aplicar ideal" liga os recomendados; "Padrões do Windows" desfaz tudo que o Hype Tweaks mudou.
+Game server ping	Ping a servidores de juego	Ping dos servidores de jogo
+Valorant, Fortnite and many other games run their servers in these Amazon regions, so this is close to the ping you get in game. Pick the lowest region the game offers.	Valorant, Fortnite y muchos otros usan servidores en estas regiones de Amazon, así que se parece al ping que tendrás. Elige la región más baja que ofrezca el juego.	Valorant, Fortnite e muitos outros usam servidores nestas regiões da Amazon, então é parecido com o ping no jogo. Escolha a menor região que o jogo oferece.
+Test game regions	Probar regiones	Testar regiões
+Find where lag starts	Encuentra dónde empieza el lag	Descubra onde o lag começa
+Traces every hop between you and a server and shows which one adds the delay: your own network, your internet provider, or the far end.	Sigue cada salto entre tú y un servidor y muestra cuál añade retraso: tu red, tu proveedor o el otro extremo.	Segue cada salto entre você e um servidor e mostra qual adiciona atraso: sua rede, seu provedor ou o outro lado.
+A server address or name, e.g. 1.1.1.1 or a game server IP	Una dirección o nombre de servidor, p. ej. 1.1.1.1 o la IP de un juego	Um endereço ou nome de servidor, ex.: 1.1.1.1 ou o IP de um jogo
+Trace	Rastrear	Rastrear
+Internet speed test	Prueba de velocidad de internet	Teste de velocidade da internet
+DOWNLOAD	DESCARGA	DOWNLOAD
+UPLOAD	SUBIDA	UPLOAD
+LAG UNDER LOAD	LAG BAJO CARGA	LAG SOB CARGA
+Tests against Cloudflare's nearest server for about 20 seconds. Close downloads and streams first for a true result.	Prueba contra el servidor más cercano de Cloudflare durante unos 20 segundos. Cierra antes descargas y streams.	Testa com o servidor mais próximo da Cloudflare por uns 20 segundos. Feche downloads e streams antes.
+Start test	Empezar prueba	Iniciar teste
+Previous results	Resultados anteriores	Resultados anteriores
+Ping & jitter test	Prueba de ping y jitter	Teste de ping e jitter
+Ping any servers (comma separated). For games, steady jitter and 0% loss matter more than the lowest ping.	Haz ping a cualquier servidor (separados por comas). En juegos importa más un jitter estable y 0% de pérdida que el ping más bajo.	Faça ping em qualquer servidor (separados por vírgula). Em jogos, jitter estável e 0% de perda importam mais que o menor ping.
+Run test	Probar	Testar
+Current DNS: ...	DNS actual: ...	DNS atual: ...
+A faster DNS speeds up connecting to servers and loading web pages. It does not change in-game ping.	Un DNS más rápido acelera la conexión a servidores y la carga de webs. No cambia el ping en el juego.	Um DNS mais rápido acelera a conexão a servidores e o carregamento de sites. Não muda o ping no jogo.
+Benchmark DNS	Comparar DNS	Comparar DNS
+Use Cloudflare	Usar Cloudflare	Usar Cloudflare
+Use Google	Usar Google	Usar Google
+Use Quad9	Usar Quad9	Usar Quad9
+Use AdGuard (blocks ads)	Usar AdGuard (bloquea anuncios)	Usar AdGuard (bloqueia anúncios)
+Use OpenDNS	Usar OpenDNS	Usar OpenDNS
+Automatic (ISP)	Automático (proveedor)	Automático (provedor)
+Your own DNS, e.g. 1.1.1.1, 8.8.8.8	Tu propio DNS, p. ej. 1.1.1.1, 8.8.8.8	Seu próprio DNS, ex.: 1.1.1.1, 8.8.8.8
+Custom DNS servers, comma separated (IPv4 or IPv6), e.g. 1.1.1.1, 8.8.8.8	Servidores DNS propios, separados por comas (IPv4 o IPv6), p. ej. 1.1.1.1, 8.8.8.8	Servidores DNS próprios, separados por vírgula (IPv4 ou IPv6), ex.: 1.1.1.1, 8.8.8.8
+Use custom DNS	Usar DNS propio	Usar DNS próprio
+Repair	Reparar	Reparar
+Fixes most "connected but no internet", slow lookup and odd lag problems. A network reset needs a restart.	Arregla casi todos los "conectado sin internet", búsquedas lentas y lag raro. Restablecer la red pide reiniciar.	Resolve a maioria dos "conectado sem internet", buscas lentas e lag estranho. Redefinir a rede pede reinício.
+Flush DNS cache	Vaciar caché DNS	Limpar cache DNS
+Reset network stack	Restablecer la red	Redefinir a rede
+Turn off tracking, ads and background services that take CPU, RAM and bandwidth.	Apaga rastreo, anuncios y servicios de fondo que gastan CPU, RAM y ancho de banda.	Desligue rastreamento, anúncios e serviços em segundo plano que gastam CPU, RAM e banda.
+Live CPU, GPU, memory, disk, network, clocks and temperatures over the last 2 minutes, plus driver and Windows Update checks and driver installs.	CPU, GPU, memoria, disco, red, relojes y temperaturas en vivo de los últimos 2 minutos, más revisión e instalación de drivers y Windows Update.	CPU, GPU, memória, disco, rede, clocks e temperaturas ao vivo dos últimos 2 minutos, mais verificação e instalação de drivers e do Windows Update.
+Temperature history	Historial de temperatura	Histórico de temperatura
+Graphics card	Tarjeta gráfica	Placa de vídeo
+now	ahora	agora
+Drivers & updates	Drivers y actualizaciones	Drivers e atualizações
+Not checked yet.	Aún sin revisar.	Ainda não verificado.
+Run checks	Revisar	Verificar
+DRIVER UPDATES FROM WINDOWS UPDATE	DRIVERS DESDE WINDOWS UPDATE	DRIVERS PELO WINDOWS UPDATE
+Finds newer drivers Microsoft has for your devices (chipset, audio, network, Bluetooth, touchpad...) and installs the ones you tick.	Busca drivers más nuevos que Microsoft tiene para tus dispositivos (chipset, audio, red, Bluetooth, touchpad...) e instala los que marques.	Procura drivers mais novos que a Microsoft tem para seus dispositivos (chipset, áudio, rede, Bluetooth, touchpad...) e instala os que você marcar.
+Find driver updates	Buscar drivers	Buscar drivers
+Install selected	Instalar marcados	Instalar marcados
+GRAPHICS DRIVER	DRIVER GRÁFICO	DRIVER DE VÍDEO
+Open Windows Update	Abrir Windows Update	Abrir Windows Update
+Get latest GPU driver	Último driver de GPU	Último driver da GPU
+Go back to an older one	Volver a uno anterior	Voltar para um anterior
+Device Manager	Administrador de dispositivos	Gerenciador de Dispositivos
+Turn the PC off later, keep it awake, take breaks, and hear about free games.	Apaga el PC más tarde, mantenlo despierto, toma descansos y entérate de los juegos gratis.	Desligue o PC mais tarde, mantenha-o acordado, faça pausas e saiba dos jogos grátis.
+Notifications are off in Settings, so the reminders on this page stay silent.	Las notificaciones están apagadas en Ajustes, así que los avisos de esta página no sonarán.	As notificações estão desligadas nas Configurações, então os lembretes desta página ficam mudos.
+Sleep timer	Temporizador de apagado	Timer para desligar
+Cancel the timer	Cancelar el temporizador	Cancelar o timer
+Keep the PC awake	Mantener el PC despierto	Manter o PC acordado
+While this is on, the PC does not go to sleep by itself (good for downloads). The screen can still turn off. Works while Hype Tweaks runs, also in the tray.	Mientras esté activo, el PC no se duerme solo (útil para descargas). La pantalla sí puede apagarse. Funciona con Hype Tweaks abierto, también en la bandeja.	Enquanto estiver ligado, o PC não dorme sozinho (bom para downloads). A tela ainda pode apagar. Funciona com o Hype Tweaks aberto, também na bandeja.
+Break reminder	Aviso de descanso	Lembrete de pausa
+A notification when you have played this long without a break. Ten minutes without a game counts as a break.	Una notificación cuando lleves este tiempo jugando sin parar. Diez minutos sin juego cuentan como descanso.	Uma notificação quando você jogar este tempo sem parar. Dez minutos sem jogo contam como pausa.
+Weekly recap	Resumen semanal	Resumo da semana
+Free games alert	Aviso de juegos gratis	Aviso de jogos grátis
+Tells you when Epic Games gives away a new game.	Te avisa cuando Epic Games regala un juego nuevo.	Avisa quando a Epic Games dá um jogo novo de graça.
+Check now	Revisar ahora	Verificar agora
+One-click repairs for common Windows problems. Run one fix at a time; the result shows in the log.	Reparaciones con un clic para problemas comunes de Windows. Una a la vez; el resultado sale en el registro.	Reparos em um clique para problemas comuns do Windows. Um por vez; o resultado aparece no log.
+Pick a fix below.	Elige un arreglo abajo.	Escolha um reparo abaixo.
+Blue screens, sudden power-offs, driver, hardware and drive errors, and crashed games from the last 30 days, with the likely cause and what to do.	Pantallas azules, apagones, errores de drivers, hardware y disco, y juegos que fallaron en los últimos 30 días, con la causa probable y qué hacer.	Telas azuis, desligamentos, erros de driver, hardware e disco, e jogos que fecharam nos últimos 30 dias, com a causa provável e o que fazer.
+Copy report	Copiar informe	Copiar relatório
+Copies the list as text, for asking help. Your user name and PC name are left out.	Copia la lista como texto para pedir ayuda. Sin tu nombre de usuario ni el del PC.	Copia a lista como texto para pedir ajuda. Sem seu nome de usuário nem o do PC.
+Read from Windows' own logs on this PC; nothing is sent. A record says what stopped, not always why, so take a cause as the best place to start. Blue screens and power-offs are dated when Windows started again.	Leído de los registros de Windows en este PC; no se envía nada. Un registro dice qué se paró, no siempre por qué, así que toma la causa como punto de partida. Las pantallas azules y apagones llevan la fecha en que Windows volvió a arrancar.	Lido dos logs do Windows neste PC; nada é enviado. Um registro diz o que parou, nem sempre por quê, então use a causa como ponto de partida. Telas azuis e desligamentos têm a data em que o Windows iniciou de novo.
+One click sets your Ethernet and Wi-Fi drivers, NVIDIA graphics driver and Windows game settings for how you play. Switching undoes what the last profile changed, and every change is backed up.	Un clic ajusta tus drivers de Ethernet y Wi-Fi, el driver NVIDIA y los ajustes de juego de Windows a tu forma de jugar. Al cambiar se deshace el perfil anterior, y todo se respalda.	Um clique ajusta seus drivers de Ethernet e Wi-Fi, o driver NVIDIA e os ajustes de jogo do Windows ao seu jeito de jogar. Ao trocar, o perfil anterior é desfeito, e tudo tem backup.
+Each setting a profile uses also has its own switch on the Network, FPS & Performance and Display pages, so you can fine-tune after picking a profile. Settings your PC has no hardware for (for example Wi-Fi on a desktop) are skipped.	Cada ajuste de un perfil también tiene su interruptor en las páginas Red, FPS y Pantalla, para afinar después. Lo que tu PC no tiene (por ejemplo Wi-Fi en un sobremesa) se salta.	Cada ajuste de um perfil também tem seu botão nas páginas Rede, FPS e Tela, para refinar depois. O que seu PC não tem (por exemplo Wi-Fi em um desktop) é pulado.
+Change your screen's colors and resolution and see it live. Every change goes back by itself after 15 seconds unless you click Keep, so you can never get stuck with a bad picture.	Cambia los colores y la resolución de tu pantalla y míralo en vivo. Todo vuelve solo a los 15 segundos si no pulsas Mantener, así que nunca te quedas con una mala imagen.	Mude as cores e a resolução da tela e veja ao vivo. Tudo volta sozinho em 15 segundos se você não clicar em Manter, então nunca fica preso com uma imagem ruim.
+Keep	Mantener	Manter
+Revert	Revertir	Reverter
+OLED LOOK	ESTILO OLED	VISUAL OLED
+Deep blacks, punchy colors	Negros profundos, colores vivos	Pretos profundos, cores vivas
+Darkens near-black to true black, adds contrast and color (vibrance on NVIDIA), and can switch Windows and apps to dark mode. It can't turn off pixels like a real OLED, but it gets close. Goes back by itself unless you click Keep.	Oscurece el casi negro a negro puro, añade contraste y color (vibrancia en NVIDIA) y puede poner Windows y las apps en modo oscuro. No apaga píxeles como un OLED real, pero se acerca. Vuelve solo si no pulsas Mantener.	Escurece o quase preto para preto puro, adiciona contraste e cor (vibração na NVIDIA) e pode pôr o Windows e os apps em modo escuro. Não apaga pixels como um OLED real, mas chega perto. Volta sozinho se você não clicar em Manter.
+Try OLED look	Probar estilo OLED	Testar visual OLED
+Dark mode everywhere	Modo oscuro en todo	Modo escuro em tudo
+Presets	Preajustes	Predefinições
+COLOR	COLOR	COR
+Digital vibrance (saturation)	Vibrancia digital (saturación)	Vibração digital (saturação)
+Brightness	Brillo	Brilho
+Contrast	Contraste	Contraste
+Gamma (shadow detail)	Gamma (detalle en sombras)	Gama (detalhe nas sombras)
+Color temperature (warm - cool)	Temperatura de color (cálido - frío)	Temperatura de cor (quente - fria)
+PREVIEW	VISTA PREVIA	PRÉVIA
+Skin	Piel	Pele
+Sky	Cielo	Céu
+Grass	Hierba	Grama
+Sunset	Atardecer	Pôr do sol
+Enemy	Enemigo	Inimigo
+Grayscale	Escala de grises	Tons de cinza
+Shadow detail: you should just see all 6 steps (enemies hiding in dark corners)	Detalle en sombras: deberías ver apenas los 6 pasos (enemigos en rincones oscuros)	Detalhe nas sombras: você deve ver por pouco os 6 tons (inimigos em cantos escuros)
+Resolution & refresh rate	Resolución y frecuencia	Resolução e taxa de atualização
+CURRENT	ACTUAL	ATUAL
+Pick a mode on the left and click Apply. Lower resolution = more FPS but a softer picture; the highest refresh rate is smoothest. If the screen goes black, just wait: it comes back in 15 seconds.	Elige un modo a la izquierda y pulsa Aplicar. Menos resolución = más FPS pero imagen más suave; la frecuencia más alta es la más fluida. Si la pantalla se pone negra, espera: vuelve en 15 segundos.	Escolha um modo à esquerda e clique em Aplicar. Menos resolução = mais FPS, mas imagem mais suave; a taxa mais alta é a mais fluida. Se a tela ficar preta, espere: volta em 15 segundos.
+Apply mode	Aplicar modo	Aplicar modo
+HDR settings	Ajustes HDR	Configurações de HDR
+Scaling (text size)	Escala (tamaño del texto)	Escala (tamanho do texto)
+Night light	Luz nocturna	Luz noturna
+Everything running on your PC, updated every 2 seconds. End what you don't need before gaming.	Todo lo que corre en tu PC, actualizado cada 2 segundos. Cierra lo que no necesites antes de jugar.	Tudo que está rodando no PC, atualizado a cada 2 segundos. Feche o que não precisa antes de jogar.
+PROCESSES	PROCESOS	PROCESSOS
+HEAVIEST	MÁS PESADO	MAIS PESADO
+Search name or PID...	Buscar nombre o PID...	Buscar nome ou PID...
+SORT	ORDENAR	ORDENAR
+Memory	Memoria	Memória
+Name	Nombre	Nome
+NAME	NOMBRE	NOME
+Open file location	Abrir ubicación del archivo	Abrir local do arquivo
+Search the web for this process	Buscar este proceso en la web	Pesquisar este processo na web
+Priority: High	Prioridad: Alta	Prioridade: Alta
+Priority: Above normal	Prioridad: Por encima de lo normal	Prioridade: Acima do normal
+Priority: Normal	Prioridad: Normal	Prioridade: Normal
+Priority: Below normal	Prioridad: Por debajo de lo normal	Prioridade: Abaixo do normal
+End process	Finalizar proceso	Finalizar processo
+End all with this name	Finalizar todos con este nombre	Finalizar todos com este nome
+End	Cerrar	Encerrar
+End this process	Finalizar este proceso	Finalizar este processo
+End all	Cerrar todos	Encerrar todos
+End every process with this name	Finalizar todos los procesos con este nombre	Finalizar todos os processos com este nome
+System details	Detalles del sistema	Detalhes do sistema
+Everything about your PC's hardware, drivers and Windows.	Todo sobre el hardware, los drivers y Windows de tu PC.	Tudo sobre o hardware, os drivers e o Windows do seu PC.
+Copy all	Copiar todo	Copiar tudo
+Back	Volver	Voltar
+Live clocks, power, temperature and PCIe link of your graphics card, and the tools to tune it.	Relojes, consumo, temperatura y enlace PCIe de tu tarjeta gráfica en vivo, y las herramientas para ajustarla.	Clocks, consumo, temperatura e link PCIe da sua placa de vídeo ao vivo, e as ferramentas para ajustá-la.
+Tuning tools	Herramientas de ajuste	Ferramentas de ajuste
+Overclocking and undervolting change clocks and voltages. Hype Tweaks only reads them, so nothing here can harm your card. To tune, use one of these and change a little at a time, testing a game after each step.	El overclock y el undervolt cambian relojes y voltajes. Hype Tweaks solo los lee, así que nada aquí daña tu tarjeta. Para ajustar usa una de estas y cambia poco a poco, probando un juego tras cada paso.	Overclock e undervolt mudam clocks e voltagens. O Hype Tweaks só lê, então nada aqui danifica sua placa. Para ajustar, use uma destas e mude aos poucos, testando um jogo a cada passo.
+Clear, steady game sound: no volume ducking or surprises, and quick links to every sound setting.	Sonido claro y estable: sin bajadas de volumen ni sorpresas, y accesos a cada ajuste de sonido.	Som limpo e estável: sem quedas de volume nem surpresas, e atalhos para cada ajuste de som.
+OUTPUT DEVICE	DISPOSITIVO DE SALIDA	DISPOSITIVO DE SAÍDA
+Sound settings	Ajustes de sonido	Configurações de som
+Volume mixer (per app)	Mezclador (por app)	Mixer (por app)
+Sound control panel	Panel de sonido	Painel de som
+Best quality without delay: in Sound control panel open your device, then Advanced, and pick 24 bit, 48000 Hz. On the Enhancements tab (or Audio enhancements in Settings) turn off Loudness, Bass Boost and Virtual Surround: they add delay and change footstep sounds.	Mejor calidad sin retraso: en el Panel de sonido abre tu dispositivo, luego Opciones avanzadas, y elige 24 bits, 48000 Hz. En Mejoras apaga Ecualización de sonoridad, Refuerzo de graves y Sonido envolvente virtual: añaden retraso y cambian los pasos.	Melhor qualidade sem atraso: no Painel de som abra seu dispositivo, depois Avançado, e escolha 24 bits, 48000 Hz. Em Melhorias desligue Equalização de Volume, Reforço de Graves e Surround Virtual: elas atrasam e mudam o som dos passos.
+Volume mixer	Mezclador de volumen	Mixer de volume
+Refresh	Actualizar	Atualizar
+Microphone test	Prueba de micrófono	Teste de microfone
+Play it back	Escuchar	Ouvir
+Record	Grabar	Gravar
+Microphone privacy settings	Privacidad del micrófono	Privacidade do microfone
+Open Sound settings	Abrir ajustes de sonido	Abrir configurações de som
+MICROPHONE	MICRÓFONO	MICROFONE
+The recording stays in memory. It is never saved or sent, and is gone when you record again or close the app.	La grabación queda en memoria. Nunca se guarda ni se envía, y desaparece al grabar otra vez o cerrar la app.	A gravação fica na memória. Nunca é salva nem enviada, e some quando você grava de novo ou fecha o app.
+Quick keys	Teclas rápidas	Teclas rápidas
+Mute the microphone everywhere	Silenciar el micrófono en todo	Silenciar o microfone em tudo
+Swap headset and speakers	Cambiar entre cascos y altavoces	Trocar entre headset e caixas
+Swap now	Cambiar ahora	Trocar agora
+SWAP BETWEEN	CAMBIAR ENTRE	TROCAR ENTRE
+Booster & equalizer	Amplificador y ecualizador	Amplificador e equalizador
+SOUND FROM (INPUT)	SONIDO DE (ENTRADA)	SOM DE (ENTRADA)
+PLAY TO (OUTPUT)	SALE POR (SALIDA)	SAI EM (SAÍDA)
+Pick which device each app plays on	Elegir en qué dispositivo suena cada app	Escolher em qual dispositivo cada app toca
+Refresh devices	Actualizar dispositivos	Atualizar dispositivos
+PRESETS	PREAJUSTES	PREDEFINIÇÕES
+Volume booster	Amplificador de volumen	Amplificador de volume
+EQUALIZER	ECUALIZADOR	EQUALIZADOR
+Windows background services you can safely switch off if you do not use them. Each one starts again with Undo.	Servicios de fondo de Windows que puedes apagar si no los usas. Cada uno vuelve con Deshacer.	Serviços em segundo plano do Windows que você pode desligar se não usa. Cada um volta com Desfazer.
+Drive health, SSD wear and TRIM, what fills your disk, and the page file.	Salud de los discos, desgaste del SSD y TRIM, qué llena tu disco y el archivo de paginación.	Saúde dos discos, desgaste do SSD e TRIM, o que enche o disco e o arquivo de paginação.
+Drives	Unidades	Unidades
+Run TRIM now	Ejecutar TRIM ahora	Executar TRIM agora
+What is filling my drive	Qué llena mi disco	O que está enchendo meu disco
+Scan drive	Analizar disco	Analisar disco
+Adds up every folder on the drive and shows the biggest first. It only looks: nothing is changed or deleted.	Suma cada carpeta del disco y muestra primero las más grandes. Solo mira: no cambia ni borra nada.	Soma cada pasta do disco e mostra as maiores primeiro. Só olha: nada é mudado nem apagado.
+Up	Subir	Subir
+Page file	Archivo de paginación	Arquivo de paginação
+Page file settings	Ajustes de paginación	Ajustes de paginação
+A quick check of what keeps your PC safe, and what games with anti-cheat (Valorant, Battlefield, Call of Duty) need.	Revisión rápida de lo que protege tu PC y de lo que piden los juegos con anti-cheat (Valorant, Battlefield, Call of Duty).	Verificação rápida do que protege seu PC e do que jogos com anti-cheat (Valorant, Battlefield, Call of Duty) exigem.
+Defender: game folder exclusions	Defender: excluir carpetas de juegos	Defender: excluir pastas de jogos
+Defender scans every file a game loads, which can slow loading and cause stutter when shaders stream in. Excluding your game folder stops that. Only exclude folders from stores you trust (Steam, Epic, Riot, Battle.net).	Defender analiza cada archivo que carga un juego, lo que puede frenar cargas y causar tirones. Excluir la carpeta lo evita. Excluye solo carpetas de tiendas de confianza (Steam, Epic, Riot, Battle.net).	O Defender analisa cada arquivo que um jogo carrega, o que pode atrasar e causar travadinhas. Excluir a pasta evita isso. Exclua só pastas de lojas confiáveis (Steam, Epic, Riot, Battle.net).
+Exclude a folder...	Excluir una carpeta...	Excluir uma pasta...
+Control Spotify without leaving Hype Tweaks or your game: see what is playing, play, skip, shuffle, repeat, seek and set its volume.	Controla Spotify sin salir de Hype Tweaks ni del juego: mira qué suena, pausa, salta, mezcla, repite, avanza y ajusta el volumen.	Controle o Spotify sem sair do Hype Tweaks nem do jogo: veja o que toca, pause, pule, embaralhe, repita, avance e ajuste o volume.
+Shuffle	Aleatorio	Aleatório
+Previous	Anterior	Anterior
+Play / pause	Reproducir / pausa	Tocar / pausar
+Next	Siguiente	Próxima
+Repeat	Repetir	Repetir
+Open Spotify	Abrir Spotify	Abrir Spotify
+Find in Spotify	Buscar en Spotify	Buscar no Spotify
+Lyrics	Letra	Letra
+Copy song	Copiar canción	Copiar música
+Pauses Spotify after a while.	Pausa Spotify después de un rato.	Pausa o Spotify depois de um tempo.
+Quieter music while gaming	Música más baja al jugar	Música mais baixa ao jogar
+Turns Spotify down when a game starts and back up when it closes, so you hear footsteps over the music.	Baja Spotify cuando empieza un juego y lo sube al cerrarlo, para que oigas los pasos.	Abaixa o Spotify quando um jogo começa e aumenta ao fechar, para você ouvir os passos.
+Works with the Spotify desktop app, no login needed. The volume here is Spotify's own, separate from your other apps. Hotkeys for play / pause, next and previous are in Settings, and the FPS overlay can show the song.	Funciona con la app de escritorio de Spotify, sin iniciar sesión. El volumen es el propio de Spotify. Los atajos para pausa, siguiente y anterior están en Ajustes, y el overlay de FPS puede mostrar la canción.	Funciona com o app de desktop do Spotify, sem login. O volume é o do próprio Spotify. Os atalhos para pausar, próxima e anterior ficam nas Configurações, e o overlay de FPS pode mostrar a música.
+Check for updates	Buscar actualizaciones	Buscar atualizações
+What's new	Novedades	Novidades
+Report a problem	Informar de un problema	Relatar um problema
+START HERE	EMPIEZA AQUÍ	COMECE AQUI
+SHORTCUTS	ATAJOS	ATALHOS
+Search every tweak and page	Buscar ajustes y páginas	Buscar ajustes e páginas
+Next tab (Shift: previous)	Siguiente pestaña (Shift: anterior)	Próxima aba (Shift: anterior)
+Ctrl + 1 to 9	Ctrl + 1 a 9	Ctrl + 1 a 9
+Jump to a tab in this section	Ir a una pestaña de esta sección	Ir para uma aba desta seção
+Right-click	Clic derecho	Clique direito
+More on any page, card, game or tab	Más en cualquier página, tarjeta, juego o pestaña	Mais em qualquer página, cartão, jogo ou aba
+Layout: tabs, or a sidebar on any edge	Diseño: pestañas o barra en cualquier borde	Layout: abas ou barra em qualquer borda
+Made by Hype. Everything Hype Tweaks changes is backed up first and can be put back.	Hecho por Hype. Todo lo que cambia Hype Tweaks se respalda primero y se puede devolver.	Feito por Hype. Tudo que o Hype Tweaks muda tem backup antes e pode voltar.
+All your games in one place: Steam, Epic, Xbox, Roblox, Riot, Battle.net, EA, Ubisoft, GOG and more, plus games from no store at all. Click Play to launch; the gear on a game holds its settings; right-click it for more.	Todos tus juegos en un lugar: Steam, Epic, Xbox, Roblox, Riot, Battle.net, EA, Ubisoft, GOG y más, también juegos sin tienda. Pulsa Jugar para abrir; el engranaje tiene sus ajustes; clic derecho para más.	Todos os seus jogos em um lugar: Steam, Epic, Xbox, Roblox, Riot, Battle.net, EA, Ubisoft, GOG e mais, até jogos sem loja. Clique em Jogar para abrir; a engrenagem tem os ajustes; clique direito para mais.
+Scan for games	Buscar juegos	Procurar jogos
+Searches the game stores and all your drives	Busca en las tiendas y en todos tus discos	Procura nas lojas e em todos os seus discos
+Move	Mover	Mover
+Close	Cerrar	Fechar
+Let Steam move it instead	Que lo mueva Steam	Deixar o Steam mover
+Search your games	Busca en tus juegos	Busque nos seus jogos
+Game of the day	Juego del día	Jogo do dia
+We recommend	Te recomendamos	Recomendamos
+Another one	Otro	Outro
+Your games	Tus juegos	Seus jogos
++ Add a game	+ Añadir juego	+ Adicionar jogo
+Add any game or program that the scan did not find: an .exe or a shortcut	Añade cualquier juego o programa que no se encontró: un .exe o un acceso directo	Adicione qualquer jogo ou programa que não foi achado: um .exe ou um atalho
+Recent screenshots & clips	Capturas y clips recientes	Capturas e clipes recentes
+Auto game mode	Modo juego automático	Modo jogo automático
+Turn on Game Mode when a game starts	Activar el Modo juego al empezar un juego	Ligar o Modo Jogo quando um jogo começar
+Hype Tweaks watches for your games. When one starts it does what is ticked below, and puts it back when the game closes. Keep Hype Tweaks open (closing it with X keeps it in the tray).	Hype Tweaks vigila tus juegos. Al empezar uno hace lo marcado abajo y lo devuelve al cerrarlo. Deja Hype Tweaks abierto (con la X se queda en la bandeja).	O Hype Tweaks observa seus jogos. Quando um começa, faz o que está marcado abaixo e desfaz ao fechar. Deixe o Hype Tweaks aberto (o X deixa ele na bandeja).
+Switch to the High performance power plan	Cambiar al plan de energía Alto rendimiento	Mudar para o plano de energia Alto desempenho
+Pause Windows Update downloads	Pausar descargas de Windows Update	Pausar downloads do Windows Update
+Close these apps (they are not reopened afterwards):	Cerrar estas apps (no se vuelven a abrir):	Fechar estes apps (não são reabertos):
+App names separated by commas, as in Task Manager, e.g. OneDrive, Teams, Spotify	Nombres separados por comas, como en el Administrador de tareas, p. ej. OneDrive, Teams, Spotify	Nomes separados por vírgula, como no Gerenciador de Tarefas, ex.: OneDrive, Teams, Spotify
+Show a summary when the game closes (time played, highest temperatures)	Mostrar un resumen al cerrar el juego (tiempo jugado, temperaturas máximas)	Mostrar um resumo ao fechar o jogo (tempo jogado, temperaturas máximas)
+Want something else for one game (resolution, colors, volume, power plan)? Click the gear on it. Playtime is tracked for every game, Game Mode on or off.	¿Quieres algo distinto para un juego (resolución, colores, volumen, energía)? Pulsa su engranaje. El tiempo de juego se cuenta siempre, con o sin Modo juego.	Quer algo diferente para um jogo (resolução, cores, volume, energia)? Clique na engrenagem dele. O tempo de jogo é contado sempre, com ou sem Modo Jogo.
+Per-game settings	Ajustes por juego	Ajustes por jogo
+Game config tweaks	Ajustes de config de juegos	Ajustes de config dos jogos
+Sets the in-game settings files to competitive values (V-Sync off, motion blur and other FPS-heavy effects off). Close the game first: it rewrites the file when it exits. The original file is backed up and Restore puts it back.	Pone los archivos de ajustes del juego en valores competitivos (sin V-Sync ni efectos pesados). Cierra el juego antes: reescribe el archivo al salir. El original se respalda y Restaurar lo devuelve.	Coloca os arquivos de ajustes do jogo em valores competitivos (sem V-Sync nem efeitos pesados). Feche o jogo antes: ele regrava o arquivo ao sair. O original tem backup e Restaurar volta.
+Your own crosshair in the exact middle of the screen, on top of your game.	Tu propia mira en el centro exacto de la pantalla, encima del juego.	Sua própria mira no centro exato da tela, por cima do jogo.
+Check the rules of your game first	Mira antes las reglas de tu juego	Veja antes as regras do seu jogo
+This only draws on top of the screen. It reads and changes nothing in the game. Even so, some games and tournaments do not allow crosshair overlays, so read the rules of your game before you use it. It does not show in exclusive fullscreen: play in borderless or windowed mode.	Solo dibuja encima de la pantalla. No lee ni cambia nada del juego. Aun así, algunos juegos y torneos no permiten miras externas, así que lee las reglas antes. No se ve en pantalla completa exclusiva: juega en ventana sin bordes o en ventana.	Só desenha por cima da tela. Não lê nem muda nada no jogo. Mesmo assim, alguns jogos e torneios não permitem miras externas, então leia as regras antes. Não aparece em tela cheia exclusiva: jogue em janela sem bordas ou em janela.
+Show the crosshair	Mostrar la mira	Mostrar a mira
+Only while a game runs	Solo con un juego abierto	Só com um jogo aberto
+Shows it when a game from your Game Hub starts and hides it when you close the game.	La muestra cuando empieza un juego de tu lista y la oculta al cerrarlo.	Mostra quando um jogo da sua lista começa e esconde ao fechar.
+STYLE	ESTILO	ESTILO
+Your own color	Tu propio color	Sua própria cor
+SHARE CODE	CÓDIGO PARA COMPARTIR	CÓDIGO PARA COMPARTILHAR
+Send it to a friend, or paste one you got. A code only holds the look of the crosshair.	Envíalo a un amigo o pega uno que te dieron. Solo guarda el aspecto de la mira.	Envie a um amigo ou cole um que recebeu. O código só guarda o visual da mira.
+Copy code	Copiar código	Copiar código
+Paste code	Pegar código	Colar código
+Keeps dated copies of your saves, so a broken file, a bad update or a new PC does not cost you your progress.	Guarda copias con fecha de tus partidas, para que un archivo roto, una mala actualización o un PC nuevo no te cuesten el progreso.	Guarda cópias datadas dos seus jogos salvos, para um arquivo quebrado, uma atualização ruim ou um PC novo não custar seu progresso.
+Look again	Buscar otra vez	Procurar de novo
+Back up all	Respaldar todo	Fazer backup de tudo
+WHERE BACKUPS GO	DÓNDE VAN LAS COPIAS	ONDE FICAM OS BACKUPS
+Another drive or a cloud folder is safer: if this drive fails, the backups are not lost with it.	Otro disco o una carpeta en la nube es más seguro: si este disco falla, no pierdes las copias.	Outro disco ou uma pasta na nuvem é mais seguro: se este disco falhar, os backups não se perdem.
+Change folder	Cambiar carpeta	Mudar pasta
+BACKUPS TO KEEP PER GAME	COPIAS POR JUEGO	BACKUPS POR JOGO
+Back up when a game closes	Respaldar al cerrar un juego	Fazer backup ao fechar um jogo
+Makes a backup in the background after you play, if the saves changed. Hype Tweaks has to be open (the tray is fine).	Hace una copia de fondo después de jugar, si la partida cambió. Hype Tweaks debe estar abierto (vale la bandeja).	Faz um backup em segundo plano depois de jogar, se o save mudou. O Hype Tweaks precisa estar aberto (na bandeja serve).
+No save folder found for	Sin carpeta de guardado para	Sem pasta de save para
+Some of these keep your progress online. If you know where a game saves, click it and pick the folder.	Algunos guardan tu progreso online. Si sabes dónde guarda un juego, púlsalo y elige la carpeta.	Alguns guardam seu progresso online. Se você sabe onde um jogo salva, clique nele e escolha a pasta.
+See your real frame rate in game and measure average FPS and 1% lows, to prove what your tweaks changed.	Mira tus FPS reales en el juego y mide la media y el 1% más bajo, para probar qué cambiaron tus ajustes.	Veja seu FPS real no jogo e meça a média e o 1% mais baixo, para provar o que seus ajustes mudaram.
+FRAME COUNTER	CONTADOR DE FPS	CONTADOR DE FPS
+FPS is read with Intel PresentMon, the free tool reviewers use. It watches frames from outside the game (no injection), so it is safe with anti-cheat.	Los FPS se leen con Intel PresentMon, la herramienta gratis que usan los analistas. Mira los fotogramas desde fuera del juego (sin inyección), así que es seguro con anti-cheat.	O FPS é lido com o Intel PresentMon, a ferramenta grátis que os analistas usam. Ele observa os quadros de fora do jogo (sem injeção), então é seguro com anti-cheat.
+Download PresentMon (1 MB)	Descargar PresentMon (1 MB)	Baixar PresentMon (1 MB)
+Show the overlay	Mostrar el overlay	Mostrar o overlay
+A small box in a corner of the screen, on top of games in borderless or windowed mode (Windows does not let any app draw over exclusive fullscreen). Clicks go through it.	Una caja pequeña en una esquina, encima de juegos en ventana o sin bordes (Windows no deja dibujar sobre pantalla completa exclusiva). Los clics la atraviesan.	Uma caixinha em um canto, por cima de jogos em janela ou sem bordas (o Windows não deixa desenhar sobre tela cheia exclusiva). Os cliques passam por ela.
+CORNER	ESQUINA	CANTO
+SHOW	MOSTRAR	MOSTRAR
+Frame test	Prueba de FPS	Teste de FPS
+Start the game, then pick it here. After you press Start test you have 8 seconds to go back to the game; then play normally.	Abre el juego y elígelo aquí. Tras pulsar Empezar prueba tienes 8 segundos para volver al juego; luego juega normal.	Abra o jogo e escolha aqui. Depois de clicar em Iniciar teste você tem 8 segundos para voltar ao jogo; aí jogue normalmente.
+GAME	JUEGO	JOGO
+Refresh list	Actualizar lista	Atualizar lista
+LENGTH	DURACIÓN	DURAÇÃO
+Before and after	Antes y después	Antes e depois
+Test before	Probar antes	Testar antes
+Set up my PC	Preparar mi PC	Preparar meu PC
+Test after	Probar después	Testar depois
+Share as picture	Compartir como imagen	Compartilhar como imagem
+Why is my game lagging?	¿Por qué va lento mi juego?	Por que meu jogo está travando?
+Every change Hype Tweaks made on this PC, newest first. Undo any of them right here.	Cada cambio que hizo Hype Tweaks en este PC, los más nuevos primero. Deshaz cualquiera aquí.	Cada mudança que o Hype Tweaks fez neste PC, as mais novas primeiro. Desfaça qualquer uma aqui.
+Clear list	Vaciar lista	Limpar lista
+The serial numbers and IDs of every part, the ones games, anti-cheat and Windows activation use to recognize this PC. Read-only: nothing here is changed.	Los números de serie e IDs de cada pieza, los que usan juegos, anti-cheat y Windows para reconocer este PC. Solo lectura: aquí no se cambia nada.	Os números de série e IDs de cada peça, os que jogos, anti-cheat e o Windows usam para reconhecer este PC. Só leitura: nada muda aqui.
+Show serials	Mostrar números	Mostrar números
+Serials are hidden so you can share screenshots safely. Copy buttons always copy the full value.	Los números están ocultos para que compartas capturas sin riesgo. Los botones de copiar copian el valor completo.	Os números ficam ocultos para você compartilhar capturas com segurança. Os botões de copiar copiam o valor completo.
+Change the names Task Manager, Device Manager and Settings show for your processor, graphics cards and drives, and the PC maker and model in Settings > System > About. Only the name changes: the parts, their speed and your games stay exactly the same.	Cambia los nombres que el Administrador de tareas, el de dispositivos y Ajustes muestran para tu procesador, gráficas y discos, y la marca y modelo del PC. Solo cambia el nombre: las piezas, su velocidad y tus juegos siguen igual.	Mude os nomes que o Gerenciador de Tarefas, o de Dispositivos e as Configurações mostram para seu processador, placas e discos, e a marca e modelo do PC. Só o nome muda: as peças, a velocidade e seus jogos ficam iguais.
+Open Task Manager	Abrir Administrador de tareas	Abrir Gerenciador de Tarefas
+Restore real names	Restaurar nombres reales	Restaurar nomes reais
+Apply	Aplicar	Aplicar
+Whole PC presets:	Preajustes de PC completo:	Predefinições de PC completo:
+Processor, graphics card and drive names show the next time Task Manager opens, and maker and model in Settings > System > About right away. Any name works. The processor presets above the line have the same cores and threads as yours, so they match the rest of Task Manager. Cores, threads, speeds, cache, VRAM, RAM speed and slots, and sizes are read live from the hardware itself, so no setting can change them.	Los nombres de procesador, gráfica y discos salen la próxima vez que abras el Administrador de tareas, y la marca y modelo en Ajustes al momento. Vale cualquier nombre. Los preajustes sobre la línea tienen los mismos núcleos e hilos que el tuyo. Núcleos, velocidades, caché, VRAM, RAM y tamaños se leen del hardware, así que ningún ajuste puede cambiarlos.	Os nomes de processador, placa e discos aparecem na próxima vez que o Gerenciador de Tarefas abrir, e a marca e o modelo nas Configurações na hora. Qualquer nome serve. As predefinições acima da linha têm os mesmos núcleos e threads que o seu. Núcleos, velocidades, cache, VRAM, RAM e tamanhos são lidos do hardware, então nenhum ajuste pode mudá-los.
+Stretched Resolution	Resolución estirada	Resolução esticada
+Play at 4:3 or another lower resolution stretched to fill your screen: wider-looking players and higher FPS, like the pros in Valorant, Fortnite and CS2.	Juega en 4:3 u otra resolución menor estirada a toda la pantalla: jugadores más anchos y más FPS, como los pros en Valorant, Fortnite y CS2.	Jogue em 4:3 ou outra resolução menor esticada na tela toda: jogadores mais largos e mais FPS, como os pros em Valorant, Fortnite e CS2.
+Go back	Volver	Voltar
+YOUR SCREEN	TU PANTALLA	SUA TELA
+Back to normal	Volver a lo normal	Voltar ao normal
+GPU scaling settings	Ajustes de escalado de GPU	Ajustes de escala da GPU
+PICK A RESOLUTION	ELIGE UNA RESOLUCIÓN	ESCOLHA UMA RESOLUÇÃO
+Custom	Personalizado	Personalizado
+Use	Usar	Usar
+SCALING	ESCALADO	ESCALA
+REFRESH RATE	FRECUENCIA	TAXA DE ATUALIZAÇÃO
+Keep it after a restart	Mantenerla tras reiniciar	Manter após reiniciar
+Off: Windows goes back to your normal resolution when the PC restarts, so you can never get stuck.	Apagado: Windows vuelve a tu resolución normal al reiniciar, así que nunca te quedas atascado.	Desligado: o Windows volta à resolução normal ao reiniciar, então você nunca fica preso.
+Apply stretched	Aplicar estirada	Aplicar esticada
+Game settings	Ajustes de juego	Ajustes de jogo
+Valorant and Fortnite only stretch when their settings file has the same resolution and black bars off. Close the game first. The original file is backed up and Restore puts it back.	Valorant y Fortnite solo se estiran si su archivo de ajustes tiene la misma resolución y sin barras negras. Cierra el juego antes. El original se respalda y Restaurar lo devuelve.	Valorant e Fortnite só esticam se o arquivo de ajustes tiver a mesma resolução e sem barras pretas. Feche o jogo antes. O original tem backup e Restaurar volta.
+Where your CPU, memory and graphics card stand, the safe one-click limits, and a step-by-step plan for the rest.	Cómo están tu CPU, memoria y gráfica, los límites seguros con un clic y un plan paso a paso para el resto.	Como estão sua CPU, memória e placa de vídeo, os limites seguros em um clique e um plano passo a passo para o resto.
+GRAPHICS CARD POWER LIMIT	LÍMITE DE ENERGÍA DE LA GRÁFICA	LIMITE DE ENERGIA DA PLACA
+More power lets the card hold higher boost clocks under load (more heat and fan noise). Less power runs it cooler and quieter. Only the range NVIDIA allows for your card is offered. Goes back to default when the PC restarts.	Más energía mantiene relojes más altos bajo carga (más calor y ruido). Menos la hace más fría y silenciosa. Solo se ofrece lo que NVIDIA permite. Vuelve al valor normal al reiniciar.	Mais energia mantém clocks mais altos sob carga (mais calor e ruído). Menos deixa mais fria e silenciosa. Só é oferecido o que a NVIDIA permite. Volta ao padrão ao reiniciar.
+Max	Máx.	Máx.
+Your overclocking plan	Tu plan de overclock	Seu plano de overclock
+Tools	Herramientas	Ferramentas
+Test every step: run a stress test for 15+ minutes and play a game for an hour. A crash, freeze or error means go back one step. Overclocking is at your own risk and can void warranties.	Prueba cada paso: test de estrés 15+ minutos y una hora de juego. Un fallo, cuelgue o error significa volver un paso atrás. El overclock es bajo tu riesgo y puede anular garantías.	Teste cada passo: teste de estresse por 15+ minutos e uma hora de jogo. Falha, travamento ou erro significa voltar um passo. O overclock é por sua conta e pode anular garantias.
+Search results	Resultados de búsqueda	Resultados da busca
+Run it once before you tweak (that run is your baseline), then again after tweaking and restarting, to see what really changed. Close games and heavy apps first.	Hazla una vez antes de ajustar (esa será tu base) y otra tras ajustar y reiniciar, para ver qué cambió de verdad. Cierra antes juegos y apps pesadas.	Rode uma vez antes de ajustar (essa é sua base) e de novo depois de ajustar e reiniciar, para ver o que mudou de verdade. Feche jogos e apps pesados antes.
+BENCH RACE	CARRERA DE PRUEBA	CORRIDA DE TESTE
+Press Start. Takes about 15 seconds; keep the PC idle.	Pulsa Empezar. Tarda unos 15 segundos; no uses el PC mientras.	Clique em Iniciar. Leva uns 15 segundos; não use o PC enquanto isso.
+Share report card	Compartir resultado	Compartilhar resultado
+Makes a picture of your results (score, FPS, boot time, ping) to post on Discord	Crea una imagen de tus resultados (nota, FPS, arranque, ping) para publicar en Discord	Cria uma imagem dos seus resultados (nota, FPS, boot, ping) para postar no Discord
+Reset baseline	Borrar base	Limpar base
+Hellcat SRT-style muscle car	Muscle car estilo Hellcat SRT	Muscle car estilo Hellcat SRT
+LATENCY	LATENCIA	LATÊNCIA
+ALL CORES	TODOS LOS NÚCLEOS	TODOS OS NÚCLEOS
+DISK	DISCO	DISCO
+NETWORK	RED	REDE
+YOUR SCORE	TU NOTA	SUA NOTA
+Leaderboard	Clasificación	Ranking
+See how your PC scores next to others with the same graphics card. Joining is your choice. The test does not measure the graphics card itself.	Compara tu PC con otros de la misma tarjeta gráfica. Unirte es opcional. La prueba no mide la gráfica en sí.	Compare seu PC com outros da mesma placa de vídeo. Participar é opcional. O teste não mede a placa em si.
+Same graphics card	Misma tarjeta gráfica	Mesma placa de vídeo
+Everyone	Todos	Todos
+Join with my score	Unirme con mi nota	Participar com minha nota
+Leave	Salir	Sair
+Full results table	Tabla completa de resultados	Tabela completa de resultados
+What is measured: wake-up latency (how late Windows wakes a thread that asked for 1 ms; games rely on it for frame pacing), single-core and all-core CPU speed, memory copy speed, disk read and write speed (Windows' file cache is bypassed, so it is the real drive), and ping and jitter to 1.1.1.1. 1000 points per test means a fast 2025-2026 gaming PC. This is not an FPS counter: for FPS, compare the same scene in your game's own benchmark.	Qué se mide: latencia de despertar (cuánto tarda Windows en despertar un hilo que pidió 1 ms), velocidad de CPU con un núcleo y con todos, copia de memoria, lectura y escritura de disco (sin la caché de Windows, es el disco real), y ping y jitter a 1.1.1.1. 1000 puntos por prueba equivalen a un PC rápido de 2025-2026. No es un contador de FPS: para eso compara la misma escena en la prueba del propio juego.	O que é medido: latência de despertar (quanto o Windows demora para acordar uma thread que pediu 1 ms), velocidade da CPU com um núcleo e com todos, cópia de memória, leitura e escrita de disco (sem o cache do Windows, é o disco real), e ping e jitter para 1.1.1.1. 1000 pontos por teste equivalem a um PC rápido de 2025-2026. Não é um contador de FPS: para isso compare a mesma cena no benchmark do próprio jogo.
+Stop surprise restarts and annoyances, and make Windows nicer to use.	Evita reinicios sorpresa y molestias, y haz Windows más cómodo.	Evite reinícios surpresa e incômodos, e deixe o Windows melhor de usar.
+Pick the preinstalled apps you never use and remove them in one go. Only apps on this PC are listed; any of them can be reinstalled from the Microsoft Store.	Elige las apps preinstaladas que no usas y quítalas de una vez. Solo salen las que están en este PC; todas se pueden reinstalar desde Microsoft Store.	Escolha os apps pré-instalados que você não usa e remova de uma vez. Só aparecem os que estão neste PC; todos podem ser reinstalados pela Microsoft Store.
+Remove selected	Quitar marcadas	Remover marcados
+Search these apps	Busca en estas apps	Busque nestes apps
+Select recommended	Marcar recomendadas	Marcar recomendados
+Select none	Desmarcar todo	Desmarcar tudo
+Stop Windows reinstalling them	Que Windows no las reinstale	Impedir o Windows de reinstalar
+Also removes the copy Windows keeps to install these apps for new user accounts and after big updates.	También quita la copia que Windows guarda para instalarlas en cuentas nuevas y tras grandes actualizaciones.	Também remove a cópia que o Windows guarda para instalá-los em contas novas e após grandes atualizações.
+Free disk space safely. Every item shows how much space it takes as soon as you open this page; files in use are skipped.	Libera espacio sin riesgo. Cada elemento muestra cuánto ocupa al abrir esta página; los archivos en uso se saltan.	Libere espaço com segurança. Cada item mostra quanto ocupa ao abrir esta página; arquivos em uso são pulados.
+USED	USADO	USADO
+READY TO FREE	LISTO PARA LIBERAR	PRONTO PARA LIBERAR
+Click Analyze	Pulsa Analizar	Clique em Analisar
+Pick what to clean below. Nothing is deleted until you click Clean.	Elige abajo qué limpiar. No se borra nada hasta que pulses Limpiar.	Escolha abaixo o que limpar. Nada é apagado até você clicar em Limpar.
+Clean now	Limpiar ahora	Limpar agora
+Analyze	Analizar	Analisar
+What to clean	Qué limpiar	O que limpar
+Select all	Marcar todo	Marcar tudo
+Recommended only	Solo recomendado	Só recomendado
+Details	Detalles	Detalhes
+Weekly auto-clean	Limpieza semanal	Limpeza semanal
+Cleans the items ticked above every Sunday at 15:00, or at your next sign-in if the PC was off. The Recycle Bin is never emptied automatically.	Limpia lo marcado arriba cada domingo a las 15:00, o al iniciar sesión si el PC estaba apagado. La Papelera nunca se vacía sola.	Limpa o que está marcado acima todo domingo às 15:00, ou no próximo login se o PC estava desligado. A Lixeira nunca é esvaziada sozinha.
+Apps that launch with Windows. Fewer means faster boot and more free RAM and CPU in games. Uses the same switch as Task Manager.	Apps que arrancan con Windows. Menos significa arranque más rápido y más RAM y CPU libres al jugar. Usa el mismo interruptor que el Administrador de tareas.	Apps que iniciam com o Windows. Menos significa boot mais rápido e mais RAM e CPU livres nos jogos. Usa o mesmo botão do Gerenciador de Tarefas.
+Boot time	Tiempo de arranque	Tempo de boot
+Reading...	Leyendo...	Lendo...
+Apps that start with Windows	Apps que inician con Windows	Apps que iniciam com o Windows
+Monitor and frame presentation settings for smoother motion and lower display latency.	Ajustes de monitor y presentación para más fluidez y menos latencia.	Ajustes de monitor e apresentação para mais fluidez e menos latência.
+SCREEN TESTS	PRUEBAS DE PANTALLA	TESTES DE TELA
+Dead pixel test: full-screen colors; click or press a key for the next color, Esc to stop. Look for dots that stay one color. Motion test: blur and ghosting at your real refresh rate (opens TestUFO in your browser).	Píxeles muertos: colores a pantalla completa; clic o tecla para el siguiente, Esc para salir. Busca puntos que no cambian. Movimiento: desenfoque y estelas a tu frecuencia real (abre TestUFO en el navegador).	Pixels mortos: cores em tela cheia; clique ou tecla para a próxima, Esc para sair. Procure pontos que não mudam. Movimento: borrão e rastro na sua taxa real (abre o TestUFO no navegador).
+Dead pixel test	Píxeles muertos	Pixels mortos
+Motion test	Prueba de movimiento	Teste de movimento
+Advanced display settings	Pantalla avanzada	Tela avançada
+Your monitors	Tus monitores	Seus monitores
+Dim the other screens while you play	Oscurecer las otras pantallas al jugar	Escurecer as outras telas ao jogar
+Darkness	Oscuridad	Escuridão
+Also worth doing in your GPU's own app: turn on G-SYNC / FreeSync, cap FPS 3 below your refresh rate, and use NVIDIA Reflex or AMD Anti-Lag in games that have it.	También merece la pena en la app de tu GPU: activar G-SYNC / FreeSync, limitar los FPS 3 por debajo de tu frecuencia y usar NVIDIA Reflex o AMD Anti-Lag donde exista.	Também vale fazer no app da sua GPU: ligar G-SYNC / FreeSync, limitar o FPS 3 abaixo da taxa do monitor e usar NVIDIA Reflex ou AMD Anti-Lag nos jogos que têm.
+Test your controller live, check stick drift and polling rate, and stop Windows interrupting it.	Prueba tu mando en vivo, revisa el drift y la frecuencia, y evita que Windows lo interrumpa.	Teste seu controle ao vivo, veja drift e polling rate, e impeça o Windows de interromper.
+LEFT STICK	STICK IZQUIERDO	ANALÓGICO ESQUERDO
+RIGHT STICK	STICK DERECHO	ANALÓGICO DIREITO
+Test vibration	Probar vibración	Testar vibração
+POLLING RATE	FRECUENCIA (HZ)	POLLING RATE
+move the sticks to measure	mueve los sticks para medir	mova os analógicos para medir
+How many times per second your controller reports to games. Higher means less input delay (1000 Hz = 1 ms, 125 Hz = 8 ms). Press Measure and move both sticks in circles.	Cuántas veces por segundo informa tu mando al juego. Más es menos retraso (1000 Hz = 1 ms, 125 Hz = 8 ms). Pulsa Medir y mueve ambos sticks en círculos.	Quantas vezes por segundo seu controle fala com o jogo. Mais é menos atraso (1000 Hz = 1 ms, 125 Hz = 8 ms). Clique em Medir e gire os dois analógicos.
+Measure (5 s)	Medir (5 s)	Medir (5 s)
+Raise polling rate...	Subir la frecuencia...	Aumentar a taxa...
+CONTROLLER	MANDO	CONTROLE
+Deadzone check	Prueba de zona muerta	Teste de zona morta
+Set this to your game's stick deadzone. The circle on each stick shows it: let go of the sticks, and the dot must rest inside the circle or the game will see drift.	Ponlo en la zona muerta de tu juego. El círculo la muestra: suelta los sticks y el punto debe quedar dentro, o el juego verá drift.	Ajuste para a zona morta do seu jogo. O círculo mostra ela: solte os analógicos e o ponto deve ficar dentro, ou o jogo verá drift.
+Vibration strength	Fuerza de vibración	Força da vibração
+Test left motor (heavy)	Probar motor izquierdo (fuerte)	Testar motor esquerdo (forte)
+Test right motor (light)	Probar motor derecho (suave)	Testar motor direito (leve)
+Test both (pulse)	Probar ambos (pulso)	Testar ambos (pulso)
+Windows game controller settings	Ajustes de mando de Windows	Configurações de controle do Windows
+Bluetooth devices	Dispositivos Bluetooth	Dispositivos Bluetooth
+PlayStation / Switch pads: use Steam Input	Mandos PlayStation / Switch: usa Steam Input	Controles PlayStation / Switch: use o Steam Input
+Stick & trigger curves	Curvas de sticks y gatillos	Curvas de analógicos e gatilhos
+RESPONSE (input → output)	RESPUESTA (entrada → salida)	RESPOSTA (entrada → saída)
+stick	stick	analógico
+trigger	gatillo	gatilho
+STICK CURVE	CURVA DEL STICK	CURVA DO ANALÓGICO
+Curve (1.0 = linear)	Curva (1.0 = lineal)	Curva (1.0 = linear)
+Anti-deadzone	Anti-zona muerta	Anti-zona morta
+Outer deadzone	Zona muerta exterior	Zona morta externa
+Trigger deadzone	Zona muerta del gatillo	Zona morta do gatilho
+Trigger curve	Curva del gatillo	Curva do gatilho
+Copy settings	Copiar ajustes	Copiar ajustes
+Reset	Restablecer	Redefinir
+Wired beats Bluetooth for latency. If a stick shows more than about 5% while you are not touching it, that is drift: raise that stick's deadzone in the game. Remapping and firmware updates for Xbox controllers are in the Xbox Accessories app.	El cable gana al Bluetooth en latencia. Si un stick pasa del 5% sin tocarlo, es drift: sube su zona muerta en el juego. Reasignar botones y firmware de mandos Xbox está en la app Accesorios de Xbox.	O cabo ganha do Bluetooth em latência. Se um analógico passa de 5% sem tocar, é drift: aumente a zona morta dele no jogo. Remapeamento e firmware de controles Xbox ficam no app Acessórios do Xbox.
+Xbox Accessories	Accesorios de Xbox	Acessórios do Xbox
+Update your installed programs and uninstall the ones you don't need. Updates come from winget, Windows' own package manager.	Actualiza tus programas y desinstala los que no necesitas. Las actualizaciones vienen de winget, el gestor de paquetes de Windows.	Atualize seus programas e desinstale os que não precisa. As atualizações vêm do winget, o gerenciador de pacotes do Windows.
+Update all	Actualizar todo	Atualizar tudo
+Updates	Actualizaciones	Atualizações
+Uninstall programs	Desinstalar programas	Desinstalar programas
+Removes programs and then cleans up the files and registry entries they leave behind.	Quita programas y limpia los archivos y entradas del registro que dejan.	Remove programas e limpa os arquivos e entradas do registro que eles deixam.
+Open Uninstaller	Abrir desinstalador	Abrir desinstalador
+Remove programs completely: their own uninstaller runs first, then Hype Tweaks finds the files and registry entries they leave behind. Right-click a program for Force remove and more.	Quita programas por completo: primero su desinstalador, luego Hype Tweaks busca los archivos y entradas que dejan. Clic derecho para Forzar y más.	Remove programas por completo: primeiro o desinstalador deles, depois o Hype Tweaks acha os arquivos e entradas que sobram. Clique direito para Forçar e mais.
+Scan for leftovers	Buscar restos	Procurar restos
+Delete selected	Borrar marcados	Apagar marcados
+Search programs...	Buscar programas...	Buscar programas...
+CPU TEMPERATURE	TEMPERATURA CPU	TEMPERATURA DA CPU
+ACPI thermal zone (approximate)	Zona térmica ACPI (aproximada)	Zona térmica ACPI (aproximada)
+GPU TEMPERATURE	TEMPERATURA GPU	TEMPERATURA DA GPU
+NVIDIA sensor	Sensor NVIDIA	Sensor NVIDIA
+GPU FAN	VENTILADOR GPU	VENTOINHA DA GPU
+speed set by the GPU driver	velocidad según el driver de la GPU	velocidade definida pelo driver da GPU
+Cooling profile	Perfil de refrigeración	Perfil de resfriamento
+Works on every PC: changes how hard Windows lets the CPU boost, which decides most of the heat and fan noise. Applies to your current power plan, plugged in and on battery.	Funciona en cualquier PC: cambia cuánto deja Windows acelerar a la CPU, que decide casi todo el calor y ruido. Se aplica a tu plan de energía actual, con cable y con batería.	Funciona em qualquer PC: muda quanto o Windows deixa a CPU acelerar, o que decide a maior parte do calor e do ruído. Vale para o plano de energia atual, na tomada e na bateria.
+Silent	Silencioso	Silencioso
+CPU capped at 80% and slows down before fans speed up. Quietest and coolest; for browsing and videos.	CPU limitada al 80% y baja antes de subir ventiladores. El más silencioso y frío; para navegar y vídeos.	CPU limitada a 80% e desacelera antes das ventoinhas. O mais silencioso e frio; para navegar e vídeos.
+Cool & quiet	Fresco y silencioso	Frio e silencioso
+Turbo boost off. Often 10-20 degrees cooler and much quieter for a small FPS loss. Great for hot laptops.	Turbo apagado. A menudo 10-20 grados menos y mucho más silencioso con poca pérdida de FPS. Ideal para portátiles calientes.	Turbo desligado. Muitas vezes 10-20 graus a menos e bem mais silencioso com pouca perda de FPS. Ótimo para notebooks quentes.
+Performance	Rendimiento	Desempenho
+Full boost, fans speed up first. Best for gaming. This is the Windows default.	Turbo completo, los ventiladores suben primero. El mejor para jugar. Es el valor de Windows.	Turbo total, as ventoinhas aceleram primeiro. O melhor para jogar. É o padrão do Windows.
+Fan speed control	Control de velocidad de ventiladores	Controle de velocidade das ventoinhas
+Our picks for each job, and why. BEST PICK is the one we would install first. Installs come from the official source through winget; nothing installs until you click.	Nuestra elección para cada tarea y por qué. MEJOR OPCIÓN es la que instalaríamos primero. Todo viene de la fuente oficial con winget; no se instala nada hasta que pulses.	Nossas escolhas para cada tarefa e por quê. MELHOR OPÇÃO é a que instalaríamos primeiro. Tudo vem da fonte oficial pelo winget; nada é instalado até você clicar.
+Trusted tools and everyday apps, installed in one click from their official sources with winget (Windows' own package manager). Nothing installs until you click.	Herramientas de confianza y apps de diario, instaladas con un clic desde su fuente oficial con winget. No se instala nada hasta que pulses.	Ferramentas confiáveis e apps do dia a dia, instalados em um clique da fonte oficial pelo winget. Nada é instalado até você clicar.
+FEATURED	DESTACADO	DESTAQUE
+The popular all-in-one Windows utility: install many apps at once, more tweaks, Windows Update settings and fixes. Opens in its own window; it is made by Chris Titus Tech, not Hype Tweaks.	La popular utilidad todo en uno para Windows: instala muchas apps a la vez, más ajustes, Windows Update y arreglos. Se abre en su ventana; la hace Chris Titus Tech, no Hype Tweaks.	O popular utilitário completo para Windows: instala muitos apps de uma vez, mais ajustes, Windows Update e reparos. Abre em janela própria; é feito por Chris Titus Tech, não pelo Hype Tweaks.
+Launch	Abrir	Abrir
+About it	Más información	Saiba mais
+Link to MP3 / MP4	Enlace a MP3 / MP4	Link para MP3 / MP4
+Paste a link from YouTube, TikTok, X, SoundCloud or most other sites and save it as an MP3 song or MP4 video in your Downloads folder. Uses yt-dlp, the free open-source downloader, with FFmpeg and Deno, fetched once from their official GitHub pages. Only download what you have the right to.	Pega un enlace de YouTube, TikTok, X, SoundCloud o casi cualquier web y guárdalo como canción MP3 o vídeo MP4 en Descargas. Usa yt-dlp, el descargador libre, con FFmpeg y Deno, bajados una vez de sus páginas oficiales de GitHub. Descarga solo lo que tengas derecho a usar.	Cole um link do YouTube, TikTok, X, SoundCloud ou quase qualquer site e salve como música MP3 ou vídeo MP4 em Downloads. Usa o yt-dlp, o baixador livre, com FFmpeg e Deno, baixados uma vez das páginas oficiais no GitHub. Baixe só o que você tem direito.
+Paste a video or song link	Pega un enlace de vídeo o canción	Cole um link de vídeo ou música
+Paste a video or song link, e.g. https://www.youtube.com/watch?v=...	Pega un enlace de vídeo o canción, p. ej. https://www.youtube.com/watch?v=...	Cole um link de vídeo ou música, ex.: https://www.youtube.com/watch?v=...
+Cancel	Cancelar	Cancelar
+Open folder	Abrir carpeta	Abrir pasta
+PC tools	Herramientas de PC	Ferramentas de PC
+Downloads	Descargas	Downloads
+What do you want to do?	¿Qué quieres hacer?	O que você quer fazer?
+optimized	optimizado	otimizado
+Turns on the recommended tweaks for your hardware. It asks first, and every change can be undone.	Activa los ajustes recomendados para tu hardware. Primero pregunta, y todo se puede deshacer.	Liga os ajustes recomendados para o seu hardware. Pergunta antes, e tudo pode ser desfeito.
+Play	Jugar	Jogar
+Start your games and set up each one.	Abre tus juegos y ajusta cada uno.	Abra seus jogos e ajuste cada um.
+Clean up	Limpiar	Limpar
+See what fills your drive and remove junk files.	Mira qué llena tu disco y quita archivos basura.	Veja o que enche seu disco e remova lixo.
+Fix a problem	Arreglar un problema	Resolver um problema
+Repairs for sound, internet, Bluetooth, search and more.	Reparaciones de sonido, internet, Bluetooth, búsqueda y más.	Reparos de som, internet, Bluetooth, busca e mais.
+Undo everything	Deshacer todo	Desfazer tudo
+Puts every tweak back to how it was before.	Deja cada ajuste como estaba antes.	Deixa cada ajuste como estava antes.
+Looking for something else? Use the search at the top, or pick All pages at the bottom right for the full menu.	¿Buscas otra cosa? Usa la búsqueda de arriba, o elige Todas las páginas abajo a la derecha para el menú completo.	Procura outra coisa? Use a busca no topo, ou escolha Todas as páginas embaixo à direita para o menu completo.
+Everything Hype Tweaks does for this game.	Todo lo que Hype Tweaks hace por este juego.	Tudo que o Hype Tweaks faz por este jogo.
+Back to Game Hub	Volver a Juegos	Voltar para Jogos
+Copy from another game	Copiar de otro juego	Copiar de outro jogo
+While you play	Mientras juegas	Enquanto você joga
+Set when the game starts, put back when it closes. Keep Hype Tweaks open; in the tray is fine.	Se pone al empezar el juego y se quita al cerrarlo. Deja Hype Tweaks abierto; en la bandeja vale.	Ligado quando o jogo começa, desfeito quando fecha. Deixe o Hype Tweaks aberto; na bandeja serve.
+Always for this game	Siempre para este juego	Sempre para este jogo
+Windows remembers these. They work from the next start of the game, also without Hype Tweaks.	Windows recuerda estos. Valen desde el próximo inicio del juego, también sin Hype Tweaks.	O Windows lembra destes. Valem a partir do próximo início do jogo, também sem o Hype Tweaks.
+Your account, updates, how the app behaves, saved configs and backups.	Tu cuenta, actualizaciones, cómo se comporta la app, configs guardadas y copias.	Sua conta, atualizações, como o app se comporta, configs salvas e backups.
+Account & license	Cuenta y licencia	Conta e licença
+Change key	Cambiar clave	Trocar chave
+Move to another PC	Mover a otro PC	Mover para outro PC
+Frees your key from this PC so it works on your new one. You can do this once a week.	Libera tu clave de este PC para usarla en el nuevo. Puedes hacerlo una vez por semana.	Libera sua chave deste PC para usar no novo. Você pode fazer isso uma vez por semana.
+Log out	Cerrar sesión	Sair da conta
+Invite a friend	Invitar a un amigo	Convidar um amigo
+Send a friend your invite code. When they enter it in the first 14 days of their key, both of you get extra days. This works for up to 10 friends.	Envía tu código de invitación. Si lo usa en los primeros 14 días de su clave, los dos reciben días extra. Vale para hasta 10 amigos.	Envie seu código de convite. Se a pessoa usar nos primeiros 14 dias da chave, os dois ganham dias extras. Vale para até 10 amigos.
+Copy my invite code	Copiar mi código	Copiar meu código
+Enter a friend's code	Poner el código de un amigo	Usar o código de um amigo
+Install updates automatically when Hype Tweaks opens (it restarts by itself)	Instalar actualizaciones al abrir Hype Tweaks (se reinicia solo)	Instalar atualizações ao abrir o Hype Tweaks (ele reinicia sozinho)
+All releases	Todas las versiones	Todas as versões
+General	General	Geral
+Start with Windows	Iniciar con Windows	Iniciar com o Windows
+Opens Hype Tweaks minimized when you sign in, so timer resolution, colors and game boosts are active right away.	Abre Hype Tweaks minimizado al iniciar sesión, para que el temporizador, los colores y los impulsos funcionen al momento.	Abre o Hype Tweaks minimizado no login, para o timer, as cores e os turbos funcionarem na hora.
+Desktop shortcut	Acceso directo	Atalho na área de trabalho
+Puts a Hype Tweaks icon on your desktop. Updates keep it working.	Pone un icono de Hype Tweaks en tu escritorio. Las actualizaciones lo mantienen.	Coloca um ícone do Hype Tweaks na área de trabalho. As atualizações o mantêm.
+Create	Crear	Criar
+Daily restore point	Punto de restauración diario	Ponto de restauração diário
+Makes a Windows restore point once a day when the app opens (takes a few seconds in the background).	Crea un punto de restauración de Windows una vez al día al abrir la app (unos segundos de fondo).	Cria um ponto de restauração do Windows uma vez por dia ao abrir o app (alguns segundos em segundo plano).
+Ask before applying a whole section	Preguntar antes de aplicar una sección entera	Perguntar antes de aplicar uma seção inteira
+Shows what will change before Apply recommended and Optimize Now run.	Muestra qué cambiará antes de Aplicar recomendado y Optimizar ahora.	Mostra o que vai mudar antes de Aplicar recomendado e Otimizar agora.
+Dashboard layout	Diseño del panel	Layout do painel
+Pick which tiles the dashboard shows.	Elige qué mosaicos muestra el panel.	Escolha quais blocos o painel mostra.
+Alerts	Avisos	Alertas
+Pops up in the app, and by the clock when the app is in the background, before your key runs out and when something is wrong: heat, a full or failing drive, full memory, no internet, an old driver, or a restart that is due.	Salen en la app, y junto al reloj si la app está de fondo, antes de que venza tu clave y cuando algo va mal: calor, disco lleno o fallando, memoria llena, sin internet, driver viejo o reinicio pendiente.	Aparecem no app, e perto do relógio se ele está em segundo plano, antes de sua chave vencer e quando algo vai mal: calor, disco cheio ou falhando, memória cheia, sem internet, driver antigo ou reinício pendente.
+Hotkeys, Discord & backup	Atajos, Discord y copias	Atalhos, Discord e backup
+Hotkeys (work in games)	Atajos (funcionan en juegos)	Atalhos (funcionam nos jogos)
+Click a shortcut, then press the new keys (Esc cancels). Right-click one to reset it.	Haz clic en un atajo y pulsa las teclas nuevas (Esc cancela). Clic derecho para restablecerlo.	Clique em um atalho e aperte as novas teclas (Esc cancela). Clique direito para redefinir.
+Discord status	Estado de Discord	Status do Discord
+Shows what you play and your optimization score on your Discord profile. Discord must be open on this PC.	Muestra a qué juegas y tu optimización en tu perfil de Discord. Discord debe estar abierto en este PC.	Mostra o que você joga e sua otimização no seu perfil do Discord. O Discord precisa estar aberto neste PC.
+Cloud backup	Copia en la nube	Backup na nuvem
+Saves your tweaks and Hype Tweaks settings online with your key, so a Windows reinstall gets everything back.	Guarda tus ajustes online con tu clave, para recuperarlo todo tras reinstalar Windows.	Salva seus ajustes online com sua chave, para recuperar tudo depois de reinstalar o Windows.
+Back up now	Respaldar ahora	Fazer backup agora
+Restore	Restaurar	Restaurar
+Share your setup	Compartir tu configuración	Compartilhar sua configuração
+Copy a short code with every tweak you have on, and send it to a friend. Paste theirs to get the same setup.	Copia un código corto con tus ajustes activos y envíalo a un amigo. Pega el suyo para tener lo mismo.	Copie um código curto com seus ajustes ligados e envie a um amigo. Cole o dele para ter o mesmo.
+Copy my code	Copiar mi código	Copiar meu código
+Paste a code	Pegar un código	Colar um código
+Language	Idioma	Idioma
+Menus, pages and tweaks are translated. Live results and messages are still in English. The app restarts to switch.	Los menús, páginas y ajustes están traducidos. Los resultados y mensajes en vivo siguen en inglés. La app se reinicia al cambiar.	Menus, páginas e ajustes estão traduzidos. Resultados e mensagens ao vivo continuam em inglês. O app reinicia ao trocar.
+Customize: look	Personalizar: aspecto	Personalizar: visual
+The sample shows your choice right away. The whole app uses it after a restart.	La muestra enseña tu elección al momento. Toda la app la usa tras reiniciar.	A amostra mostra sua escolha na hora. O app inteiro usa depois de reiniciar.
+Ready-made	Listos	Prontos
+Saved by you	Guardados	Salvos
+Color	Color	Cor
+Your own color as a hex code, like #00E5FF	Tu propio color en código hex, como #00E5FF	Sua própria cor em código hex, como #00E5FF
+Use code	Usar código	Usar código
+Pick a color...	Elegir color...	Escolher cor...
+Background	Fondo	Fundo
+Other picture...	Otra imagen...	Outra imagem...
+Back color	Color de fondo	Cor de fundo
+Text color	Color de texto	Cor do texto
+Corners	Esquinas	Cantos
+Cards	Tarjetas	Cartões
+Font	Fuente	Fonte
+Text size	Tamaño	Tamanho
+Corners, cards, font and text size	Esquinas, tarjetas, fuente y tamaño	Cantos, cartões, fonte e tamanho
+Your new look is saved. Restart the app to see it everywhere.	Tu nuevo aspecto está guardado. Reinicia la app para verlo en todo.	Seu novo visual está salvo. Reinicie o app para ver em tudo.
+Restart now	Reiniciar ahora	Reiniciar agora
+Save this look...	Guardar este aspecto...	Salvar este visual...
+Copy look code	Copiar código del aspecto	Copiar código do visual
+Paste a look code	Pegar un código de aspecto	Colar um código de visual
+Reset look	Restablecer aspecto	Redefinir visual
+Customize: menu	Personalizar: menú	Personalizar: menu
+Applies right away. Right-click a page or a section in the menu to pin, move, rename or hide it, or to give it another icon.	Se aplica al momento. Clic derecho en una página o sección del menú para fijarla, moverla, renombrarla, ocultarla o cambiar su icono.	Vale na hora. Clique direito em uma página ou seção do menu para fixar, mover, renomear, ocultar ou trocar o ícone.
+Position	Posición	Posição
+Width	Ancho	Largura
+Start page	Inicio	Página inicial
+Hidden	Ocultas	Ocultas
+Show all	Mostrar todo	Mostrar tudo
+Reset menu	Restablecer menú	Redefinir menu
+Customize: size and motion	Personalizar: tamaño y movimiento	Personalizar: tamanho e movimento
+App size	Tamaño de la app	Tamanho do app
+Makes everything bigger or smaller. Applies right away.	Hace todo más grande o más pequeño. Se aplica al momento.	Deixa tudo maior ou menor. Vale na hora.
+Game Hub tiles	Mosaicos de juegos	Blocos de jogos
+How big your games show in the Game Hub.	El tamaño de tus juegos en la página Juegos.	O tamanho dos seus jogos na página Jogos.
+Animations	Animaciones	Animações
+Pages fade in when you switch. Turn off to switch instantly.	Las páginas aparecen con un fundido. Apágalo para cambiar al instante.	As páginas aparecem com um fade. Desligue para trocar na hora.
+Intro animation	Animación de inicio	Animação de abertura
+The logo animation when Hype Tweaks opens. Click it to skip.	La animación del logo al abrir Hype Tweaks. Haz clic para saltarla.	A animação do logo ao abrir o Hype Tweaks. Clique para pular.
+Import file	Importar archivo	Importar arquivo
+Save current setup	Guardar configuración actual	Salvar configuração atual
+A config is a snapshot of which tweaks are on. Save one before experimenting, keep one per game, or share the file with a friend.	Una config es una foto de qué ajustes están activos. Guarda una antes de experimentar, ten una por juego o comparte el archivo.	Uma config é uma foto de quais ajustes estão ligados. Salve uma antes de experimentar, tenha uma por jogo ou compartilhe o arquivo.
+Data & backups	Datos y copias	Dados e backups
+Open data folder	Abrir carpeta de datos	Abrir pasta de dados
+Undo every tweak	Deshacer todos los ajustes	Desfazer todos os ajustes
+Reset app settings	Restablecer la app	Redefinir o app
+Every change is backed up and can be undone. Made for gamers who want a faster, quieter Windows.	Todo cambio se respalda y se puede deshacer. Hecho para gamers que quieren un Windows más rápido y silencioso.	Toda mudança tem backup e pode ser desfeita. Feito para gamers que querem um Windows mais rápido e silencioso.
+Windows will always start these games with higher CPU priority, so background apps cannot steal their CPU time.	Windows siempre abrirá estos juegos con más prioridad de CPU, para que las apps de fondo no les quiten tiempo.	O Windows sempre abrirá estes jogos com mais prioridade de CPU, para apps em segundo plano não roubarem tempo deles.
+Add a game	Añadir un juego	Adicionar um jogo
+Pick the game's .exe (for example FortniteClient-Win64-Shipping.exe, cs2.exe, VALORANT-Win64-Shipping.exe). Some anti-cheat systems ignore priority changes; that is harmless.	Elige el .exe del juego (por ejemplo FortniteClient-Win64-Shipping.exe, cs2.exe, VALORANT-Win64-Shipping.exe). Algunos anti-cheat ignoran la prioridad; no pasa nada.	Escolha o .exe do jogo (por exemplo FortniteClient-Win64-Shipping.exe, cs2.exe, VALORANT-Win64-Shipping.exe). Alguns anti-cheats ignoram a prioridade; não tem problema.
+Path to the game, e.g. C:\Games\cs2.exe	Ruta del juego, p. ej. C:\Games\cs2.exe	Caminho do jogo, ex.: C:\Games\cs2.exe
+Browse...	Examinar...	Procurar...
+Add: High	Añadir: Alta	Adicionar: Alta
+Add: Above normal	Añadir: Media-alta	Adicionar: Acima do normal
+PRIORITY	PRIORIDAD	PRIORIDADE
+High	Alta	Alta
+Above normal	Por encima de lo normal	Acima do normal
+Boost all	Impulsar todos	Turbinar todos
+Click a game to boost it with the priority picked above; click again to remove it. Highlighted = boosted. The game does not need to be installed yet.	Haz clic en un juego para darle la prioridad elegida arriba; otra vez para quitarla. Resaltado = impulsado. No hace falta que esté instalado.	Clique em um jogo para dar a prioridade escolhida acima; de novo para tirar. Destacado = turbinado. O jogo não precisa estar instalado.
+Boosted games	Juegos impulsados	Jogos turbinados
+Ready.	Listo.	Pronto.
+Simple	Simple	Simples
+A home screen with five big buttons	Una pantalla de inicio con cinco botones grandes	Uma tela inicial com cinco botões grandes
+All pages	Todas las páginas	Todas as páginas
+The full menu with every page and setting	El menú completo con todas las páginas y ajustes	O menu completo com todas as páginas e ajustes
+Clear all	Borrar todo	Limpar tudo
+UPDATE AVAILABLE	ACTUALIZACIÓN DISPONIBLE	ATUALIZAÇÃO DISPONÍVEL
+WHAT'S NEW	NOVEDADES	NOVIDADES
+Update now	Actualizar ahora	Atualizar agora
+Later	Más tarde	Mais tarde
+Download it from GitHub instead	Descargar desde GitHub	Baixar do GitHub
+Windows performance and latency tuning	Rendimiento y latencia para Windows	Desempenho e latência para Windows
+OVERVIEW	RESUMEN	RESUMO
+PERFORMANCE	RENDIMIENTO	DESEMPENHO
+DISPLAY & AUDIO	PANTALLA Y AUDIO	TELA E ÁUDIO
+INPUT	ENTRADA	ENTRADA
+CLEANUP & REPAIR	LIMPIEZA Y REPARACIÓN	LIMPEZA E REPARO
+GAMING	JUEGOS	JOGOS
+TOOLS	HERRAMIENTAS	FERRAMENTAS
+Competitive FPS (lowest latency)	FPS competitivos (menor latencia)	FPS competitivo (menor latência)
+Battle royale & big maps	Battle royale y mapas grandes	Battle royale e mapas grandes
+MMO & MOBA	MMO y MOBA	MMO e MOBA
+AAA single-player (max FPS)	AAA de un jugador (máximos FPS)	AAA single-player (FPS máximo)
+Balanced	Equilibrado	Equilibrado
+Laptop gaming	Juego en portátil	Jogos no notebook
+Streaming & downloads	Streaming y descargas	Streaming e downloads
+Windows default	Valores de Windows	Padrão do Windows
+Everything for the lowest, steadiest ping and input delay: Ethernet and Wi-Fi power saving, interrupt moderation, flow control and offloads off, Wi-Fi roaming off, TCP tuned, NVIDIA max performance + low latency + fast textures, Ultimate power plan, Game Mode, GPU scheduling and game priority on.	Todo para el ping y el retraso más bajos y estables: ahorro de energía, moderación de interrupciones, control de flujo y descargas de red apagados, roaming Wi-Fi apagado, TCP ajustado, NVIDIA al máximo + baja latencia + texturas rápidas, plan Máximo rendimiento, Modo juego, planificación de GPU y prioridad de juegos.	Tudo para o ping e o atraso mais baixos e estáveis: economia de energia, moderação de interrupções, controle de fluxo e offloads de rede desligados, roaming Wi-Fi desligado, TCP ajustado, NVIDIA no máximo + baixa latência + texturas rápidas, plano Desempenho Máximo, Modo Jogo, agendamento de GPU e prioridade de jogos.
+Steady FPS in big, busy maps plus low ping: CPU and GPU at full speed, games first in the scheduler, network power saving off and TCP tuned, but adapter offloads kept on so patches download at full speed.	FPS estables en mapas grandes y ping bajo: CPU y GPU a tope, juegos primero, ahorro de red apagado y TCP ajustado, pero con las descargas del adaptador activas para bajar parches a toda velocidad.	FPS estável em mapas grandes e ping baixo: CPU e GPU no máximo, jogos primeiro, economia de rede desligada e TCP ajustado, mas com os offloads do adaptador ligados para baixar patches na velocidade máxima.
+These games talk to the server over TCP, so this confirms packets right away and tunes TCP for small packets, removes network throttling, and keeps the GPU at full clocks.	Estos juegos hablan con el servidor por TCP: esto confirma los paquetes al momento, ajusta TCP para paquetes pequeños, quita el límite de red y mantiene la GPU a tope.	Estes jogos falam com o servidor por TCP: isto confirma pacotes na hora, ajusta o TCP para pacotes pequenos, tira o limite de rede e mantém a GPU no máximo.
+Highest, smoothest frame rate for heavy games: Ultimate power plan, GPU scheduling, Game Mode, games first in the scheduler, NVIDIA max performance and fast textures, PCIe power saving off. Network left alone.	Los FPS más altos y fluidos en juegos pesados: plan Máximo rendimiento, planificación de GPU, Modo juego, juegos primero, NVIDIA al máximo y texturas rápidas, ahorro PCIe apagado. La red no se toca.	O FPS mais alto e fluido em jogos pesados: plano Desempenho Máximo, agendamento de GPU, Modo Jogo, jogos primeiro, NVIDIA no máximo e texturas rápidas, economia PCIe desligada. A rede não muda.
+The safe wins with no downsides: network power saving off, 5 GHz Wi-Fi, no update uploads, TCP auto-tuning fixed, NVIDIA max performance + low latency, Game Mode on. Big downloads stay full speed.	Las mejoras seguras sin pegas: ahorro de red apagado, Wi-Fi de 5 GHz, sin subir actualizaciones, TCP corregido, NVIDIA al máximo + baja latencia, Modo juego. Las descargas grandes siguen a toda velocidad.	Os ganhos seguros sem desvantagens: economia de rede desligada, Wi-Fi de 5 GHz, sem upload de atualizações, TCP corrigido, NVIDIA no máximo + baixa latência, Modo Jogo. Downloads grandes seguem na velocidade máxima.
+Good FPS without cooking the laptop: Game Mode, GPU scheduling, NVIDIA low latency, Wi-Fi power saving and roaming tuned. Skips the Ultimate power plan and boost tweaks that only add heat and fan noise.	Buenos FPS sin freír el portátil: Modo juego, planificación de GPU, baja latencia NVIDIA, Wi-Fi ajustado. Se salta el plan Máximo rendimiento y lo que solo añade calor y ruido.	Bom FPS sem cozinhar o notebook: Modo Jogo, agendamento de GPU, baixa latência NVIDIA, Wi-Fi ajustado. Pula o plano Desempenho Máximo e o que só adiciona calor e ruído.
+Steady connection with full upload and download speed: power saving off but offloads and interrupt moderation kept on (they help throughput), TCP auto-tuning fixed, NVIDIA max performance, Game DVR left alone so recording works.	Conexión estable con toda la velocidad: ahorro apagado, pero con descargas del adaptador y moderación activas (ayudan), TCP corregido, NVIDIA al máximo y Game DVR sin tocar para poder grabar.	Conexão estável com velocidade total: economia desligada, mas com offloads e moderação ligados (ajudam), TCP corrigido, NVIDIA no máximo e Game DVR intacto para poder gravar.
+Puts back every setting a profile changed, exactly as it was before Hype Tweaks touched it.	Devuelve cada ajuste que cambió un perfil, tal como estaba antes de Hype Tweaks.	Volta cada ajuste que um perfil mudou, como estava antes do Hype Tweaks.
+Ultimate Performance power plan	Plan de energía Máximo rendimiento	Plano de energia Desempenho Máximo
+Keeps the CPU at full clocks with no core parking, so frame times stay steady. Uses more power. Leave off on Ryzen 9 X3D chips (7900X3D, 7950X3D, 9900X3D, 9950X3D): they need the Balanced plan.	Mantiene la CPU a tope sin aparcar núcleos, para tiempos estables. Gasta más. Déjalo apagado en Ryzen 9 X3D (7900X3D, 7950X3D, 9900X3D, 9950X3D): necesitan el plan Equilibrado.	Mantém a CPU no máximo sem estacionar núcleos, para tempos estáveis. Gasta mais. Deixe desligado em Ryzen 9 X3D (7900X3D, 7950X3D, 9900X3D, 9950X3D): eles precisam do plano Equilibrado.
+Game Mode	Modo juego	Modo Jogo
+Windows gives the game priority and pauses Windows Update installs and notifications while you play.	Windows da prioridad al juego y pausa las instalaciones y notificaciones mientras juegas.	O Windows dá prioridade ao jogo e pausa instalações e notificações enquanto você joga.
+Disable Game DVR background recording	Desactivar grabación de fondo (Game DVR)	Desativar gravação em segundo plano (Game DVR)
+Stops Xbox Game Bar from recording gameplay in the background, which costs FPS. You lose Win+Alt+R clips.	Evita que Xbox Game Bar grabe de fondo, lo que cuesta FPS. Pierdes los clips con Win+Alt+R.	Impede a Xbox Game Bar de gravar em segundo plano, o que custa FPS. Você perde os clipes com Win+Alt+R.
+Hardware-accelerated GPU scheduling	Planificación de GPU por hardware	Agendamento de GPU por hardware
+The GPU handles its own memory scheduling, which lowers latency and CPU load. Needs a GTX 1000 / RX 5000 or newer GPU.	La GPU gestiona su propia memoria, lo que baja la latencia y la carga de CPU. Necesita GTX 1000 / RX 5000 o más nueva.	A GPU gerencia a própria memória, o que reduz latência e carga da CPU. Precisa de GTX 1000 / RX 5000 ou mais nova.
+Optimizations for windowed games	Optimizaciones para juegos en ventana	Otimizações para jogos em janela
+Uses the modern flip model for borderless/windowed DX10-11 games, for lower input lag and VRR support.	Usa el modelo moderno en juegos DX10-11 en ventana o sin bordes, para menos retraso y soporte VRR.	Usa o modelo moderno em jogos DX10-11 em janela ou sem bordas, para menos atraso e suporte a VRR.
+Prioritize games in the CPU/GPU scheduler	Priorizar juegos en el planificador CPU/GPU	Priorizar jogos no agendador CPU/GPU
+Raises the "Games" multimedia task to high GPU and CPU priority, and holds back less CPU for background work.	Sube la tarea "Games" a prioridad alta de GPU y CPU, y reserva menos CPU para tareas de fondo.	Sobe a tarefa "Games" para prioridade alta de GPU e CPU, e reserva menos CPU para segundo plano.
+Disable power throttling	Desactivar limitación de energía	Desativar limitação de energia
+Stops Windows from moving background apps (Discord, OBS, overlays) to slow, power-saving cores. Not recommended on laptops running on battery.	Evita que Windows mande apps de fondo (Discord, OBS, overlays) a núcleos lentos. No recomendado en portátiles con batería.	Impede o Windows de mandar apps em segundo plano (Discord, OBS, overlays) para núcleos lentos. Não recomendado em notebooks na bateria.
+Disable transparency and animations	Desactivar transparencias y animaciones	Desativar transparência e animações
+Turns off window animations and see-through effects. Helps most on low-end PCs and laptops.	Apaga animaciones y transparencias de ventanas. Ayuda más en PCs y portátiles modestos.	Desliga animações e transparências das janelas. Ajuda mais em PCs e notebooks fracos.
+Disable fullscreen optimizations (global)	Desactivar optimizaciones de pantalla completa (global)	Desativar otimizações de tela cheia (global)
+Makes true exclusive fullscreen work again. Some older games get lower latency, but newer ones may lose alt-tab speed. Try it and compare.	Vuelve a permitir la pantalla completa exclusiva real. Algunos juegos viejos bajan latencia, los nuevos pueden cambiar de ventana más lento. Prueba y compara.	Permite de novo a tela cheia exclusiva real. Alguns jogos antigos reduzem latência, os novos podem alternar janela mais devagar. Teste e compare.
+Disable SysMain (Superfetch)	Desactivar SysMain (Superfetch)	Desativar SysMain (Superfetch)
+Stops background RAM preloading and disk activity. Good on SSD systems with 16 GB+ RAM; keep it on if you have an HDD.	Detiene la precarga de RAM y la actividad de disco. Bueno con SSD y 16 GB+; déjalo si tienes disco duro.	Para o pré-carregamento de RAM e a atividade de disco. Bom com SSD e 16 GB+; mantenha se você tem HD.
+Disable PCIe link power saving	Desactivar ahorro del enlace PCIe	Desativar economia do link PCIe
+Keeps the GPU and NVMe SSD links at full power, which avoids wake-up latency spikes (applies when plugged in).	Mantiene los enlaces de GPU y SSD NVMe a tope, evitando picos de latencia (con cable).	Mantém os links da GPU e do SSD NVMe no máximo, evitando picos de latência (na tomada).
+Disable CPU core parking	Desactivar aparcado de núcleos	Desativar estacionamento de núcleos
+Keeps every CPU core awake, so a game never waits for a parked core to wake up. Raises idle power use. Leave off on Ryzen 9 X3D chips: they park half their cores on purpose so games use the fast half.	Mantiene despiertos todos los núcleos, así el juego nunca espera. Gasta más en reposo. Déjalo apagado en Ryzen 9 X3D: aparcan media CPU a propósito.	Mantém todos os núcleos acordados, então o jogo nunca espera. Gasta mais em repouso. Deixe desligado em Ryzen 9 X3D: eles estacionam metade de propósito.
+Processor minimum state 100%	Estado mínimo del procesador 100%	Estado mínimo do processador 100%
+The CPU never clocks down, even at idle. The most consistent frame times, but more heat and noise.	La CPU nunca baja de velocidad, ni en reposo. Los tiempos más constantes, pero más calor y ruido.	A CPU nunca desacelera, nem em repouso. Os tempos mais constantes, mas mais calor e ruído.
+Disable memory compression	Desactivar compresión de memoria	Desativar compressão de memória
+Saves the CPU time spent compressing RAM. Only for PCs with 16 GB of RAM or more.	Ahorra la CPU que se usa comprimiendo RAM. Solo para PCs con 16 GB o más.	Economiza a CPU usada para comprimir RAM. Só para PCs com 16 GB ou mais.
+Keep the Windows kernel in RAM	Mantener el núcleo de Windows en RAM	Manter o kernel do Windows na RAM
+Stops Windows from paging drivers and kernel code to disk (DisablePagingExecutive). For 16 GB+ RAM.	Evita que Windows pase drivers y núcleo al disco (DisablePagingExecutive). Para 16 GB+ de RAM.	Impede o Windows de mandar drivers e kernel para o disco (DisablePagingExecutive). Para 16 GB+ de RAM.
+Disable Multiplane Overlay (MPO)	Desactivar Multiplane Overlay (MPO)	Desativar Multiplane Overlay (MPO)
+Fixes flicker, black flashes and stutter in borderless games on some NVIDIA / multi-monitor setups. Only enable it if you have those problems. Newer Windows 11 builds may ignore it.	Arregla parpadeos, destellos negros y tirones en juegos sin bordes en algunos equipos NVIDIA o con varios monitores. Úsalo solo si los tienes. Versiones nuevas de Windows 11 pueden ignorarlo.	Corrige piscadas, flashes pretos e travadinhas em jogos sem bordas em alguns PCs NVIDIA ou com vários monitores. Use só se você tem isso. Versões novas do Windows 11 podem ignorar.
+Disable automatic maintenance	Desactivar mantenimiento automático	Desativar manutenção automática
+Stops Windows maintenance (defrag, scans, updates) from starting when you go AFK in a game lobby. Run Windows Update yourself.	Evita que el mantenimiento de Windows empiece cuando estás AFK en un lobby. Ejecuta Windows Update tú mismo.	Impede a manutenção do Windows de começar quando você está AFK no lobby. Rode o Windows Update você mesmo.
+Disable search indexing	Desactivar indexado de búsqueda	Desativar indexação de busca
+Stops the background disk indexer. Start menu file search gets slower; app search still works.	Detiene el indexador de disco. Buscar archivos en Inicio es más lento; buscar apps sigue igual.	Para o indexador de disco. Buscar arquivos no Iniciar fica mais lento; buscar apps continua igual.
+Disable Print Spooler	Desactivar cola de impresión	Desativar spooler de impressão
+Turns off the printing service. It frees resources and closes a common security hole. Only do this if you never print.	Apaga el servicio de impresión. Libera recursos y cierra un fallo de seguridad común. Solo si nunca imprimes.	Desliga o serviço de impressão. Libera recursos e fecha uma falha de segurança comum. Só se você nunca imprime.
+Disable Xbox Live services	Desactivar servicios de Xbox Live	Desativar serviços do Xbox Live
+Turns off Xbox sign-in and cloud-save services. Do NOT enable this if you play Game Pass / Xbox app games.	Apaga el inicio de sesión y guardado en la nube de Xbox. NO lo uses si juegas a Game Pass o juegos de la app Xbox.	Desliga o login e os saves na nuvem do Xbox. NÃO use se você joga Game Pass ou jogos do app Xbox.
+Disable mouse acceleration	Desactivar aceleración del ratón	Desativar aceleração do mouse
+Turns off "Enhance pointer precision", so the same hand movement always moves the same distance. Essential for aim.	Apaga "Mejorar la precisión del puntero", así el mismo movimiento recorre siempre lo mismo. Esencial para apuntar.	Desliga "Aprimorar precisão do ponteiro", então o mesmo movimento anda sempre o mesmo. Essencial para a mira.
+Fastest keyboard response	Respuesta de teclado más rápida	Resposta de teclado mais rápida
+Sets the shortest key repeat delay and the highest repeat rate.	Pone la espera de repetición más corta y la velocidad más alta.	Define a menor espera de repetição e a maior velocidade.
+Disable Sticky Keys and Toggle Keys shortcuts	Desactivar atajos de Sticky Keys y Toggle Keys	Desativar atalhos de Teclas de Aderência e Alternância
+Stops the "Sticky Keys" popup from stealing focus when you press Shift 5 times in-game, and the Toggle Keys one when you hold Num Lock.	Evita que la ventana de "Sticky Keys" te robe el foco al pulsar Shift 5 veces, y la de Toggle Keys al mantener Bloq Num.	Impede a janela de "Teclas de Aderência" de roubar o foco ao apertar Shift 5 vezes, e a de Alternância ao segurar Num Lock.
+Disable the Filter Keys shortcut	Desactivar el atajo de Filtro de teclas	Desativar o atalho de Teclas de Filtro
+Holding Right Shift for 8 seconds (easy to do while crouching or sprinting) no longer pops up Filter Keys. Filter Keys itself keeps working from the tool above.	Mantener Shift derecho 8 segundos (fácil al agacharse o correr) ya no abre Filtro de teclas. La herramienta de arriba sigue funcionando.	Segurar Shift direito por 8 segundos (fácil ao agachar ou correr) não abre mais as Teclas de Filtro. A ferramenta acima continua funcionando.
+Foreground app priority boost	Más prioridad para la app en primer plano	Mais prioridade para o app em primeiro plano
+Gives the window you are using (your game) short, boosted CPU time slices, for snappier input handling. Same as the Windows default: it only repairs a value another tool changed.	Da a la ventana que usas (tu juego) turnos de CPU cortos y con impulso. Igual que Windows por defecto: solo repara un valor cambiado por otra herramienta.	Dá à janela que você usa (seu jogo) fatias de CPU curtas e com impulso. Igual ao padrão do Windows: só repara um valor mudado por outra ferramenta.
+1:1 pointer speed (6/11)	Velocidad de puntero 1:1 (6/11)	Velocidade do ponteiro 1:1 (6/11)
+Sets Windows pointer speed to the default 6/11, the only value that does not skip or repeat pixels. Change sensitivity in-game or with mouse DPI instead.	Pone la velocidad en 6/11, el único valor que no salta ni repite píxeles. Cambia la sensibilidad en el juego o con los DPI.	Define a velocidade em 6/11, o único valor que não pula nem repete pixels. Mude a sensibilidade no jogo ou nos DPI.
+Disable USB selective suspend	Desactivar suspensión selectiva USB	Desativar suspensão seletiva USB
+Stops Windows from putting USB devices to sleep, which prevents mouse and keyboard wake-up lag and random disconnects (applies when plugged in).	Evita que Windows duerma los USB, sin lag al despertar ni desconexiones (con cable).	Impede o Windows de suspender USBs, sem lag ao acordar nem desconexões (na tomada).
+Global timer resolution (Windows 11)	Resolución global del temporizador (Windows 11)	Resolução global do timer (Windows 11)
+Lets the high-precision timer a game requests apply system-wide again, as it did before Windows 11. It gives more precise frame pacing and input polling. Has no effect on Windows 10.	Permite que el temporizador preciso que pide un juego valga en todo el sistema, como antes de Windows 11. Ritmo de fotogramas y lectura de entrada más precisos. Sin efecto en Windows 10.	Permite que o timer preciso que um jogo pede valha no sistema todo, como antes do Windows 11. Ritmo de quadros e leitura de entrada mais precisos. Sem efeito no Windows 10.
+Stop the controller Xbox button opening Game Bar	Que el botón Xbox no abra Game Bar	Impedir o botão Xbox de abrir a Game Bar
+Pressing the Xbox / Guide button on a controller no longer pops up Game Bar over your game.	Pulsar el botón Xbox / Guía del mando ya no abre Game Bar sobre tu juego.	Apertar o botão Xbox / Guia do controle não abre mais a Game Bar sobre o jogo.
+Send TCP acknowledgements right away	Confirmar paquetes TCP al momento	Confirmar pacotes TCP na hora
+Confirms each received packet at once instead of waiting for a second one (the "Nagle" tweak). Can help TCP games (MMOs, some MOBAs). Most shooters use UDP and are unaffected.	Confirma cada paquete al recibirlo en vez de esperar a otro (el ajuste "Nagle"). Puede ayudar en juegos TCP (MMO, algunos MOBA). La mayoría de shooters usa UDP y no cambia.	Confirma cada pacote ao receber em vez de esperar outro (o ajuste "Nagle"). Pode ajudar em jogos TCP (MMOs, alguns MOBAs). A maioria dos shooters usa UDP e não muda.
+Remove network throttling	Quitar límite de red	Remover limite de rede
+Stops Windows from limiting network packet processing while audio or video is playing.	Evita que Windows limite los paquetes de red mientras suena audio o vídeo.	Impede o Windows de limitar pacotes de rede enquanto toca áudio ou vídeo.
+Stop Windows Update P2P uploading	No subir actualizaciones a otros PCs	Não enviar atualizações para outros PCs
+Stops your PC from uploading Windows updates to other PCs on the internet, which can take bandwidth and cause ping spikes.	Evita que tu PC suba actualizaciones de Windows a otros por internet, lo que gasta banda y causa picos de ping.	Impede seu PC de enviar atualizações do Windows a outros pela internet, o que gasta banda e causa picos de ping.
+Zero reserved QoS bandwidth	Sin ancho de banda reservado QoS	Sem banda reservada para QoS
+Sets the bandwidth Windows may reserve for QoS apps to 0%. Usually makes no difference, but it is harmless.	Pone en 0% la banda que Windows puede reservar para apps QoS. Normalmente no cambia nada, pero es inofensivo.	Coloca em 0% a banda que o Windows pode reservar para apps QoS. Normalmente não muda nada, mas é inofensivo.
+Stop Microsoft Edge running in the background	Que Microsoft Edge no corra de fondo	Impedir o Microsoft Edge em segundo plano
+Turns off Edge Startup Boost and background mode, so Edge cannot use bandwidth, RAM or CPU while closed.	Apaga el arranque rápido y el modo de fondo de Edge, para que no gaste red, RAM ni CPU cerrado.	Desliga o início rápido e o segundo plano do Edge, para não gastar rede, RAM ou CPU fechado.
+Reduce telemetry	Reducir telemetría	Reduzir telemetria
+Sets diagnostic data to the minimum and turns off the Connected User Experiences (DiagTrack) service.	Pone los datos de diagnóstico al mínimo y apaga el servicio DiagTrack.	Deixa os dados de diagnóstico no mínimo e desliga o serviço DiagTrack.
+Disable tips, ads and suggested apps	Desactivar consejos, anuncios y apps sugeridas	Desativar dicas, anúncios e apps sugeridos
+Stops Start menu ads, "suggestions" and silent installs of promoted apps.	Quita anuncios del menú Inicio, "sugerencias" e instalaciones silenciosas de apps patrocinadas.	Remove anúncios do menu Iniciar, "sugestões" e instalações silenciosas de apps patrocinados.
+Disable Widgets (news feed)	Desactivar Widgets (noticias)	Desativar Widgets (notícias)
+Removes the Widgets board and its background processes, which use RAM and network.	Quita el panel de Widgets y sus procesos, que usan RAM y red.	Remove o painel de Widgets e seus processos, que usam RAM e rede.
+Disable web results in Start search	Desactivar resultados web en Inicio	Desativar resultados da web no Iniciar
+Start search shows only local results: faster, with no Bing traffic.	Inicio busca solo en tu PC: más rápido y sin tráfico de Bing.	O Iniciar busca só no seu PC: mais rápido e sem tráfego do Bing.
+Block background Store apps	Bloquear apps de la Store de fondo	Bloquear apps da Store em segundo plano
+Stops Microsoft Store apps from running in the background. Store apps may then miss notifications.	Evita que las apps de Microsoft Store corran de fondo. Pueden perder notificaciones.	Impede apps da Microsoft Store de rodar em segundo plano. Eles podem perder notificações.
+Disable activity history	Desactivar historial de actividad	Desativar histórico de atividades
+Stops Windows from recording which apps, files and sites you open.	Windows deja de registrar qué apps, archivos y webs abres.	O Windows para de registrar quais apps, arquivos e sites você abre.
+Disable advertising ID	Desactivar ID de publicidad	Desativar ID de publicidade
+Apps can no longer use your ad ID to track you for personalized ads.	Las apps ya no pueden usar tu ID para mostrarte anuncios personalizados.	Os apps não podem mais usar seu ID para anúncios personalizados.
+Disable tailored experiences and feedback prompts	Desactivar experiencias personalizadas y encuestas	Desativar experiências personalizadas e pesquisas
+Stops Microsoft using diagnostic data for "tips" and stops the "How likely are you to recommend..." popups.	Microsoft deja de usar tus datos para "consejos" y no salen ventanas de "¿Recomendarías...?".	A Microsoft para de usar seus dados para "dicas" e não aparecem janelas de "Você recomendaria...?".
+Disable lock screen ads and fun facts	Quitar anuncios de la pantalla de bloqueo	Remover anúncios da tela de bloqueio
+Removes the promotional tips and "fun facts" shown on the lock screen.	Quita los consejos y "datos curiosos" de la pantalla de bloqueo.	Remove as dicas e "curiosidades" da tela de bloqueio.
+Disable Recall and the old Copilot sidebar	Desactivar Recall y la barra antigua de Copilot	Desativar Recall e a barra antiga do Copilot
+Stops Recall snapshots (Copilot+ PCs) and the old Copilot sidebar. Remove the newer Copilot app on the Debloat page.	Detiene las capturas de Recall (PCs Copilot+) y la barra antigua de Copilot. Quita la app nueva en la página Quitar apps.	Para as capturas do Recall (PCs Copilot+) e a barra antiga do Copilot. Remova o app novo na página Remover apps.
+Disable Windows Error Reporting	Desactivar informes de errores de Windows	Desativar relatórios de erros do Windows
+Crash reports are no longer collected and uploaded in the background after a crash.	Ya no se recogen ni suben informes de fallos de fondo.	Relatórios de falhas não são mais coletados nem enviados em segundo plano.
+Disable LLMNR	Desactivar LLMNR	Desativar LLMNR
+Turns off an old local network name protocol that attackers abuse on public Wi-Fi.	Apaga un protocolo antiguo de nombres de red que los atacantes usan en Wi-Fi públicas.	Desliga um protocolo antigo de nomes de rede que invasores usam em Wi-Fi público.
+Disable location access	Desactivar ubicación	Desativar localização
+Blocks all apps from using your location. Weather, Maps, Find my device and Wi-Fi scanner apps stop working.	Bloquea la ubicación para todas las apps. Tiempo, Mapas, Encontrar mi dispositivo y escáneres Wi-Fi dejan de funcionar.	Bloqueia a localização para todos os apps. Clima, Mapas, Localizar meu dispositivo e scanners de Wi-Fi param de funcionar.
+Disable Fast Startup	Desactivar inicio rápido	Desativar inicialização rápida
+Makes Shut down a real shutdown. This fixes drivers that act up after a "shutdown", and reboots clear memory properly.	Apagar vuelve a ser un apagado real. Arregla drivers que fallan tras un "apagado" y limpia bien la memoria.	Desligar volta a ser um desligamento real. Corrige drivers que falham após "desligar" e limpa bem a memória.
+No update restarts from 8 AM to 2 AM	Sin reinicios por actualización de 8:00 a 2:00	Sem reinícios por atualização das 8h às 2h
+Sets Windows Update active hours to the 18-hour maximum, so updates do not restart your PC while you play. A long overdue update can still force one.	Pone las horas activas de Windows Update en el máximo de 18 horas, para que no reinicie mientras juegas. Una actualización muy atrasada aún puede forzarlo.	Coloca o horário ativo do Windows Update no máximo de 18 horas, para não reiniciar enquanto você joga. Uma atualização muito atrasada ainda pode forçar.
+Add "End task" to taskbar right-click	Añadir "Finalizar tarea" a la barra de tareas	Adicionar "Finalizar tarefa" à barra de tarefas
+Kill a frozen game straight from the taskbar without opening Task Manager (Windows 11 23H2+).	Cierra un juego colgado desde la barra sin abrir el Administrador de tareas (Windows 11 23H2+).	Feche um jogo travado pela barra sem abrir o Gerenciador de Tarefas (Windows 11 23H2+).
+Show file extensions	Mostrar extensiones de archivo	Mostrar extensões de arquivo
+Shows .exe, .zip and so on in File Explorer, so you can spot fake files like "game.png.exe".	Muestra .exe, .zip, etc. en el Explorador, para detectar archivos falsos como "juego.png.exe".	Mostra .exe, .zip etc. no Explorador, para notar arquivos falsos como "jogo.png.exe".
+Classic right-click menu (Windows 11)	Menú clásico de clic derecho (Windows 11)	Menu clássico de clique direito (Windows 11)
+Brings back the full right-click menu, with no "Show more options" step.	Devuelve el menú completo, sin "Mostrar más opciones".	Traz de volta o menu completo, sem "Mostrar mais opções".
+Switches Windows and apps to the dark theme.	Pone Windows y las apps en tema oscuro.	Coloca o Windows e os apps no tema escuro.
+Show seconds on the taskbar clock	Segundos en el reloj de la barra	Segundos no relógio da barra
+Handy for timing respawns, buffs and queue pops.	Útil para medir reapariciones, mejoras y colas.	Útil para cronometrar respawns, buffs e filas.
+Open File Explorer to "This PC"	Abrir el Explorador en "Este equipo"	Abrir o Explorador em "Este Computador"
+File Explorer starts on your drives instead of Home / Quick access, so game folders are one click away.	El Explorador empieza en tus discos en vez de Inicio, así las carpetas de juegos están a un clic.	O Explorador começa nos seus discos em vez do Início, então as pastas de jogos ficam a um clique.
+Show hidden files and folders	Mostrar archivos y carpetas ocultos	Mostrar arquivos e pastas ocultos
+Shows AppData and other hidden folders where games keep configs, saves and logs.	Muestra AppData y otras carpetas donde los juegos guardan configs, partidas y registros.	Mostra AppData e outras pastas onde os jogos guardam configs, saves e logs.
+Taskbar icons on the left (Windows 11)	Iconos de la barra a la izquierda (Windows 11)	Ícones da barra à esquerda (Windows 11)
+Puts the Start button and taskbar icons back on the left, like Windows 10.	Vuelve a poner Inicio y los iconos a la izquierda, como en Windows 10.	Coloca o Iniciar e os ícones de volta à esquerda, como no Windows 10.
+No Snap layouts pop-up on the maximize button	Sin menú de diseños Snap al maximizar	Sem menu de layouts Snap ao maximizar
+Stops the layout grid from popping up when the mouse rests on a window's maximize button. Win+Z still opens it.	Evita que salga la cuadrícula al dejar el ratón sobre maximizar. Win+Z la sigue abriendo.	Impede a grade de aparecer ao deixar o mouse sobre maximizar. Win+Z ainda abre.
+Turn off "shake to minimize"	Desactivar "agitar para minimizar"	Desativar "sacudir para minimizar"
+Stops every other window from minimizing when you drag a window quickly, which can happen during fast mouse flicks.	Evita que se minimicen las demás ventanas al arrastrar una rápido, lo que pasa con movimientos bruscos.	Impede as outras janelas de minimizar ao arrastar uma rápido, o que acontece com movimentos bruscos.
+Hide recent files and suggestions in Start	Ocultar recientes y sugerencias en Inicio	Ocultar recentes e sugestões no Iniciar
+Cleans up the Start menu: no recently opened files or app suggestions under "Recommended".	Limpia el menú Inicio: sin archivos recientes ni apps sugeridas en "Recomendado".	Limpa o menu Iniciar: sem arquivos recentes nem apps sugeridos em "Recomendado".
+Turn off AutoPlay for USB drives and discs	Desactivar reproducción automática de USB y discos	Desativar reprodução automática de USB e discos
+No pop-up (or auto-run) every time you plug in a USB stick, phone or controller dongle. Safer, too.	Sin ventanas (ni ejecución) al conectar un USB, móvil o receptor de mando. También es más seguro.	Sem janelas (nem execução) ao conectar um pendrive, celular ou receptor de controle. Também é mais seguro.
+Faster menus	Menús más rápidos	Menus mais rápidos
+Sub-menus open instantly instead of after 0.4 s.	Los submenús se abren al instante en vez de tras 0,4 s.	Os submenus abrem na hora em vez de após 0,4 s.
+Hide the Task View button	Ocultar el botón Vista de tareas	Ocultar o botão Visão de Tarefas
+Removes the Task View button from the taskbar. Win+Tab still works.	Quita el botón de la barra. Win+Tab sigue funcionando.	Remove o botão da barra. Win+Tab continua funcionando.
+Hide the search box on the taskbar	Ocultar la búsqueda de la barra	Ocultar a busca da barra
+Frees taskbar space. Press the Windows key and type to search, as before.	Libera espacio. Pulsa la tecla Windows y escribe para buscar, como siempre.	Libera espaço. Aperte a tecla Windows e digite para buscar, como sempre.
+Block driver updates through Windows Update	Bloquear drivers por Windows Update	Bloquear drivers pelo Windows Update
+Stops Windows Update from replacing your GPU driver with an older one. You then update drivers yourself (NVIDIA app / AMD Adrenalin).	Evita que Windows Update cambie tu driver de GPU por uno viejo. Luego actualizas los drivers tú (app NVIDIA / AMD Adrenalin).	Impede o Windows Update de trocar seu driver de GPU por um antigo. Depois você mesmo atualiza os drivers (app NVIDIA / AMD Adrenalin).
+Aggressive CPU boost	Turbo de CPU agresivo	Turbo de CPU agressivo
+The CPU jumps to its boost clock as soon as a game asks for it, instead of ramping up slowly (applies when plugged in).	La CPU salta a su turbo en cuanto el juego lo pide, en vez de subir despacio (con cable).	A CPU vai ao turbo assim que o jogo pede, em vez de subir devagar (na tomada).
+GPU message-signaled interrupts (MSI mode)	Interrupciones MSI de la GPU	Interrupções MSI da GPU
+Makes the graphics card signal the CPU with MSI instead of shared line interrupts, for lower and steadier DPC latency. Most new GPUs already use it; this makes sure.	La gráfica avisa a la CPU con MSI en vez de líneas compartidas, para menos latencia DPC. Casi todas las GPU nuevas ya lo usan; esto lo asegura.	A placa avisa a CPU com MSI em vez de linhas compartilhadas, para menos latência DPC. Quase todas as GPUs novas já usam; isto garante.
+Disable CPU idle states (C-states)	Desactivar reposo de la CPU (C-states)	Desativar repouso da CPU (C-states)
+Cores never sleep, so there is no wake-up delay at all. Lowest latency, but the CPU runs hot and uses much more power even at idle. Desktop only.	Los núcleos nunca duermen, así que no hay espera. La menor latencia, pero la CPU se calienta y gasta mucho más incluso en reposo. Solo sobremesa.	Os núcleos nunca dormem, então não há espera. A menor latência, mas a CPU esquenta e gasta bem mais mesmo em repouso. Só desktop.
+Use your monitor's highest refresh rate	Usar la frecuencia más alta del monitor	Usar a maior taxa do monitor
+Windows often leaves 144/165/240 Hz monitors running at 60 Hz. Sets your main monitor to the highest refresh rate it supports at its current resolution.	Windows a menudo deja monitores de 144/165/240 Hz a 60 Hz. Pone el principal en la frecuencia más alta para su resolución actual.	O Windows muitas vezes deixa monitores de 144/165/240 Hz em 60 Hz. Coloca o principal na maior taxa para a resolução atual.
+Disable adaptive brightness	Desactivar brillo adaptativo	Desativar brilho adaptável
+Stops the screen dimming and brightening by itself during dark and bright scenes (laptops; applies when plugged in).	Evita que la pantalla cambie de brillo sola en escenas oscuras y claras (portátiles; con cable).	Impede a tela de mudar o brilho sozinha em cenas escuras e claras (notebooks; na tomada).
+Ethernet: disable power saving (Green / EEE)	Ethernet: sin ahorro de energía (Green / EEE)	Ethernet: sem economia de energia (Green / EEE)
+Turns off Energy-Efficient Ethernet and the other link power-saving modes, which add latency spikes when the link wakes up. Your connection drops for a few seconds.	Apaga Ethernet eficiente y otros modos de ahorro, que causan picos al despertar el enlace. La conexión se corta unos segundos.	Desliga o Ethernet eficiente e outros modos de economia, que causam picos ao acordar o link. A conexão cai por alguns segundos.
+Ethernet: disable interrupt moderation	Ethernet: sin moderación de interrupciones	Ethernet: sem moderação de interrupções
+The adapter tells the CPU about each packet right away instead of batching them. Lower ping jitter, slightly more CPU use. Your connection drops for a few seconds.	El adaptador avisa a la CPU de cada paquete al momento. Menos jitter, algo más de CPU. La conexión se corta unos segundos.	O adaptador avisa a CPU de cada pacote na hora. Menos jitter, um pouco mais de CPU. A conexão cai por alguns segundos.
+Ethernet: disable flow control	Ethernet: sin control de flujo	Ethernet: sem controle de fluxo
+Stops the adapter pausing traffic when the router asks it to, which can cause short lag bursts. Your connection drops for a few seconds.	Evita que el adaptador pause el tráfico cuando el router lo pide, lo que causa tirones. La conexión se corta unos segundos.	Impede o adaptador de pausar o tráfego quando o roteador pede, o que causa lag curto. A conexão cai por alguns segundos.
+Ethernet: disable Large Send Offload	Ethernet: sin Large Send Offload	Ethernet: sem Large Send Offload
+Stops the adapter bundling outgoing data into big chunks, so small game packets leave right away. Uploads of big files can get a little slower. Your connection drops for a few seconds.	El adaptador no junta datos en bloques grandes, así los paquetes del juego salen al momento. Subir archivos grandes puede ir algo más lento. La conexión se corta unos segundos.	O adaptador não junta dados em blocos grandes, então os pacotes do jogo saem na hora. Enviar arquivos grandes pode ficar um pouco mais lento. A conexão cai por alguns segundos.
+Wi-Fi: disable Throughput Booster	Wi-Fi: sin Throughput Booster	Wi-Fi: sem Throughput Booster
+Intel Wi-Fi option that hogs airtime for big downloads at the cost of steady ping. Off is better for gaming. Wi-Fi reconnects for a few seconds.	Opción de Intel que acapara el aire para descargas a costa del ping. Mejor apagada para jugar. El Wi-Fi se reconecta en unos segundos.	Opção da Intel que monopoliza o ar para downloads às custas do ping. Melhor desligada para jogar. O Wi-Fi reconecta em alguns segundos.
+Wi-Fi: maximum performance power mode	Wi-Fi: modo de máximo rendimiento	Wi-Fi: modo de desempenho máximo
+Stops Windows putting the Wi-Fi adapter into power-save between packets, a common cause of ping spikes (applies when plugged in).	Evita que Windows duerma el Wi-Fi entre paquetes, causa común de picos de ping (con cable).	Impede o Windows de dormir o Wi-Fi entre pacotes, causa comum de picos de ping (na tomada).
+Wi-Fi: disable adapter power saving	Wi-Fi: sin ahorro del adaptador	Wi-Fi: sem economia do adaptador
+Turns off the Wi-Fi driver's own power saving (MIMO power save, packet coalescing), for steadier ping. Wi-Fi reconnects for a few seconds.	Apaga el ahorro propio del driver Wi-Fi, para un ping más estable. El Wi-Fi se reconecta en unos segundos.	Desliga a economia do próprio driver Wi-Fi, para um ping mais estável. O Wi-Fi reconecta em alguns segundos.
+Wi-Fi: lowest roaming aggressiveness	Wi-Fi: roaming al mínimo	Wi-Fi: roaming no mínimo
+Stops the adapter scanning for other access points mid-game, which causes lag spikes. Leave it off on a laptop you carry around. Wi-Fi reconnects for a few seconds.	Evita que el adaptador busque otros puntos de acceso en plena partida. Déjalo apagado en un portátil que mueves. El Wi-Fi se reconecta en unos segundos.	Impede o adaptador de procurar outros pontos de acesso no meio do jogo. Deixe desligado em um notebook que você carrega. O Wi-Fi reconecta em alguns segundos.
+Wi-Fi: prefer the 5 GHz band	Wi-Fi: preferir la banda de 5 GHz	Wi-Fi: preferir a banda de 5 GHz
+Connects on 5 GHz instead of crowded 2.4 GHz when your router offers both: less interference, lower ping. Wi-Fi reconnects for a few seconds.	Conecta a 5 GHz en vez de 2,4 GHz si tu router tiene ambas: menos interferencia y ping. El Wi-Fi se reconecta en unos segundos.	Conecta em 5 GHz em vez de 2,4 GHz se o roteador tem as duas: menos interferência e ping. O Wi-Fi reconecta em alguns segundos.
+NVIDIA: prefer maximum performance	NVIDIA: máximo rendimiento	NVIDIA: desempenho máximo
+Keeps your NVIDIA GPU at full clocks in games instead of stepping down between frames, for steadier FPS. Same as Power management mode in NVIDIA Control Panel.	Mantiene la GPU NVIDIA a tope en juegos en vez de bajar entre fotogramas, para FPS estables. Igual que el modo de energía del Panel de NVIDIA.	Mantém a GPU NVIDIA no máximo nos jogos em vez de cair entre quadros, para FPS estável. Igual ao modo de energia do Painel NVIDIA.
+NVIDIA: low latency mode	NVIDIA: modo de baja latencia	NVIDIA: modo de baixa latência
+The CPU prepares at most one frame ahead of the GPU, which cuts input delay. Same as Low Latency Mode = On in NVIDIA Control Panel. Games with NVIDIA Reflex use Reflex instead.	La CPU prepara como mucho un fotograma por delante, lo que baja el retraso. Igual que Modo de baja latencia = Activado en el Panel de NVIDIA. Los juegos con Reflex usan Reflex.	A CPU prepara no máximo um quadro à frente, o que reduz o atraso. Igual a Modo de baixa latência = Ligado no Painel NVIDIA. Jogos com Reflex usam o Reflex.
+NVIDIA: texture filtering high performance	NVIDIA: filtrado de texturas rápido	NVIDIA: filtragem de texturas rápida
+Trades a tiny bit of texture sharpness for a few more FPS. Same as Texture filtering - Quality = High performance in NVIDIA Control Panel.	Cambia un poco de nitidez por algunos FPS más. Igual que Calidad = Alto rendimiento en el Panel de NVIDIA.	Troca um pouco de nitidez por alguns FPS a mais. Igual a Qualidade = Alto desempenho no Painel NVIDIA.
+Active cooling: fans first	Refrigeración activa: primero ventiladores	Resfriamento ativo: ventoinhas primeiro
+Tells Windows to speed up the fans before it slows the CPU down when it gets hot, so games keep full speed. Laptops get louder under load (applies when plugged in).	Windows acelera los ventiladores antes de frenar la CPU al calentarse, así el juego no pierde velocidad. Los portátiles suenan más (con cable).	O Windows acelera as ventoinhas antes de frear a CPU quando esquenta, então o jogo não perde velocidade. Notebooks ficam mais barulhentos (na tomada).
+Never let USB controllers sleep	Que los mandos USB nunca duerman	Nunca deixar controles USB dormirem
+Turns off USB power saving on the wired controllers plugged in now, which prevents input dropouts and reconnects. Replug the controller afterwards. New controllers: plug in, reopen Hype Tweaks.	Apaga el ahorro USB de los mandos con cable conectados ahora, sin cortes ni reconexiones. Reconecta el mando después. Mando nuevo: conéctalo y reabre Hype Tweaks.	Desliga a economia USB dos controles com fio conectados agora, sem quedas nem reconexões. Reconecte o controle depois. Controle novo: conecte e reabra o Hype Tweaks.
+Disable USB 3 link power saving	Desactivar ahorro del enlace USB 3	Desativar economia do link USB 3
+Stops USB 3 ports from dropping the link into low-power states between inputs, which adds wake-up delay for wired controllers and wireless dongles. A hidden Windows setting (applies when plugged in).	Evita que los puertos USB 3 bajen a ahorro entre pulsaciones, lo que retrasa mandos y receptores. Ajuste oculto de Windows (con cable).	Impede as portas USB 3 de entrar em economia entre comandos, o que atrasa controles e receptores. Ajuste oculto do Windows (na tomada).
+Never let the Bluetooth adapter sleep	Que el Bluetooth nunca duerma	Nunca deixar o Bluetooth dormir
+Turns off USB power saving on your Bluetooth adapter, which prevents input lag spikes and disconnects on wireless (Bluetooth) controllers.	Apaga el ahorro USB del adaptador Bluetooth, sin picos de retraso ni desconexiones en mandos inalámbricos.	Desliga a economia USB do adaptador Bluetooth, sem picos de atraso nem desconexões em controles sem fio.
+Turn off Swift Pair popups	Desactivar ventanas de Swift Pair	Desativar janelas do Swift Pair
+Stops the "New device found, connect?" notification popping up over your game when a controller or headset nearby is in pairing mode. Pair from Settings > Bluetooth instead.	Evita el aviso "Nuevo dispositivo, ¿conectar?" sobre tu juego cuando hay un mando o cascos cerca. Vincula desde Ajustes > Bluetooth.	Impede o aviso "Novo dispositivo, conectar?" sobre o jogo quando há um controle ou headset perto. Pareie em Configurações > Bluetooth.
+Flat acceleration curve (MarkC fix)	Curva de aceleración plana (MarkC)	Curva de aceleração plana (MarkC)
+Replaces the Windows acceleration curve with a straight line, so even games and apps that switch "Enhance pointer precision" back on get exact 1:1 movement. For 100% display scaling.	Cambia la curva de aceleración de Windows por una línea recta, así hasta los juegos que reactivan la precisión del puntero son 1:1. Para escala de pantalla al 100%.	Troca a curva de aceleração do Windows por uma linha reta, então até jogos que religam a precisão do ponteiro ficam 1:1. Para escala de tela em 100%.
+Disable the Mouse Keys shortcut	Desactivar el atajo de Mouse Keys	Desativar o atalho das Teclas do Mouse
+Stops Left Alt + Left Shift + Num Lock from switching on Mouse Keys (the number pad moves the pointer) and popping up a window mid-game.	Evita que Alt izq. + Shift izq. + Bloq Num active Mouse Keys (el teclado numérico mueve el puntero) en plena partida.	Impede Alt esq. + Shift esq. + Num Lock de ligar as Teclas do Mouse (o teclado numérico move o ponteiro) no meio do jogo.
+Smaller mouse input buffer	Búfer del ratón más pequeño	Buffer do mouse menor
+Sets the mouse driver queue from 100 to 30 events. A popular latency tweak with a very small effect. Skip it with 4000-8000 Hz mice: they can fill a small queue.	Baja la cola del driver de 100 a 30 eventos. Ajuste popular con un efecto muy pequeño. No lo uses con ratones de 4000-8000 Hz: pueden llenarla.	Reduz a fila do driver de 100 para 30 eventos. Ajuste popular com efeito muito pequeno. Não use com mouses de 4000-8000 Hz: eles podem enchê-la.
+Instant hover	Respuesta instantánea al pasar el ratón	Resposta instantânea ao passar o mouse
+Tooltips and hover effects react after 10 ms instead of 400 ms. Feels snappier on the desktop; does not change aim.	Los efectos y ayudas salen tras 10 ms en vez de 400. Más ágil en el escritorio; no cambia la puntería.	Efeitos e dicas aparecem em 10 ms em vez de 400. Mais ágil na área de trabalho; não muda a mira.
+Stop Alt+Shift / Ctrl+Shift switching keyboard language	Que Alt+Shift / Ctrl+Shift no cambien el idioma	Impedir Alt+Shift / Ctrl+Shift de trocar o idioma
+Pressing Alt+Shift or Ctrl+Shift (common in games) no longer switches your keyboard layout. Use Win+Space to switch on purpose.	Pulsar Alt+Shift o Ctrl+Shift (común en juegos) ya no cambia el teclado. Usa Win+Espacio.	Apertar Alt+Shift ou Ctrl+Shift (comum em jogos) não troca mais o teclado. Use Win+Espaço.
+Smaller keyboard input buffer	Búfer del teclado más pequeño	Buffer do teclado menor
+Sets the keyboard driver queue from 100 to 30 events. Popular latency tweak with a very small effect.	Baja la cola del driver de 100 a 30 eventos. Ajuste popular con un efecto muy pequeño.	Reduz a fila do driver de 100 para 30 eventos. Ajuste popular com efeito muito pequeno.
+Disable the Windows key	Desactivar la tecla Windows	Desativar a tecla Windows
+Both Windows keys stop working everywhere, so they can never minimize your game. Undo to get them back. Replaces any key remap you made with a Scancode Map.	Ambas teclas Windows dejan de funcionar, así nunca minimizan tu juego. Deshacer las recupera. Reemplaza cualquier reasignación hecha con Scancode Map.	As duas teclas Windows param de funcionar, então nunca minimizam o jogo. Desfazer traz de volta. Substitui qualquer remapeamento feito com Scancode Map.
+Receive window auto-tuning: Normal	Ajuste automático de recepción: Normal	Ajuste automático de recepção: Normal
+Lets Windows grow the TCP receive window for full download speed. Old tweak guides set it to disabled, which caps downloads; this puts it right.	Deja que Windows amplíe la ventana TCP para bajar a toda velocidad. Guías viejas la desactivan y limitan las descargas; esto lo corrige.	Deixa o Windows ampliar a janela TCP para baixar na velocidade total. Guias antigos a desativam e limitam downloads; isto corrige.
+Receive-side scaling: on	Escalado de recepción (RSS): activado	Escala de recepção (RSS): ligada
+Spreads network work over several CPU cores instead of one, so a busy core cannot delay your packets.	Reparte el trabajo de red en varios núcleos, así uno ocupado no retrasa tus paquetes.	Divide o trabalho de rede em vários núcleos, então um ocupado não atrasa seus pacotes.
+Window scaling heuristics: off	Heurística de ventana: apagada	Heurística de janela: desligada
+Stops Windows from shrinking the TCP window by itself after a bad connection, which can leave downloads slow for good. No effect on current Windows 11.	Evita que Windows reduzca la ventana TCP tras una mala conexión y deje las descargas lentas. Sin efecto en Windows 11 actual.	Impede o Windows de reduzir a janela TCP após uma conexão ruim e deixar downloads lentos. Sem efeito no Windows 11 atual.
+TCP timestamps: off	Marcas de tiempo TCP: apagadas	Timestamps TCP: desligados
+Saves 12 bytes per packet. Windows already leaves these off unless the server asks for them.	Ahorra 12 bytes por paquete. Windows ya las deja apagadas salvo que el servidor las pida.	Economiza 12 bytes por pacote. O Windows já deixa desligado, a menos que o servidor peça.
+ECN: off	ECN: apagado	ECN: desligado
+Turns off Explicit Congestion Notification. Some old routers drop or slow ECN traffic; off is the safe choice for games.	Apaga la notificación de congestión. Algunos routers viejos pierden ese tráfico; apagado es lo seguro para jugar.	Desliga a notificação de congestionamento. Alguns roteadores antigos perdem esse tráfego; desligado é o seguro para jogos.
+Receive segment coalescing: off	Unión de segmentos recibidos: apagada	União de segmentos recebidos: desligada
+The adapter hands each packet to Windows right away instead of merging them. Lower latency, a little more CPU use on big downloads.	El adaptador entrega cada paquete al momento en vez de juntarlos. Menos latencia, algo más de CPU en descargas grandes.	O adaptador entrega cada pacote na hora em vez de juntar. Menos latência, um pouco mais de CPU em downloads grandes.
+TCP ports, TTL and time-outs	Puertos TCP, TTL y esperas	Portas TCP, TTL e tempos de espera
+TCP Optimizer's registry values: TTL 64, all 65534 ports usable, closed connections freed after 30 s instead of 120 s.	Los valores de TCP Optimizer: TTL 64, los 65534 puertos útiles, conexiones cerradas libres tras 30 s en vez de 120.	Os valores do TCP Optimizer: TTL 64, as 65534 portas úteis, conexões fechadas livres após 30 s em vez de 120.
+Faster name resolution order	Orden de resolución de nombres más rápido	Ordem de resolução de nomes mais rápida
+Raises the priority of the local, hosts-file, DNS and NetBIOS lookups so server names resolve faster (TCP Optimizer setting).	Sube la prioridad de las búsquedas local, hosts, DNS y NetBIOS para resolver servidores antes (ajuste de TCP Optimizer).	Sobe a prioridade das buscas local, hosts, DNS e NetBIOS para resolver servidores antes (ajuste do TCP Optimizer).
+Do not cache failed DNS lookups	No recordar fallos de DNS	Não guardar falhas de DNS
+If a server name fails to resolve once (for example while Wi-Fi reconnects), Windows tries again right away instead of remembering the failure.	Si un nombre falla una vez (por ejemplo al reconectar el Wi-Fi), Windows lo intenta de nuevo al momento en vez de recordar el fallo.	Se um nome falha uma vez (por exemplo ao reconectar o Wi-Fi), o Windows tenta de novo na hora em vez de lembrar a falha.
+Stop Windows installing promoted apps	Que Windows no instale apps patrocinadas	Impedir o Windows de instalar apps patrocinados
+Turns off "Microsoft consumer experiences": no more Candy Crush, TikTok and other sponsored apps appearing in Start after updates. Only works on Windows Enterprise and Education.	Apaga las "experiencias del consumidor": adiós a Candy Crush, TikTok y otras apps patrocinadas tras actualizar. Solo en Windows Enterprise y Education.	Desliga as "experiências do consumidor": adeus Candy Crush, TikTok e outros apps patrocinados após atualizar. Só no Windows Enterprise e Education.
+Disable Windows Spotlight	Desactivar Windows Spotlight	Desativar Windows Spotlight
+No rotating Bing pictures, tips or "Like what you see?" on the lock screen and desktop. Only works on Windows Enterprise and Education.	Sin fotos de Bing, consejos ni "¿Te gusta lo que ves?" en bloqueo y escritorio. Solo en Windows Enterprise y Education.	Sem fotos do Bing, dicas ou "Gostou do que viu?" no bloqueio e na área de trabalho. Só no Windows Enterprise e Education.
+Disable suggestions in Settings and nag screens	Quitar sugerencias en Ajustes y pantallas insistentes	Remover sugestões nas Configurações e telas insistentes
+Removes suggested content in the Settings app and the "Let's finish setting up your device" screen after updates.	Quita el contenido sugerido en Ajustes y la pantalla "Terminemos de configurar tu dispositivo" tras actualizar.	Remove o conteúdo sugerido nas Configurações e a tela "Vamos concluir a configuração" após atualizar.
+Disable Microsoft account nags in Start	Quitar avisos de cuenta Microsoft en Inicio	Remover avisos de conta Microsoft no Iniciar
+Stops Start showing "Sign in with a Microsoft account" and backup reminders.	Inicio deja de mostrar "Inicia sesión con una cuenta Microsoft" y avisos de copia.	O Iniciar para de mostrar "Entre com uma conta Microsoft" e avisos de backup.
+Disable app launch tracking	Desactivar registro de apps abiertas	Desativar registro de apps abertos
+Windows stops recording which apps you open (used to rank Start and search results).	Windows deja de registrar qué apps abres (lo usa para ordenar Inicio y la búsqueda).	O Windows para de registrar quais apps você abre (usado para ordenar o Iniciar e a busca).
+Disable typing and inking data collection	Desactivar recogida de escritura	Desativar coleta de digitação
+Stops Windows collecting what you type and write to "improve" suggestions and send it to Microsoft.	Windows deja de recoger lo que escribes para "mejorar" sugerencias y enviarlo a Microsoft.	O Windows para de coletar o que você digita para "melhorar" sugestões e enviar à Microsoft.
+Disable online speech recognition	Desactivar reconocimiento de voz online	Desativar reconhecimento de voz online
+Your voice is no longer sent to Microsoft for dictation. Discord and game voice chat are not affected.	Tu voz ya no se envía a Microsoft para el dictado. Discord y el chat de voz no cambian.	Sua voz não é mais enviada à Microsoft para ditado. Discord e o chat de voz não mudam.
+Disable Customer Experience Program and app telemetry	Desactivar CEIP y telemetría de apps	Desativar CEIP e telemetria de apps
+Turns off the old CEIP, the application compatibility telemetry and the inventory collector that scan your programs in the background.	Apaga el antiguo CEIP, la telemetría de compatibilidad y el inventario que analizan tus programas de fondo.	Desliga o antigo CEIP, a telemetria de compatibilidade e o inventário que analisam seus programas em segundo plano.
+Disable telemetry scheduled tasks	Desactivar tareas de telemetría	Desativar tarefas de telemetria
+Turns off the background tasks that scan your PC and upload compatibility and usage data (Compatibility Appraiser, CEIP, disk diagnostics, feedback).	Apaga las tareas de fondo que analizan tu PC y suben datos de uso (Compatibility Appraiser, CEIP, diagnóstico de disco, opiniones).	Desliga as tarefas em segundo plano que analisam seu PC e enviam dados de uso (Compatibility Appraiser, CEIP, diagnóstico de disco, feedback).
+Disable Cortana and cloud search	Desactivar Cortana y búsqueda en la nube	Desativar Cortana e busca na nuvem
+Turns off Cortana and stops Windows Search using your Microsoft account and the cloud.	Apaga Cortana y evita que la búsqueda de Windows use tu cuenta Microsoft y la nube.	Desliga a Cortana e impede a busca do Windows de usar sua conta Microsoft e a nuvem.
+Hide the Copilot button	Ocultar el botón Copilot	Ocultar o botão Copilot
+Removes the Copilot button from the taskbar.	Quita el botón Copilot de la barra de tareas.	Remove o botão Copilot da barra de tarefas.
+Disable clipboard sync across devices	No sincronizar el portapapeles	Não sincronizar a área de transferência
+What you copy is no longer uploaded to sync with your other devices. Local clipboard history (Win+V) still works.	Lo que copias ya no se sube a tus otros dispositivos. El historial local (Win+V) sigue funcionando.	O que você copia não vai mais para seus outros dispositivos. O histórico local (Win+V) continua funcionando.
+Microsoft Edge: less tracking and clutter	Microsoft Edge: menos rastreo y ruido	Microsoft Edge: menos rastreamento e poluição
+Turns off Edge's diagnostic data, personalization reporting, shopping assistant and "recommended" pop-ups.	Apaga los datos de diagnóstico, la personalización, el asistente de compras y las ventanas "recomendadas" de Edge.	Desliga os dados de diagnóstico, a personalização, o assistente de compras e as janelas "recomendadas" do Edge.
+Block apps from your contacts, calendar, email and call history	Bloquear apps de tus contactos, calendario, correo y llamadas	Bloquear apps dos seus contatos, agenda, e-mail e chamadas
+Store apps can no longer read these. Mail, People and Phone Link stop syncing them. Camera and microphone are left alone so Discord keeps working.	Las apps de la Store ya no pueden leerlos. Correo, Contactos y Enlace Móvil dejan de sincronizar. Cámara y micrófono no se tocan, para que Discord funcione.	Apps da Store não podem mais ler isso. E-mail, Pessoas e Vincular ao Celular param de sincronizar. Câmera e microfone não mudam, para o Discord funcionar.
+Disable automatic map downloads	Desactivar descarga automática de mapas	Desativar download automático de mapas
+Stops Windows downloading and updating offline maps in the background.	Windows deja de descargar y actualizar mapas sin conexión de fondo.	O Windows para de baixar e atualizar mapas offline em segundo plano.
+Disable Find my device	Desactivar Encontrar mi dispositivo	Desativar Localizar meu dispositivo
+Your PC no longer reports its location to your Microsoft account. You cannot find it if it is stolen.	Tu PC ya no envía su ubicación a tu cuenta Microsoft. No podrás encontrarlo si te lo roban.	Seu PC não envia mais a localização à sua conta Microsoft. Você não poderá achá-lo se for roubado.
+No volume drop during voice calls	Sin bajar el volumen en llamadas	Sem baixar o volume em chamadas
+Windows lowers other sounds by 80% when it detects a call (Discord, Teams, Xbox app). Your game stays at full volume.	Windows baja otros sonidos un 80% al detectar una llamada (Discord, Teams, Xbox). Tu juego se queda a volumen completo.	O Windows abaixa outros sons em 80% ao detectar uma chamada (Discord, Teams, Xbox). Seu jogo fica no volume total.
+Audio scheduled at high priority	Audio con prioridad alta	Áudio com prioridade alta
+Gives the Windows audio engine high priority in the multimedia scheduler, so sound does not crackle when a game loads the CPU.	Da prioridad alta al motor de audio de Windows, para que el sonido no cruja cuando el juego carga la CPU.	Dá prioridade alta ao motor de áudio do Windows, para o som não estalar quando o jogo carrega a CPU.
+Silent Windows startup	Inicio de Windows en silencio	Início do Windows em silêncio
+No startup sound when Windows starts.	Sin sonido al iniciar Windows.	Sem som ao iniciar o Windows.
+Separate Bluetooth headphone volume	Volumen propio en cascos Bluetooth	Volume próprio em fones Bluetooth
+Turns off Bluetooth absolute volume, so Windows and your headphones each keep their own volume. Fixes headsets that are too quiet or jump to full volume.	Apaga el volumen absoluto Bluetooth, así Windows y tus cascos tienen cada uno el suyo. Arregla cascos muy bajos o que saltan al máximo.	Desliga o volume absoluto Bluetooth, então o Windows e seu fone têm cada um o seu. Corrige fones muito baixos ou que pulam para o máximo.
+TRIM on for SSDs	TRIM activado para SSD	TRIM ligado para SSDs
+Windows tells your SSDs which blocks are free, so they stay fast and last longer. On by default; some old tweak tools turn it off.	Windows avisa a tus SSD qué bloques están libres, para que sigan rápidos y duren más. Activo por defecto; algunas herramientas viejas lo apagan.	O Windows avisa seus SSDs quais blocos estão livres, para ficarem rápidos e durarem mais. Ligado por padrão; algumas ferramentas antigas desligam.
+No last-access time stamps	Sin marca de último acceso	Sem marca de último acesso
+Stops NTFS writing the time to every file you open: less disk writing, a little faster on hard disks.	NTFS deja de apuntar la hora en cada archivo que abres: menos escritura, algo más rápido en discos duros.	O NTFS para de anotar a hora em cada arquivo que você abre: menos escrita, um pouco mais rápido em HDs.
+No short 8.3 file names	Sin nombres cortos 8.3	Sem nomes curtos 8.3
+Windows also makes an old DOS-style short name (like PROGRA~1) for every new file. Without it, creating files in big folders is faster. Existing names stay.	Windows crea también un nombre corto estilo DOS (como PROGRA~1) por archivo. Sin él, crear archivos en carpetas grandes es más rápido. Los existentes se quedan.	O Windows também cria um nome curto estilo DOS (como PROGRA~1) por arquivo. Sem ele, criar arquivos em pastas grandes é mais rápido. Os existentes ficam.
+Turn off hibernation (frees disk space)	Desactivar hibernación (libera espacio)	Desativar hibernação (libera espaço)
+Deletes hiberfil.sys, which takes several GB. Also turns off Fast startup. Skip this on a laptop you hibernate.	Borra hiberfil.sys, que ocupa varios GB. También apaga el inicio rápido. No lo uses en un portátil que hibernas.	Apaga o hiberfil.sys, que ocupa vários GB. Também desliga a inicialização rápida. Não use em um notebook que você hiberna.
+Disable Fax	Desactivar Fax	Desativar Fax
+Fax machine support. Nobody games with a fax.	Soporte para fax. Nadie juega con un fax.	Suporte a fax. Ninguém joga com um fax.
+Disable Downloaded Maps Manager	Desactivar gestor de mapas descargados	Desativar gerenciador de mapas baixados
+Keeps offline maps for the Windows Maps app up to date in the background.	Mantiene al día los mapas sin conexión de la app Mapas de fondo.	Mantém os mapas offline do app Mapas atualizados em segundo plano.
+Disable Retail Demo	Desactivar demo de tienda	Desativar demo de loja
+The store-display demo mode. Never used at home.	El modo de exposición en tiendas. Nunca se usa en casa.	O modo de exposição em lojas. Nunca é usado em casa.
+Disable Remote Registry	Desactivar Registro remoto	Desativar Registro Remoto
+Lets other computers on the network edit this PC's registry. Off is safer.	Permite a otros PCs de la red editar el registro de este. Apagado es más seguro.	Permite a outros PCs da rede editar o registro deste. Desligado é mais seguro.
+Disable Parental Controls	Desactivar control parental	Desativar controle dos pais
+Only needed if a Microsoft Family account limits this PC.	Solo hace falta si una cuenta de Microsoft Family limita este PC.	Só é necessário se uma conta Microsoft Family limita este PC.
+Disable Payments and NFC	Desactivar pagos y NFC	Desativar pagamentos e NFC
+Tap-to-pay and NFC payments. Desktops have no NFC.	Pagos por contacto y NFC. Los sobremesa no tienen NFC.	Pagamento por aproximação e NFC. Desktops não têm NFC.
+Disable Wallet service	Desactivar servicio Wallet	Desativar serviço Wallet
+Microsoft Wallet, used by nothing on a gaming PC.	Microsoft Wallet, que nada usa en un PC gaming.	Microsoft Wallet, que nada usa em um PC gamer.
+Disable Distributed Link Tracking	Desactivar seguimiento de vínculos	Desativar rastreamento de links
+Keeps shortcuts to files on other network PCs working when files move. Not needed at home.	Mantiene accesos directos a archivos de otros PCs de la red. No hace falta en casa.	Mantém atalhos para arquivos em outros PCs da rede. Não é necessário em casa.
+Disable Windows Insider service	Desactivar servicio Windows Insider	Desativar serviço Windows Insider
+Only needed for Windows Insider preview builds. Leave it on if you are an Insider.	Solo para versiones preliminares Insider. Déjalo si eres Insider.	Só para versões de teste Insider. Mantenha se você é Insider.
+Disable Phone service	Desactivar servicio de teléfono	Desativar serviço de telefone
+Phone calls through Phone Link. Leave it on if you take calls on the PC.	Llamadas con Enlace Móvil. Déjalo si contestas llamadas en el PC.	Chamadas pelo Vincular ao Celular. Mantenha se você atende chamadas no PC.
+Disable Mobile Hotspot	Desactivar zona Wi-Fi móvil	Desativar hotspot móvel
+Sharing this PC's internet as a Wi-Fi hotspot.	Compartir el internet de este PC como punto Wi-Fi.	Compartilhar a internet deste PC como ponto Wi-Fi.
+Disable Smart Card services	Desactivar tarjetas inteligentes	Desativar cartões inteligentes
+Smart card readers, mostly for work and government logins.	Lectores de tarjetas, casi solo para trabajo y administración.	Leitores de cartão, quase só para trabalho e governo.
+Display & Audio	Pantalla y audio	Tela e áudio
+Cleanup & Repair	Limpieza y reparación	Limpeza e reparo
+Cleanup	Limpieza	Limpeza
+Gaming	Juegos	Jogos
+Input	Entrada	Entrada
+System	Sistema	Sistema
+Search all tweaks and pages   (Ctrl+F)	Buscar ajustes y páginas   (Ctrl+F)	Buscar ajustes e páginas   (Ctrl+F)
+Type	Tipo	Tipo
+Desktop	Sobremesa	Desktop
+Graphics	Gráfica	Placa de vídeo
+CONNECTION	CONEXIÓN	CONEXÃO
+Replug	Reconectar	Reconectar
+Privacy	Privacidad	Privacidade
+Frame generation	Generación de fotogramas	Geração de quadros
+Great in single-player games once you already have 60+ FPS. Leave it off in shooters: it adds input delay.	Genial en juegos de un jugador con 60+ FPS. Déjalo apagado en shooters: añade retraso.	Ótimo em jogos single-player com 60+ FPS. Deixe desligado em shooters: adiciona atraso.
+Nothing to remove.	Nada que quitar.	Nada para remover.
+Menu	Menú	Menu
+Left	Izquierda	Esquerda
+Right	Derecha	Direita
+Undo	Deshacer	Desfazer
+Restart	Reiniciar	Reiniciar
+Low	Bajo	Baixo
+Medium	Medio	Médio
+limited by GPU	límite: GPU	limite: GPU
+Very smooth	Muy fluido	Muito fluido
+Smooth	Fluido	Fluido
+Playable	Jugable	Jogável
+Advanced	Avanzado	Avançado
+Sign out	Cerrar sesión	Sair da sessão
+Stretch to fill	Estirar a toda la pantalla	Esticar na tela toda
+Centered (black border)	Centrada (borde negro)	Centralizada (borda preta)
+Let the GPU / monitor decide	Que decida la GPU / monitor	Deixar a GPU / monitor decidir
+Reaction	Reacción	Reação
+Aim	Puntería	Mira
+This user	Este usuario	Este usuário
+All users	Todos los usuarios	Todos os usuários
+Startup folder	Carpeta de inicio	Pasta de inicialização
+Startup folder (all users)	Carpeta de inicio (todos)	Pasta de inicialização (todos)
+Size	Tamaño	Tamanho
+Newest	Más nuevo	Mais novo
+Uninstall	Desinstalar	Desinstalar
+Repair system files (SFC)	Reparar archivos del sistema (SFC)	Reparar arquivos do sistema (SFC)
+Takes 5-15 min	Tarda 5-15 min	Leva 5-15 min
+Run fix	Reparar	Reparar
+Repair the Windows image (DISM)	Reparar la imagen de Windows (DISM)	Reparar a imagem do Windows (DISM)
+Takes 5-20 min	Tarda 5-20 min	Leva 5-20 min
+Check the system drive for errors	Buscar errores en el disco del sistema	Verificar erros no disco do sistema
+Takes a few min	Tarda unos minutos	Leva alguns minutos
+Reset Windows Update	Restablecer Windows Update	Redefinir o Windows Update
+Restart File Explorer	Reiniciar el Explorador	Reiniciar o Explorador
+Rebuild icon and thumbnail cache	Reconstruir caché de iconos y miniaturas	Refazer cache de ícones e miniaturas
+Fix no sound	Arreglar sin sonido	Corrigir falta de som
+Renew IP address	Renovar la IP	Renovar o IP
+Sync the clock	Sincronizar el reloj	Sincronizar o relógio
+Reset Microsoft Store	Restablecer Microsoft Store	Redefinir a Microsoft Store
+Clear stuck print jobs	Borrar impresiones atascadas	Limpar impressões travadas
+Reset the network stack	Restablecer la red	Redefinir a rede
+Needs a restart	Necesita reinicio	Precisa reiniciar
+Fix Start menu search	Arreglar la búsqueda de Inicio	Corrigir a busca do Iniciar
+Fix Bluetooth	Arreglar Bluetooth	Corrigir Bluetooth
+CPU USAGE	USO DE CPU	USO DA CPU
+GPU USAGE	USO DE GPU	USO DA GPU
+Windows exposes no CPU sensor here	Windows no muestra sensor de CPU aquí	O Windows não mostra sensor de CPU aqui
+VIDEO MEMORY	MEMORIA DE VÍDEO	MEMÓRIA DE VÍDEO
+CPU CLOCK	RELOJ DE CPU	CLOCK DA CPU
+DISK ACTIVITY	ACTIVIDAD DE DISCO	ATIVIDADE DO DISCO
+COMMITTED MEMORY	MEMORIA COMPROMETIDA	MEMÓRIA COMPROMETIDA
+24 hours	24 horas	24 horas
+3 days	3 días	3 dias
+7 days	7 días	7 dias
+Power plan	Plan de energía	Plano de energia
+High performance	Alto rendimiento	Alto desempenho
+Uptime	Encendido	Ligado há
+Off.	Apagado.	Desligado.
+tweaks, each with Undo	ajustes, cada uno con Deshacer	ajustes, cada um com Desfazer
+turned on for this PC	activos en este PC	ligados neste PC
+pages and tools	páginas y herramientas	páginas e ferramentas
+changes in History	cambios en Historial	mudanças no Histórico
+Analyzing...	Analizando...	Analisando...
+User temp files	Temporales del usuario	Temporários do usuário
+Windows temp files	Temporales de Windows	Temporários do Windows
+Windows Update cache	Caché de Windows Update	Cache do Windows Update
+Browser caches	Cachés de navegadores	Caches de navegadores
+App & launcher caches	Cachés de apps y launchers	Caches de apps e launchers
+Driver installer leftovers	Restos de instaladores de drivers	Sobras de instaladores de drivers
+Crash dumps & reports	Volcados e informes de fallos	Dumps e relatórios de falhas
+Windows log files	Registros de Windows	Logs do Windows
+GPU shader caches	Cachés de shaders de la GPU	Caches de shaders da GPU
+Thumbnail cache	Caché de miniaturas	Cache de miniaturas
+Recycle Bin	Papelera	Lixeira
+Stretched res on / off	Resolución estirada sí / no	Resolução esticada liga / desliga
+Auto Game Mode on / off	Modo juego automático sí / no	Modo jogo automático liga / desliga
+FPS overlay on / off	Overlay de FPS sí / no	Overlay de FPS liga / desliga
+Spotify play / pause	Spotify: reproducir / pausa	Spotify: tocar / pausar
+Spotify next song	Spotify: siguiente	Spotify: próxima
+Spotify previous song	Spotify: anterior	Spotify: anterior
+Open / hide Hype Tweaks	Abrir / ocultar Hype Tweaks	Abrir / ocultar Hype Tweaks
+Auto clicker on / off	Autoclicker sí / no	Autoclicker liga / desliga
+Anti-AFK on / off	Anti-AFK sí / no	Anti-AFK liga / desliga
+Play / stop macro	Reproducir / parar macro	Reproduzir / parar macro
+Record macro start / stop	Grabar macro empezar / parar	Gravar macro iniciar / parar
+Crosshair on / off	Mira sí / no	Mira liga / desliga
+Mute / unmute microphone	Silenciar / activar micrófono	Silenciar / ativar microfone
+Black	Negro	Preto
+Gray	Gris	Cinza
+Picture	Imagen	Imagem
+Matrix rain	Lluvia Matrix	Chuva Matrix
+Sample	Muestra	Amostra
+This is how your pages look.	Así se ven tus páginas.	Assim ficam suas páginas.
+A tweak	Un ajuste	Um ajuste
+What it does, in plain words.	Qué hace, en palabras simples.	O que faz, em palavras simples.
+Accent text	Texto de color	Texto colorido
+Picked	Elegido	Escolhido
+Tabs	Pestañas	Abas
+Top	Arriba	Topo
+Bottom	Abajo	Base
+Icons only	Solo iconos	Só ícones
+Nothing.	Nada.	Nada.
+Small	Pequeño	Pequeno
+Large	Grande	Grande
+No saved configs yet	Aún no hay configs guardadas	Nenhuma config salva ainda
+Best for this PC	Lo mejor para este PC	Melhor para este PC
+Use this profile	Usar este perfil	Usar este perfil
+Most games	La mayoría de juegos	A maioria dos jogos
+Plugged-in laptops	Portátiles con cable	Notebooks na tomada
+OBS, Discord, big downloads	OBS, Discord, descargas grandes	OBS, Discord, downloads grandes
+Undo profiles	Deshacer perfiles	Desfazer perfis
+Active	Activo	Ativo
+Applied	Aplicado	Aplicado
+Normal resolution	Resolución normal	Resolução normal
+Undone	Deshecho	Desfeito
+BEST PICK	MEJOR OPCIÓN	MELHOR OPÇÃO
+Install	Instalar	Instalar
+Website	Web	Site
+Game launchers	Launchers de juegos	Launchers de jogos
+Recording & streaming	Grabación y streaming	Gravação e streaming
+Performance & monitoring	Rendimiento y monitoreo	Desempenho e monitoramento
+Everyday tools	Herramientas de diario	Ferramentas do dia a dia
+Auto clicker is off	El autoclicker está apagado	O autoclicker está desligado
+Middle	Central	Do meio
+Anti-AFK is off	El anti-AFK está apagado	O anti-AFK está desligado
+Move the mouse a little	Mover un poco el ratón	Mover o mouse um pouco
+Jump (Space)	Saltar (Espacio)	Pular (Espaço)
+Step forward and back (W, S)	Paso adelante y atrás (W, S)	Passo para frente e para trás (W, S)
+Record new	Grabar nueva	Gravar nova
+Once	Una vez	Uma vez
+5 times	5 veces	5 vezes
+10 times	10 veces	10 vezes
+Loop until stopped	Repetir hasta parar	Repetir até parar
+Top left	Arriba izquierda	Topo esquerda
+Top right	Arriba derecha	Topo direita
+Bottom left	Abajo izquierda	Base esquerda
+Bottom right	Abajo derecha	Base direita
+Temps	Temperaturas	Temperaturas
+Spotify song	Canción de Spotify	Música do Spotify
+No tests yet	Aún no hay pruebas	Nenhum teste ainda
+Off	Apagado	Desligado
+1 hour	1 hora	1 hora
+2 hours	2 horas	2 horas
+MAIN	PRINCIPAL	PRINCIPAL
+Native resolution	Resolución nativa	Resolução nativa
+Highest available	La más alta disponible	A mais alta disponível
+MADE	FABRICADO	FABRICADO
+TEMPERATURE	TEMPERATURA	TEMPERATURA
+LOAD	CARGA	CARGA
+POWER	CONSUMO	CONSUMO
+CORE CLOCK	RELOJ DEL NÚCLEO	CLOCK DO NÚCLEO
+MEMORY CLOCK	RELOJ DE MEMORIA	CLOCK DA MEMÓRIA
+FAN	VENTILADOR	VENTOINHA
+PCIE LINK	ENLACE PCIE	LINK PCIE
+OLED look	Estilo OLED	Visual OLED
+Vivid	Vivo	Vivo
+Competitive	Competitivo	Competitivo
+Cinematic	Cine	Cinema
+Night (warm)	Noche (cálido)	Noite (quente)
+SPOTIFY IS NOT OPEN	SPOTIFY NO ESTÁ ABIERTO	O SPOTIFY NÃO ESTÁ ABERTO
+Open Spotify to control it here	Abre Spotify para controlarlo aquí	Abra o Spotify para controlar aqui
+System sounds	Sonidos del sistema	Sons do sistema
+How do you sound?	¿Cómo suenas?	Como está seu som?
+Flat	Plano	Plano
+Footsteps (FPS)	Pasos (FPS)	Passos (FPS)
+Bass boost	Más graves	Mais graves
+Voice / chat	Voz / chat	Voz / chat
+Music	Música	Música
+Small gap	Hueco pequeño	Vão pequeno
+Classic cross	Cruz clásica	Cruz clássica
+Wide	Ancha	Larga
+Dot	Punto	Ponto
+Circle	Círculo	Círculo
+T shape	Forma de T	Forma de T
+Cross	Cruz	Cruz
+Cross with gap	Cruz con hueco	Cruz com vão
+Thickness	Grosor	Espessura
+Gap	Hueco	Vão
+Black outline	Borde negro	Contorno preto
+Opacity (%)	Opacidad (%)	Opacidade (%)
+Green	Verde	Verde
+Red	Rojo	Vermelho
+Cyan	Cian	Ciano
+White	Blanco	Branco
+Network	Red	Rede
+Tweaks	Ajustes	Ajustes
+Refresh rate	Frecuencia	Taxa de atualização
+Get it	Conseguir	Pegar
+Open the timer	Abrir el temporizador	Abrir o timer
+Time for a break	Hora de un descanso	Hora de uma pausa
+Your week	Tu semana	Sua semana
+The PC turns off soon	El PC se apaga pronto	O PC vai desligar logo
+Turns the PC off after this time, also when Hype Tweaks is closed. Open apps are closed without asking, so save your work.	Apaga el PC tras este tiempo, también con Hype Tweaks cerrado. Las apps abiertas se cierran sin preguntar, así que guarda tu trabajo.	Desliga o PC depois deste tempo, mesmo com o Hype Tweaks fechado. Os apps abertos fecham sem perguntar, então salve seu trabalho.
+Epic has no free game right now.	Epic no tiene juegos gratis ahora mismo.	A Epic não tem jogo grátis agora.
+Epic did not answer. It tries again by itself.	Epic no respondió. Se vuelve a intentar solo.	A Epic não respondeu. Tenta de novo sozinho.
+Once a week: how long you played, your top game and the highest temperatures. Play something with Hype Tweaks open and it shows up here.	Una vez por semana: cuánto jugaste, tu juego favorito y las temperaturas más altas. Juega con Hype Tweaks abierto y saldrá aquí.	Uma vez por semana: quanto você jogou, seu jogo principal e as maiores temperaturas. Jogue com o Hype Tweaks aberto e aparece aqui.
+Darkens every screen except the one with your game, and clears them when you close it. You can still click through.	Oscurece todas las pantallas menos la del juego y las aclara al cerrarlo. Los clics siguen pasando.	Escurece todas as telas menos a do jogo e volta ao normal ao fechar. Os cliques continuam passando.
+Darkens every screen except the one with your game. Only one screen is connected right now, so nothing happens yet.	Oscurece todas las pantallas menos la del juego. Ahora solo hay una conectada, así que aún no pasa nada.	Escurece todas as telas menos a do jogo. Agora só há uma conectada, então nada acontece ainda.
+Nothing recorded yet. The first point comes after 5 minutes with Hype Tweaks open (the tray is fine).	Aún no hay datos. El primer punto llega tras 5 minutos con Hype Tweaks abierto (vale la bandeja).	Nada registrado ainda. O primeiro ponto vem após 5 minutos com o Hype Tweaks aberto (na bandeja serve).
+Change the language?	¿Cambiar el idioma?	Trocar o idioma?
+Hype Tweaks restarts to switch.	Hype Tweaks se reinicia para cambiar.	O Hype Tweaks reinicia para trocar.
+On	Activado	Ligado
+Save	Guardar	Salvar
+Yes	Sí	Sim
+No	No	Não
+'@
+$Langs = [ordered]@{ '' = 'English'; es = "Espa$([char]0xF1)ol"; pt = "Portugu$([char]0xEA)s" }
+function Read-Lang([string]$To) {   # English -> translation
+    $col = @{ es = 1; pt = 2 }[$To]; $m = New-Object 'Collections.Generic.Dictionary[string,string]'; if (-not $col) { return $m }   # a plain @{} would mix up Overview and OVERVIEW
+    foreach ($line in ($LangTable -split '\r?\n')) { $p = $line -split "`t"; if ($p.Count -eq 3) { $m[$p[0]] = $p[$col] } }
+    $m
+}
+$script:LangNow = if ($Langs.Contains("$($AppSettings.Lang)") -and -not $SelfTest -and -not $ScreenshotDir) { "$($AppSettings.Lang)" } else { '' }
+if ($script:LangNow) { $m = Read-Lang $script:LangNow; foreach ($k in $m.Keys) { [HT.Live]::Map[$k] = $m[$k] } }
+if ($script:LangNow -or [HT.Theme]::Tint) { [HT.Live]::Start($ui.Root) }
+
 # names for screen readers: controls that show only an icon, a switch or a slider
 $AxNames = @{ BtnMin = 'Minimize'; BtnFull = 'Fullscreen'; BtnBell = 'Notifications'; BtnClose = 'Close to tray'; TxtSearch = 'Search all tweaks and pages'; BtnOptimize = 'Optimize Now'; BtnDashCustom = 'Customize dashboard'
     BtnSpShuffle = 'Shuffle'; BtnSpPrev = 'Previous song'; BtnSpPlay = 'Play or pause'; BtnSpNext = 'Next song'; BtnSpRepeat = 'Repeat'; SlSpPos = 'Song position'; SlSpVol = 'Spotify volume'
@@ -5279,8 +6711,10 @@ $AxNames = @{ BtnMin = 'Minimize'; BtnFull = 'Fullscreen'; BtnBell = 'Notificati
     SlBoost = 'Volume booster'; SlOcPl = 'Graphics card power limit'; SlDz = 'Deadzone check'; SlRumble = 'Vibration strength'; SlCurve = 'Stick curve'; SlAntiDz = 'Anti-deadzone'; SlOuterDz = 'Outer deadzone'; SlTrigDz = 'Trigger deadzone'; SlTrigCurve = 'Trigger curve' }
 $AxNames.MicBar = 'Microphone level'; $AxNames.BigBusy = 'Scan progress'
 $AxNames.SwCross = 'Show the crosshair'; $AxNames.SwCrossGame = 'Show the crosshair only while a game runs'; $AxNames.TxtCrossHex = 'Crosshair color as a hex code'; $AxNames.AimPad = 'Test area'
+$AxNames.SwAwake = 'Keep the PC awake'; $AxNames.SwRecap = 'Weekly recap'; $AxNames.SwFree = 'Free games alert'; $AxNames.SwMicMute = 'Mute the microphone everywhere'; $AxNames.SwDim = 'Dim the other screens while you play'; $AxNames.SlDim = 'Darkness'
+$AxNames.BtnLookBase = 'Pick the back color'; $AxNames.BtnLookInk = 'Pick the text color'; $AxNames.BtnLookBaseNo = 'Normal back color'; $AxNames.BtnLookInkNo = 'Normal text color'
 $AxNames.BtnModeSimple = 'Simple mode'; $AxNames.BtnModeFull = 'All pages mode'; $AxNames.SlBgDim = 'How much the background picture is darkened'
-foreach ($k in $AxNames.Keys) { [Windows.Automation.AutomationProperties]::SetName($ui[$k], $AxNames[$k]) }
+foreach ($k in $AxNames.Keys) { [Windows.Automation.AutomationProperties]::SetName($ui[$k], [HT.Live]::Of($AxNames[$k])) }
 
 $TagColors = @{ Recommended = '#2A2A2F', '#F2F2F4'; Active = '#C81E3A', '#FFFFFF'; Advanced = '#3A2A12', '#FFB648'; Restart = '#232327', '#D6D6DC'; 'Sign out' = '#232327', '#D6D6DC'; 'Best for this PC' = '#123326', '#3DDC97'; Default = '#1E1E22', '#A0A0A8' }
 # drops control characters XML forbids: some installers leave a hidden NUL at the end of their name (Roblox does)
@@ -5411,14 +6845,14 @@ function Update-Search([string]$Q) {
     }
     $hits = 0; $like = "*$([WildcardPattern]::Escape($Q))*"
     foreach ($c in $Cards) {
-        if ($c.T.Title -like $like -or $c.T.Desc -like $like) { [void]$ui.SearchList.Children.Add($c.Card); $hits++ }
+        if ($c.T.Title -like $like -or $c.T.Desc -like $like -or ($script:LangNow -and ([HT.Live]::Of($c.T.Title) -like $like -or [HT.Live]::Of($c.T.Desc) -like $like))) { [void]$ui.SearchList.Children.Add($c.Card); $hits++ }
         else { [void]$ui["List$($c.T.Cat)"].Children.Add($c.Card) }
     }
-    $pg = @($Pages.Keys | Where-Object { "$($ui[$_].Content)" -like $like -or "$($PageWords[$_])" -like $like -or "$($NavReal[$_])" -like $like } | Sort-Object { "$($ui[$_].Content)" })
+    $pg = @($Pages.Keys | Where-Object { "$($ui[$_].Content)" -like $like -or "$($PageWords[$_])" -like $like -or "$($NavReal[$_])" -like $like -or [HT.Live]::Of("$($ui[$_].Content)") -like $like } | Sort-Object { "$($ui[$_].Content)" })
     if ($pg) {
         $wp = New-Object Windows.Controls.WrapPanel; $wp.Margin = '0,0,0,10'
         foreach ($n in $pg) {
-            $b = New-Object Windows.Controls.Button; $b.Content = "Open $($ui[$n].Content)"; $b.Tag = $n; $b.Style = $Window.FindResource('Ghost'); $b.Margin = '0,0,8,8'
+            $b = New-Object Windows.Controls.Button; $b.Content = "$([HT.Live]::Of('Open')) $([HT.Live]::Of("$($ui[$n].Content)"))"; $b.Tag = $n; $b.Style = $Window.FindResource('Ghost'); $b.Margin = '0,0,8,8'
             $b.Add_Click({ $n = $this.Tag; $ui.TxtSearch.Text = ''; $ui[$n].IsChecked = $true }); [void]$wp.Children.Add($b)
         }
         $ui.SearchList.Children.Insert(0, $wp)
@@ -5994,7 +7428,7 @@ $LiveTimer.Add_Tick({
         $ui.TxtRamSub.Text = '{0:N1} GB of {1:N0} GB in use' -f ($used / 1GB), ($tot / 1GB)
         Update-Sensors $cpu (100 * $used / $tot) $ui.TxtRamSub.Text
         Update-MonExtra
-        Test-Alerts
+        Test-Alerts; Test-Timers
 
         if ($script:PingTask -and $script:PingTask.IsCompleted) {
             Test-NetAlert (-not $script:PingTask.IsFaulted -and $script:PingTask.Result.Status -eq 'Success')
@@ -7245,8 +8679,8 @@ function Start-Keep([string]$Kind, [scriptblock]$Revert, [scriptblock]$Save) {
 }
 function Stop-Keep([bool]$Keep) {
     if (-not $script:Keep) { return }
-    $k = $script:Keep; $script:Keep = $null; $KeepTimer.Stop(); $ui.KeepBar.Visibility = 'Collapsed'; Remove-Item $ColorPause -ErrorAction SilentlyContinue
-    if ($Keep) { Set-Status 'Kept.'; & $k.Save } else { & $k.Revert; Set-Status 'Changed back.' }
+    $k = $script:Keep; $script:Keep = $null; $KeepTimer.Stop(); $ui.KeepBar.Visibility = 'Collapsed'
+    try { if ($Keep) { Set-Status 'Kept.'; & $k.Save } else { & $k.Revert; Set-Status 'Changed back.' } } finally { Remove-Item $ColorPause -ErrorAction SilentlyContinue }   # last, so the color helper never sees the old file
 }
 $KeepTimer.Add_Tick({ $script:KeepLeft--; if ($script:KeepLeft -le 0) { Stop-Keep $false } else { Update-KeepBar; if ($script:Keep.Kind -eq 'color') { try { Set-Content $ColorPause '' } catch { } } } })
 $ui.BtnKeep.Add_Click({ Stop-Keep $true })
@@ -7259,15 +8693,18 @@ $ColorSave = {
     Update-ColorKeeper
     Set-Status $(if (Test-ColorDefault $script:ColorKept) { 'Colors back to default.' } else { 'Kept. These colors now stay on, even after a restart or a game, until you change them here.' })
 }
+# the samples are set here, not in the window text: a theme recolors that, and you would judge your screen by wrong colors
+foreach ($x in @($ui.PvGray, '#000000 #1A1A1A #333333 #4D4D4D #666666 #808080 #999999 #B3B3B3 #CCCCCC #E6E6E6 #FFFFFF'), @($ui.PvDark, '#000000 #060606 #0C0C0C #131313 #1A1A1A #222222')) { $h = -split $x[1]; for ($i = 0; $i -lt $h.Count; $i++) { $x[0].Children[$i].Fill = $h[$i] } }
+$ui.PvEnemy.Background = '#C81E3A'
 foreach ($n in $ColorSliders.Values) {
-    $ui[$n].Add_ValueChanged({ if ($script:ColorLoading) { return }; Update-ColorLabels; Set-ScreenColor (Get-ColorUi); Start-Keep 'color' $ColorRevert $ColorSave })
+    $ui[$n].Add_ValueChanged({ if ($script:ColorLoading) { return }; Update-ColorLabels; Start-Keep 'color' $ColorRevert $ColorSave; Set-ScreenColor (Get-ColorUi) })
 }
 foreach ($k in $ColorPresets.Keys) {
     $b = New-Object Windows.Controls.Button; $b.Style = $Window.FindResource('Ghost'); $b.Content = $k; $b.Tag = $k; $b.Margin = '0,0,8,8'
-    $b.Add_Click({ $c = $ColorPresets[$this.Tag]; Set-ColorUi $c; Set-ScreenColor $c; Start-Keep 'color' $ColorRevert $ColorSave; Set-Status "Previewing $($this.Tag). Click Keep to keep it." })
+    $b.Add_Click({ $c = $ColorPresets[$this.Tag]; Set-ColorUi $c; Start-Keep 'color' $ColorRevert $ColorSave; Set-ScreenColor $c; Set-Status "Previewing $($this.Tag). Click Keep to keep it." })
     [void]$ui.PresetPanel.Children.Add($b)
 }
-$ui.BtnOled.Add_Click({ $c = $ColorPresets['OLED look']; Set-ColorUi $c; Set-ScreenColor $c; Start-Keep 'color' $ColorRevert $ColorSave; Set-Status 'Previewing the OLED look. Click Keep to keep it.' })
+$ui.BtnOled.Add_Click({ $c = $ColorPresets['OLED look']; Set-ColorUi $c; Start-Keep 'color' $ColorRevert $ColorSave; Set-ScreenColor $c; Set-Status 'Previewing the OLED look. Click Keep to keep it.' })
 $DarkKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
 $ui.SwDarkMode.IsChecked = (Get-ItemProperty $DarkKey -ErrorAction SilentlyContinue).AppsUseLightTheme -eq 0
 $ui.SwDarkMode.Add_Click({
@@ -8619,6 +10056,23 @@ $ui.BtnLibScan.Add_Click({ Start-LibScan -Deep })
 # ---------------------------------------------------------------- game watcher: auto game mode, stretched res per game, playtime
 $PlayFile = Join-Path $DataDir 'playtime.json'
 $Play = @{}; if (Test-Path $PlayFile) { try { (Get-Content $PlayFile -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $Play[$_.Name] = $_.Value } } catch { } }
+# the last days, for the weekly recap: 'yyyy-MM-dd|game' = seconds, 'yyyy-MM-dd|*cpu' and '|*gpu' = the hottest while playing
+$DayFile = Join-Path $DataDir 'playdays.json'
+$PlayDays = @{}; if (Test-Path $DayFile) { try { (Get-Content $DayFile -Raw -Encoding UTF8 | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $PlayDays[$_.Name] = [double]$_.Value } } catch { } }
+function Add-PlayDay([string]$Name, [double]$Sec, [double]$Cpu, [double]$Gpu) {
+    $d = (Get-Date).ToString('yyyy-MM-dd'); $PlayDays["$d|$Name"] += $Sec
+    foreach ($x in @('cpu', $Cpu), @('gpu', $Gpu)) { if ($x[1] -gt 0) { $PlayDays["$d|*$($x[0])"] = [math]::Max([double]$PlayDays["$d|*$($x[0])"], $x[1]) } }
+    $old = (Get-Date).AddDays(-14).ToString('yyyy-MM-dd'); foreach ($k in @($PlayDays.Keys | Where-Object { [string]::CompareOrdinal($_, $old) -lt 0 })) { $PlayDays.Remove($k) }
+    try { $PlayDays | ConvertTo-Json | Set-Content $DayFile -Encoding UTF8 } catch { }
+}
+function Get-Recap {   # the last 7 days in one line; nothing when nothing was played
+    $from = (Get-Date).AddDays(-6).ToString('yyyy-MM-dd'); $g = @{}; $hot = @{}
+    foreach ($k in $PlayDays.Keys) { if ([string]::CompareOrdinal($k, $from) -lt 0) { continue }; $n = $k.Substring(11); if ($n -in '*cpu', '*gpu') { $hot[$n] = [math]::Max([double]$hot[$n], $PlayDays[$k]) } else { $g[$n] += $PlayDays[$k] } }
+    $sum = ($g.Values | Measure-Object -Sum).Sum; if ($sum -lt 60) { return }
+    $top = $g.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1
+    $t = @($(if ($hot['*cpu']) { "CPU $([int]$hot['*cpu'])$Deg" }), $(if ($hot['*gpu']) { "graphics card $([int]$hot['*gpu'])$Deg" })) | Where-Object { $_ }
+    "You played $(Format-Play $sum) in the last 7 days, $(if ($g.Count -gt 1) { "mostly $($top.Key) ($(Format-Play $top.Value))" } else { "all of it $($top.Key)" }).$(if ($t) { " Hottest while playing: $($t -join ', ')." })"
+}
 function Add-Playtime([string]$Name, [double]$Sec) {
     $o = $Play[$Name]; $Play[$Name] = [pscustomobject]@{ Sec = [double]$(if ($o) { $o.Sec } else { 0 }) + $Sec; Last = (Get-Date).ToString('o') }
     try { New-Item $DataDir -ItemType Directory -Force | Out-Null; $Play | ConvertTo-Json -Depth 3 | Set-Content $PlayFile -Encoding UTF8 } catch { }
@@ -8670,6 +10124,7 @@ function Format-SessionPing($Pings, [int]$Lost) {   # ", ping 32 ms avg, 3 spike
 function Stop-GameSession {
     $s = $script:GameNow; if (-not $s) { return }; $script:GameNow = $null
     Set-SpDuck $false
+    if (-not $s.Pending) { Add-PlayDay $s.Name ((Get-Date) - $s.Saved).TotalSeconds $s.MaxCpu $s.MaxGpu }
     Add-Playtime $s.Name ((Get-Date) - $s.Saved).TotalSeconds
     Undo-GameSet $s.Undo
     if ($s.Svc) { Invoke-Bg { param($n) Start-Service $n -ErrorAction SilentlyContinue } $s.Svc { } }
@@ -8695,8 +10150,8 @@ $GameTimer.Add_Tick({
     elseif ($s -and $running -ne $s.Name) { Stop-GameSession; if ($running) { Start-GameSession $running } }
     elseif ($s) {
         $s.MaxCpu = [math]::Max($s.MaxCpu, [double]"0$($Sensors.CpuTemp)"); $s.MaxGpu = [math]::Max($s.MaxGpu, [double]"0$($Sensors.GpuTemp)")
-        Add-LagSample $s; Update-GameSet $s $runId
-        if ((++$s.Tick % 20) -eq 0) { Add-Playtime $s.Name ((Get-Date) - $s.Saved).TotalSeconds; $s.Saved = Get-Date }   # once a minute, so a crash loses little
+        Add-LagSample $s; Update-GameSet $s $runId; $s.Pid = $runId
+        if ((++$s.Tick % 20) -eq 0) { Add-PlayDay $s.Name ((Get-Date) - $s.Saved).TotalSeconds $s.MaxCpu $s.MaxGpu; Add-Playtime $s.Name ((Get-Date) - $s.Saved).TotalSeconds; $s.Saved = Get-Date }   # once a minute, so a crash loses little
     }
 })
 $Window.Add_Closed({ $GameTimer.Stop(); Stop-GameSession })
@@ -9505,8 +10960,8 @@ function Update-NavHidden {   # hidden pages; folded groups in a sidebar; with t
         $c.Visibility = if ($hid) { 'Collapsed' } elseif ($tabs) { if ($sec -eq $script:TabGroup) { 'Visible' } else { 'Collapsed' } } elseif (-not $bar -and $sec -in $fold -and -not $c.IsChecked) { 'Collapsed' } else { 'Visible' }
     }
     foreach ($r in $ui.Rail.Children) { $r.IsChecked = $r.Uid -eq $script:TabGroup; $r.Visibility = if ($live[$r.Uid]) { 'Visible' } else { 'Collapsed' } }
-    $ui.RunGroup.Text = "$($RailNames[$script:TabGroup])"
-    if ($script:Simple -and $open) { $ui.RunGroup.Text = "$($open.Content)" }
+    $ui.RunGroup.Text = [HT.Live]::Of("$($RailNames[$script:TabGroup])")
+    if ($script:Simple -and $open) { $ui.RunGroup.Text = [HT.Live]::Of("$($open.Content)") }
     if ($open -and $tabs) { $open.BringIntoView() }
 }
 function Set-NavHeading($T, [bool]$Folded) {   # "v GROUP" or "> GROUP"; the group name stays in Tag, which the saved order uses
@@ -9533,7 +10988,7 @@ function Show-Customize {
     $ui.BtnShowPages.IsEnabled = [bool]$h
     Show-Look
 }
-$ui.SwFx.Add_Click({ Set-AppSetting 'Fx' ([bool]$ui.SwFx.IsChecked) })
+$ui.SwFx.Add_Click({ Set-AppSetting 'Fx' ([bool]$ui.SwFx.IsChecked); if ($ui.Rain) { $ui.Rain.Still = -not $ui.SwFx.IsChecked } })
 $ui.TxtHex.Add_TextChanged({ $f = Get-AccentFamily $ui.TxtHex.Text.Trim(); if ($f) { $ui.HexPreview.Background = [Windows.Media.BrushConverter]::new().ConvertFromString("#$($f[0])") } })
 function Set-OwnAccent([string]$Hex) {
     $f = Get-AccentFamily $Hex.Trim(); if (-not $f) { Set-Status 'Enter a color as 6 hex digits, like #00E5FF.' $true; return }
@@ -9541,20 +10996,23 @@ function Set-OwnAccent([string]$Hex) {
     if ($f[0] -ne ($Hex.Trim() -replace '^#')) { Set-Status "That color is too dark to see on black, so a lighter one is used: #$($f[0])." }
 }
 $ui.BtnHex.Add_Click({ Set-OwnAccent $ui.TxtHex.Text })
-$ui.BtnColorPick.Add_Click({
+function Select-Color([string]$Now) {   # '#RRGGBB', or nothing when cancelled
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-    $d = New-Object System.Windows.Forms.ColorDialog; $d.FullOpen = $true; $f = Get-AccentFamily $ui.TxtHex.Text.Trim(); if ($f) { $d.Color = [Drawing.ColorTranslator]::FromHtml("#$($f[0])") }
-    if ($d.ShowDialog() -eq 'OK') { Set-OwnAccent ('{0:X2}{1:X2}{2:X2}' -f $d.Color.R, $d.Color.G, $d.Color.B) }; $d.Dispose()
-})
+    $d = New-Object System.Windows.Forms.ColorDialog; $d.FullOpen = $true; if ($Now -match '^#[0-9A-Fa-f]{6}$') { $d.Color = [Drawing.ColorTranslator]::FromHtml($Now) }
+    if ($d.ShowDialog() -eq 'OK') { '#{0:X2}{1:X2}{2:X2}' -f $d.Color.R, $d.Color.G, $d.Color.B }; $d.Dispose()
+}
+$ui.BtnColorPick.Add_Click({ $f = Get-AccentFamily $ui.TxtHex.Text.Trim(); $c = Select-Color "#$(if ($f) { $f[0] })"; if ($c) { Set-OwnAccent $c } })
 $ui.BtnStartPageReset.Add_Click({ Set-AppSetting 'StartPage' $null; Show-Customize; Set-Status 'Start page back to normal.' })
 $ui.BtnShowPages.Add_Click({ Set-AppSetting 'HiddenPages' @(); Update-NavHidden; Show-Customize; Set-Status 'Every page is back in the menu.' })
 
 # the look: saved at once, shown in the sample, used by the whole app after a restart (all XAML gets its colors when it is built)
-$LookReady = [ordered]@{ 'Hype red' = @{ }; 'Carbon' = @{ Accent = 'Orange'; LookBg = 'Gray'; LookCorners = 'Square' }; 'Ice' = @{ Accent = 'Cyan'; LookCorners = 'Round' }; 'Toxic' = @{ Accent = 'Green'; LookCorners = 'Square'; LookCards = 'Compact' }; 'Grape' = @{ Accent = 'Purple'; LookBg = 'Gray'; LookCorners = 'Round' } }
-function Get-LookCode($L) { 'HTL1-' + ((@($L.Values) -replace '[# ]') -join '-') }
+$LookReady = [ordered]@{ 'Hype red' = @{ }; 'Carbon' = @{ Accent = 'Orange'; LookBg = 'Gray'; LookCorners = 'Square' }; 'Ice' = @{ Accent = 'Cyan'; LookCorners = 'Round' }; 'Toxic' = @{ Accent = 'Green'; LookCorners = 'Square'; LookCards = 'Compact' }; 'Grape' = @{ Accent = 'Purple'; LookBg = 'Gray'; LookCorners = 'Round' }
+    'Matrix' = @{ Accent = '#00FF41'; LookBg = 'Rain'; LookCorners = 'Square'; LookFont = 'Consolas'; LookBase = '#020A04'; LookInk = '#8CFFA6' }; 'Cyberpunk' = @{ Accent = '#FF2BD6'; LookCorners = 'Square'; LookBase = '#0B0620'; LookInk = '#7DF9FF' }
+    'Ocean' = @{ Accent = 'Cyan'; LookCorners = 'Round'; LookBase = '#04141F'; LookInk = '#CBEBFF' }; 'Sunset' = @{ Accent = 'Orange'; LookCorners = 'Round'; LookBase = '#1A0A16'; LookInk = '#FFE0CC' } }
+function Get-LookCode($L) { 'HTL1-' + ((@($L.Values) -replace '[# ]') -join '-') -replace '-Default-Default$' }   # without own colors the code stays readable for older versions
 function Read-LookCode([string]$Code) {
-    $p = @("$Code".Trim() -split '-'); if ($p.Count -ne 7 -or $p[0] -ne 'HTL1' -or $Code.Length -gt 120) { throw 'That is not a look code (they start with HTL1-).' }
-    $s = @{ Accent = $p[1]; LookBg = $p[2]; LookCorners = $p[3]; LookCards = $p[4]; LookFont = @($LookSets.LookFont | Where-Object { ($_ -replace ' ') -eq $p[5] })[0]; LookText = $p[6] }
+    $p = @("$Code".Trim() -split '-'); if ($p.Count -notin 7, 9 -or $p[0] -ne 'HTL1' -or $Code.Length -gt 120) { throw 'That is not a look code (they start with HTL1-).' }
+    $s = @{ Accent = $p[1]; LookBg = $p[2]; LookCorners = $p[3]; LookCards = $p[4]; LookFont = @($LookSets.LookFont | Where-Object { ($_ -replace ' ') -eq $p[5] })[0]; LookText = $p[6]; LookBase = $p[7]; LookInk = $p[8] }
     $l = Get-Look $s; if ((Get-LookCode $l) -ne "$Code".Trim()) { throw 'The look code is damaged or from a newer version. Copy all of it.' }
     $l
 }
@@ -9588,7 +11046,7 @@ function Show-LookPills([string]$Key, $Row) {
     $cur = (Get-Look $AppSettings)[$Key]; $Row.Children.Clear()
     foreach ($v in $LookSets[$Key]) {
         if ($Key -eq 'LookFont' -and $v -ne 'Default' -and -not (Test-FontHere $v)) { continue }
-        $b = New-Pill $v ($v -eq $cur) @($Key, $v) { if ($this.Tag[1] -eq 'Picture' -and -not (Test-Path (Get-BgFile)) -and -not (Select-BgPicture)) { return }; Set-AppSetting $this.Tag[0] $this.Tag[1]; Show-Customize }
+        $b = New-Pill $(if ($v -eq 'Rain') { 'Matrix rain' } else { $v }) ($v -eq $cur) @($Key, $v) { if ($this.Tag[1] -eq 'Picture' -and -not (Test-Path (Get-BgFile)) -and -not (Select-BgPicture)) { return }; Set-AppSetting $this.Tag[0] $this.Tag[1]; Show-Customize }
         $b.Margin = '0,0,6,6'; if ($Key -eq 'LookFont' -and $v -ne 'Default') { $b.FontFamily = $v }; [void]$Row.Children.Add($b)
     }
 }
@@ -9598,7 +11056,14 @@ function Select-BgPicture {   # $true when a picture was picked and saved
     if (-not $d.ShowDialog($Window)) { return $false }
     try { Import-BgPicture $d.FileName; $script:BgNew = $true; $true } catch { Set-Status $_.Exception.Message $true; $false }
 }
+function New-Rain($L, [bool]$Still) { $f = if ($Accents[$L.Accent]) { $Accents[$L.Accent] } else { Get-AccentFamily $L.Accent }; New-Object HT.Rain ([Windows.Media.ColorConverter]::ConvertFromString("#$(if ($f) { $f[0] } else { 'FF2E4A' })")), $Still }
+foreach ($k in 'LookBase', 'LookInk') {
+    $ui["Btn$k"].Tag = $k; $ui["Btn$($k)No"].Tag = $k
+    $ui["Btn$k"].Add_Click({ $c = Select-Color "$($AppSettings[$this.Tag])"; if ($c) { Set-AppSetting $this.Tag $c; $got = (Get-Look $AppSettings)[$this.Tag]; Set-AppSetting $this.Tag $got; Show-Customize; if ($got -ne $c) { Set-Status "Changed a little so text stays easy to read: $got." } } })
+    $ui["Btn$($k)No"].Add_Click({ Set-AppSetting $this.Tag $null; Show-Customize })
+}
 function Show-Look {
+    foreach ($k in 'LookBase', 'LookInk') { $c = (Get-Look $AppSettings)[$k]; $ui["Prev$k"].Background = [Windows.Media.BrushConverter]::new().ConvertFromString($(if ($c -ne 'Default') { $c } elseif ($k -eq 'LookBase') { '#000000' } else { '#FFFFFF' })); $ui["Btn$($k)No"].IsEnabled = $c -ne 'Default' }
     $l = Get-Look $AppSettings; $code = Get-LookCode $l
     foreach ($k in $LookSets.Keys) { Show-LookPills $k $ui["$($k)Row"] }
     $ui.LookReady.Children.Clear(); $ui.LookMine.Children.Clear()
@@ -9625,7 +11090,7 @@ function Show-Look {
   <Border Background='#0F0F11' BorderBrush='#1B1B1F' BorderThickness='1' CornerRadius='10' Padding='20,16' Margin='0,0,0,10'><StackPanel Orientation='Horizontal'><Border Background='#C81E3A' CornerRadius='8' Padding='13,7'><TextBlock Text='Button' FontSize='13.5' FontWeight='SemiBold' Foreground='White'/></Border><Border Background='#2A1015' BorderBrush='#FF2E4A' BorderThickness='1' CornerRadius='8' Padding='13,7' Margin='8,0,0,0'><TextBlock Text='Picked' FontSize='13.5' FontWeight='SemiBold' Foreground='White'/></Border></StackPanel></Border>
  </StackPanel></Grid></Border>
 "@)
-        if ($pic) { $ui.LookSample.Content.FindName('Pic').Background = $pic }
+        if ($pic) { $ui.LookSample.Content.FindName('Pic').Background = $pic } elseif ($l.LookBg -eq 'Rain') { $ui.LookSample.Content.FindName('Pic').Child = New-Rain $l (-not (Test-Fx)) }
     } catch { $ui.LookSample.Content = $null } finally { Set-ThemeLook $LookNow }
     $ui.LookBar.Visibility = if ($code -ne (Get-LookCode $LookNow) -or ($pic -and ($script:BgNew -or $script:BgDim -ne $script:BgShown))) { 'Visible' } else { 'Collapsed' }
 }
@@ -10500,6 +11965,8 @@ $Pages.NavCrash = 'PageCrash'; $PageWords.NavCrash = 'crash blue screen bsod bug
 $PageWords.NavStorage += ' what is filling my drive biggest folders files treesize full'; $PageWords.NavAudio += ' microphone mic test record too quiet voice'
 $ui.NavCrash.Add_Checked({ if (-not $script:CrashShown) { $script:CrashShown = $true; Show-Crash } })
 $PageWords.NavCross = 'crosshair overlay reticle dot aim center share code'; $PageWords.NavAim = 'aim trainer reaction time test click speed targets accuracy mouse ms'
+$Pages.NavTime = 'PageTime'; $PageWords.NavTime = 'sleep timer shutdown shut down turn off pc later keep awake caffeine break reminder pause weekly recap playtime free games epic giveaway alert'
+$PageWords.NavMon += ' temperature history graph heat days'; $PageWords.NavAudio += ' mute mic hotkey swap switch output device headset speakers'; $PageWords.NavDisplay += ' second monitor dim dimmer darken other screens'; $PageWords.NavSettings += ' language idioma espanol spanish portuguese portugues matrix theme rain'
 $Pages.NavSaves = 'PageSaves'; $PageWords.NavSaves = 'game saves save backup restore progress savegame minecraft worlds cloud copy'
 $PageWords.NavSettings += ' menu layout sidebar pin rename icon font corners look preset simple mode'; $PageWords.NavLib += ' per game settings profile volume refresh rate colors'
 foreach ($n in $Pages.Keys) {
@@ -10521,10 +11988,10 @@ foreach ($n in $Pages.Keys) {
             'NavStart' { Show-Startup; Show-Boot } 'NavBoost' { Show-Boost } 'NavNet' { Show-Dns; Show-Mac } 'NavDebloat' { Show-Debloat }
             'NavClean' { Show-AutoClean; Show-Disk; if (-not $script:CleanScanned) { $script:CleanScanned = $true; Start-Clean $true } } 'NavBench' { Show-Bench (Read-Bench) } 'NavTools' { Update-DlInstalled } 'NavRecApps' { Show-RecApps; Update-DlInstalled } 'NavUninst' { Show-Uninst } 'NavFans' { Show-Fans; Update-DlInstalled } 'NavSettings' { Show-Settings; Show-Customize } 'NavDisplay' { Show-Display } 'NavPad' { $PadTimer.Start() } 'NavApps' { Show-Apps } 'NavInput' { Show-Timer }
             'NavProfiles' { Show-Profiles } 'NavColor' { Show-Color } 'NavSpotify' { Update-Spotify; Show-SpOptions; $SpTimer.Start() } 'NavAbout' { Show-About } 'NavMacro' { Show-Macro; $MacroTimer.Start() } 'NavTasks' { $Tasks.Refresh(); Update-TaskStats; $TaskTimer.Start() }
-            'NavMon' { if (-not $script:UpdChecked) { $script:UpdChecked = $true; Start-UpdateCheck } }
+            'NavMon' { Show-TempHist; if (-not $script:UpdChecked) { $script:UpdChecked = $true; Start-UpdateCheck } }
             'NavRec' { Show-Rec } 'NavMouse' { Show-Mouse; Show-Sens } 'NavKeys' { Show-FilterKeys } 'NavPerf' { Show-Fps }
-            'NavCross' { Show-Cross } 'NavAim' { Show-Aim }
-            'NavGpu' { Show-Gpu } 'NavAudio' { Show-Audio; Show-Mixer; Show-Eq } 'NavStorage' { if (-not $script:DiskShown) { $script:DiskShown = $true; Show-Storage } } 'NavSec' { if (-not $script:SecShown) { $script:SecShown = $true; Show-Security } }
+            'NavCross' { Show-Cross } 'NavAim' { Show-Aim } 'NavTime' { Show-Time } 'NavDisplay' { Show-Dim }
+            'NavGpu' { Show-Gpu } 'NavAudio' { Show-Audio; Show-Mixer; Show-Eq; Show-AudKeys } 'NavStorage' { if (-not $script:DiskShown) { $script:DiskShown = $true; Show-Storage } } 'NavSec' { if (-not $script:SecShown) { $script:SecShown = $true; Show-Security } }
             'NavLib' { if (-not $ScreenshotDir -and -not (Test-Path -LiteralPath $FoundFile)) { Start-LibScan -Deep } elseif ($null -eq $script:LibGames) { Start-LibScan } else { Show-Lib }; if (-not $script:CapsShown) { $script:CapsShown = $true; Start-CapScan } } 'NavFpsTool' { Show-FpsTool } 'NavHist' { Show-History } 'NavHwid' { if (-not $script:HwidItems) { Show-Hwid } } 'NavSpecs' { Show-Specs } 'NavStretch' { Show-Stretch } 'NavOc' { Show-Oc }
         }
     })
@@ -11275,6 +12742,7 @@ function Switch-Overlay { if ($script:Overlay) { Stop-Overlay } else { Start-Ove
 $HotkeyActs = [ordered]@{ '1' = 'Stretched res on / off'; '2' = 'Auto Game Mode on / off'; '3' = 'FPS overlay on / off'; '4' = 'Spotify play / pause'; '5' = 'Spotify next song'; '6' = 'Spotify previous song'; '7' = 'Open / hide Hype Tweaks'; '8' = 'Auto clicker on / off'; '9' = 'Anti-AFK on / off'; '10' = 'Play / stop macro'; '11' = 'Record macro start / stop' }   # string keys: [ordered][int] means position, not key
 $HotkeyDefault = @{ 1 = '3+83'; 2 = '3+71'; 3 = '3+79'; 4 = '3+80'; 5 = '3+190'; 6 = '3+188'; 7 = '3+72'; 8 = '3+67'; 9 = '3+65'; 10 = '3+77'; 11 = '3+82' }   # Ctrl+Alt+S, G, O, P, period, comma, H, C, A, M, R (not arrows: Intel graphics rotate the screen with Ctrl+Alt+arrows)
 $HotkeyActs['21'] = 'Crosshair on / off'; $HotkeyDefault[21] = '3+88'   # Ctrl+Alt+X
+$HotkeyActs['22'] = 'Mute / unmute microphone'; $HotkeyDefault[22] = '3+78'; $HotkeyActs['23'] = 'Swap headset and speakers'; $HotkeyDefault[23] = '3+68'   # Ctrl+Alt+N, D
 function Get-Hotkey([int]$Id) { $v = "$(Get-GameOpt 'HotkeyMap' "$Id")"; if ($v -notmatch '^\d+\+\d+$') { $v = $HotkeyDefault[$Id] }; $m, $k = $v -split '\+'; @([int]$m, [int]$k) }
 function Format-Hotkey([int]$Mods, [int]$Vk) {
     $k = "$([Windows.Input.KeyInterop]::KeyFromVirtualKey($Vk))" -replace '^D(\d)$', '$1' -replace '^NumPad', 'Num ' -replace '^Oem', ''
@@ -11318,6 +12786,7 @@ $Window.Add_PreviewKeyDown({
 })
 [HT.Hotkeys]::add_Pressed([Action[int]]{ param($id) try { $t = switch ($id) { 1 { Switch-Stretch } 2 { Switch-Gm } 3 { Switch-Overlay } 4 { Invoke-SpAction 'play' } 5 { Invoke-SpAction 'next' } 6 { Invoke-SpAction 'prev' } 7 { Switch-Window } 8 { Switch-Clicker (-not [HT.Input]::Clicking) 0 } 9 { Switch-Afk (-not [HT.Input]::Afk) } 10 { Switch-Macro } 11 { Switch-Record $false } }; if ($id -in 4..7) { if ($t) { Set-Status $t } } else { Show-Toast $t } } catch { Set-Status $_.Exception.Message $true } })
 [HT.Hotkeys]::add_Pressed([Action[int]]{ param($id) if ($id -eq 21) { try { Show-Toast (Switch-Cross) } catch { Set-Status $_.Exception.Message $true } } })
+[HT.Hotkeys]::add_Pressed([Action[int]]{ param($id) if ($id -in 22, 23) { try { Show-Toast $(if ($id -eq 22) { Switch-MicMute } else { Switch-AudioOut }) } catch { Set-Status $_.Exception.Message $true } } })
 $ui.SwHotkeys.IsChecked = $AppSettings.Hotkeys -ne $false; Show-Hotkeys
 $ui.SwHotkeys.Add_Click({ Set-AppSetting 'Hotkeys' ([bool]$ui.SwHotkeys.IsChecked); Set-Hotkeys ([bool]$ui.SwHotkeys.IsChecked) })
 
@@ -11378,7 +12847,7 @@ $Window.Add_Closed({ $DiscordTimer.Stop(); [HT.Discord]::Close() })
 $CloudKeys = 'Accent', 'Scale', 'TileSize', 'Fx', 'StretchGames', 'CustomGames', 'GmOn', 'GmPower', 'GmUpd', 'GmClose', 'GmCloseList', 'GmSum', 'GmGames', 'GmCloseFor', 'OvItems', 'HiddenPages', 'StartPage', 'Hotkeys', 'Discord', 'AutoUpdate', 'Restore', 'Confirm', 'Alerts'
 $CloudKeys += 'Cross'
 $CloudKeys += 'SaveKeep', 'SaveAuto'
-$CloudKeys += 'LookBg', 'LookDim', 'LookCorners', 'LookCards', 'LookFont', 'LookText', 'Looks', 'Dock', 'NavWidth', 'NavOrder', 'NavPins', 'NavNames', 'NavIcons', 'Simple', 'GamePlan', 'GameHz', 'GameColor', 'GameVol', 'GameAppVol'
+$CloudKeys += 'LookBg', 'LookDim', 'LookCorners', 'LookCards', 'LookFont', 'LookText', 'LookBase', 'LookInk', 'Looks', 'Lang', 'KeepAwake', 'BreakMin', 'RecapOff', 'FreeOff', 'DimOn', 'DimLevel', 'Dock', 'NavWidth', 'NavOrder', 'NavPins', 'NavNames', 'NavIcons', 'Simple', 'GamePlan', 'GameHz', 'GameColor', 'GameVol', 'GameAppVol'
 $CloudWork = {
     param($o)
     try {
@@ -12044,6 +13513,7 @@ $AboutInfo = [ordered]@{
 }
 $AboutInfo.NavCrash = 'Blue screens, sudden power-offs, driver and hardware errors and crashed games of the last 30 days, with the likely cause and what to do.'
 $AboutInfo.NavCross = 'Draws your own crosshair in the middle of the screen, with styles, colors, presets and share codes. Check your game''s rules before you use it.'
+$AboutInfo.NavTime = 'Turn the PC off in 30, 60 or 120 minutes, keep it awake, get break reminders and a weekly recap of what you played, and hear when Epic gives away a new game.'
 $AboutInfo.NavAim = 'A reaction test and an aim test that keep your results, so you can see if a mouse or tweak change helped.'
 $AboutInfo.NavSaves = 'Finds where your games keep their saves, makes dated backups (also by itself when a game closes) and puts them back when you need them.'
 $AboutInfo.NavLib += ' Can also move a game to another drive without downloading it again.'
@@ -12375,6 +13845,7 @@ $ui.BtnMenuReset.Add_Click({ if ((Show-Dialog 'Reset the menu?' 'Position, width
 
 # the background picture (the rest of the look is in the XAML by now)
 if ($LookNow.LookBg -eq 'Picture') { $b = Get-BgBrush; if ($b) { $script:BgShown = $script:BgDim; $ui.Root.Background = $b } }
+if ($LookNow.LookBg -eq 'Rain') { $ui.Rain = New-Rain $LookNow (-not (Test-Fx)); [Windows.Controls.Grid]::SetRowSpan($ui.Rain, 9); [Windows.Controls.Grid]::SetColumnSpan($ui.Rain, 9); $ui.Root.Children.Insert(0, $ui.Rain) }
 
 # ---------------------------------------------------------------- simple mode: a home screen with five big buttons; the menu is gone, every page still opens (from home, search, hotkeys, the start page)
 $ui.BtnHome = New-Object Windows.Controls.Button -Property @{ Style = $Window.FindResource('Ghost'); HorizontalAlignment = 'Left'; Margin = '26,12,0,0'; Visibility = 'Collapsed'; Content = "$([char]0x2190)  Back to home" }
@@ -12382,7 +13853,7 @@ $ui.BtnHome = New-Object Windows.Controls.Button -Property @{ Style = $Window.Fi
 function Show-Home {
     foreach ($n in $Pages.Keys) { if ($ui[$n].IsChecked) { $ui[$n].IsChecked = $false } }   # so the same page can be opened again
     foreach ($p in @($Pages.Values) + $ExtraPages) { $ui[$p].Visibility = 'Collapsed' }
-    $ui.TxtSearch.Text = ''; $ui.PageSearch.Visibility = 'Collapsed'; $ui.PageHome.Visibility = 'Visible'; $ui.PageHome.ScrollToTop(); $ui.BtnHome.Visibility = 'Collapsed'; $ui.RunGroup.Text = 'Home'
+    $ui.TxtSearch.Text = ''; $ui.PageSearch.Visibility = 'Collapsed'; $ui.PageHome.Visibility = 'Visible'; $ui.PageHome.ScrollToTop(); $ui.BtnHome.Visibility = 'Collapsed'; $ui.RunGroup.Text = [HT.Live]::Of('Home')
 }
 function Set-Simple([bool]$On) {
     $script:Simple = $On; $AppSettings.Simple = $On
@@ -12953,6 +14424,223 @@ $ui.BtnAboutNews.Add_Click({ Start-Process explorer.exe "https://github.com/$Upd
 $ui.BtnAboutBug.Add_Click({ Start-Process explorer.exe "https://github.com/$UpdateRepo/issues/new" })
 $ui.BtnReport.Add_Click({ Start-Process explorer.exe "https://github.com/$UpdateRepo/issues/new" })
 
+# ---------------------------------------------------------------- language
+function Show-Lang { Show-PillRow $ui.LangRow @($Langs.Values) $Langs["$($AppSettings.Lang)"] { $v = $this.Tag; Set-Lang @($Langs.Keys | Where-Object { $Langs[$_] -eq $v })[0] } }
+function Set-Lang([string]$To) {
+    if ($To -eq "$($AppSettings.Lang)") { return }
+    if ((Show-Dialog 'Change the language?' 'Hype Tweaks restarts to switch.' @('Restart now', 'Cancel') 'question') -ne 'Restart now') { return }
+    Set-AppSetting 'Lang' $To; Restart-App
+}
+Show-Lang
+
+# ---------------------------------------------------------------- timers & reminders page
+# Windows itself counts down (shutdown.exe), so the timer also works when the app is closed
+function Invoke-Off([string]$What) { [void](cmd /c "shutdown $What 2>nul"); $LASTEXITCODE }
+function Set-OffTimer([int]$Min) {
+    if ($AppSettings.OffAt) { [void](Invoke-Off '/a') }
+    $AppSettings.OffAt = $null; $code = 0
+    if ($Min) { $code = Invoke-Off "/s /t $($Min * 60) /c ""Hype Tweaks sleep timer"""; if ($code -eq 0) { $AppSettings.OffAt = (Get-Date).AddMinutes($Min).ToString('s') } }
+    Set-AppSetting 'OffAt' $AppSettings.OffAt; $script:OffWarned = $false; Set-Awake; Show-OffTimer
+    if ($code) { Set-Status "Windows did not take the timer (code $code). Another shutdown may already be planned." $true } else { Set-Status $(if ($Min) { "The PC turns off in $Min minutes." } else { 'Sleep timer cancelled. The PC stays on.' }) }
+}
+function Show-OffTimer {
+    $at = "$($AppSettings.OffAt)" -as [datetime]
+    Show-PillRow $ui.OffRow @('30 min', '60 min', '120 min') '' { Set-OffTimer ([int]($this.Tag -replace '\D')) }
+    $ui.BtnOffCancel.Visibility = if ($at) { 'Visible' } else { 'Collapsed' }
+    $ui.TxtOff.Text = if ($at) { "The PC turns off at $($at.ToString('t')), in $([int][math]::Max(0, [math]::Ceiling(($at - (Get-Date)).TotalMinutes))) min. Save your work: open apps are closed without asking." } else { 'Turns the PC off after this time, also when Hype Tweaks is closed. Open apps are closed without asking, so save your work.' }
+}
+function Set-Awake { [void][HT.Native]::KeepAwake([bool]$AppSettings.KeepAwake -or [bool]$AppSettings.OffAt) }   # a PC that falls asleep would never get to the end of the timer
+function Test-Break([datetime]$Now, [bool]$Playing) {   # $true when it is time for a break
+    $min = [int]$AppSettings.BreakMin
+    if (-not $Playing) { if ($script:BreakSeen -and ($Now - $script:BreakSeen).TotalMinutes -ge 10) { $script:BreakFrom = $null }; return $false }
+    if (-not $script:BreakFrom) { $script:BreakFrom = $Now }; $script:BreakSeen = $Now
+    if (-not $min -or ($Now - $script:BreakFrom).TotalMinutes -lt $min) { return $false }
+    $script:BreakFrom = $Now; $true
+}
+# Epic's own list for its free games page. Only what is free right now; a changed or damaged list gives nothing
+$FreeWork = {
+    param($cc)
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $w = New-Object Net.WebClient; $w.Encoding = [Text.Encoding]::UTF8; $w.DownloadString("https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions?locale=en-US&country=$cc&allowCountries=$cc") } catch { 'ERR' }
+}
+function Read-FreeGames([string]$Json, [datetime]$Now) {   # $Now in UTC
+    foreach ($g in @(($Json | ConvertFrom-Json -ErrorAction Stop).data.Catalog.searchStore.elements)) {
+        foreach ($o in @($g.promotions.promotionalOffers | ForEach-Object { $_.promotionalOffers })) {
+            if (-not $o -or "$($o.discountSetting.discountPercentage)" -ne '0' -or "$($g.price.totalPrice.discountPrice)" -ne '0') { continue }
+            $a = ([datetimeoffset]::Parse($o.startDate, [cultureinfo]::InvariantCulture)).UtcDateTime; $z = ([datetimeoffset]::Parse($o.endDate, [cultureinfo]::InvariantCulture)).UtcDateTime; if ($Now -lt $a -or $Now -ge $z) { continue }
+            $slug = "$($g.productSlug)" -replace '/home$'; if (-not $slug) { $slug = "$(@($g.catalogNs.mappings)[0].pageSlug)" }
+            [pscustomobject]@{ Name = "$($g.title)"; Until = $z.ToLocalTime(); Url = "https://store.epicgames.com/en-US/$(if ($slug -match '^[A-Za-z0-9-]+$') { "p/$slug" } else { 'free-games' })" }; break
+        }
+    }
+}
+function Start-FreeCheck {
+    if ($script:FreeBusy) { return }; $script:FreeBusy = $true; $script:FreeAt = Get-Date; $ui.BtnFree.IsEnabled = $false
+    Invoke-Bg $FreeWork ([Globalization.RegionInfo]::CurrentRegion.TwoLetterISORegionName -replace '[^A-Z]') { param($out)
+        $script:FreeBusy = $false; $ui.BtnFree.IsEnabled = $true
+        try { $script:Free = @(Read-FreeGames "$out" ([datetime]::UtcNow)) } catch { $script:Free = $null; $script:FreeAt = (Get-Date).AddHours(-5.5) }   # tries again in half an hour
+        Show-Free; if ($null -eq $script:Free) { return }
+        $told = @($AppSettings.FreeTold); $new = @($script:Free | Where-Object { $_.Name -notin $told } | ForEach-Object Name)
+        if ($new -and -not $AppSettings.FreeOff -and $AppSettings.Alerts) { Send-Alert 'free' "Free on Epic: $($new -join ', ')" 'Get it in the Epic Games Store and it stays yours.' 'NavTime' 'Show me'; Set-AppSetting 'FreeTold' @($script:Free | ForEach-Object Name) }
+    }
+}
+function Show-Free {
+    $ui.FreeList.Children.Clear()
+    foreach ($g in @($script:Free | Where-Object { $_ })) {
+        $b = New-Object Windows.Controls.Button; $b.Content = 'Get it'; $b.Tag = $g.Url; $b.Style = $Window.FindResource('Btn'); $b.Margin = '0'; $b.Add_Click({ Start-Process explorer.exe "`"$($this.Tag)`"" })
+        [void]$ui.FreeList.Children.Add((New-Card $g.Name "Free until $($g.Until.ToString('g'))" @() $b))
+    }
+    $ui.TxtFree.Text = if ($script:FreeAt -and -not $script:FreeBusy -and $null -eq $script:Free) { 'Epic did not answer. It tries again by itself.' } elseif ($null -ne $script:Free -and -not $script:Free.Count) { 'Epic has no free game right now.' } else { 'Tells you when Epic Games gives away a new game.' }
+}
+function Show-Time {
+    Show-OffTimer; $ui.SwAwake.IsChecked = [bool]$AppSettings.KeepAwake; $ui.SwRecap.IsChecked = -not $AppSettings.RecapOff; $ui.SwFree.IsChecked = -not $AppSettings.FreeOff
+    $ui.TxtTimeOff.Visibility = if ($AppSettings.Alerts) { 'Collapsed' } else { 'Visible' }
+    Show-PillRow $ui.BreakRow @('Off', '1 hour', '2 hours') @('Off', '1 hour', '2 hours')[[int]$AppSettings.BreakMin / 60] { Set-AppSetting 'BreakMin' (60 * [int]"0$($this.Tag -replace '\D')"); $script:BreakFrom = $null; Show-Time }
+    $r = Get-Recap; $ui.TxtRecap.Text = if ($r) { $r } else { 'Once a week: how long you played, your top game and the highest temperatures. Play something with Hype Tweaks open and it shows up here.' }
+    Show-Free; if (-not $script:FreeAt -and -not $AppSettings.FreeOff -and -not $SelfTest -and -not $ScreenshotDir) { Start-FreeCheck }
+}
+$ui.BtnOffCancel.Add_Click({ Set-OffTimer 0 })
+$ui.SwAwake.Add_Click({ Set-AppSetting 'KeepAwake' ([bool]$ui.SwAwake.IsChecked); Set-Awake; Set-Status $(if ($AppSettings.KeepAwake) { 'The PC stays awake while Hype Tweaks runs.' } else { 'The PC can go to sleep again.' }) })
+$ui.SwRecap.Add_Click({ Set-AppSetting 'RecapOff' (-not $ui.SwRecap.IsChecked) })
+$ui.SwFree.Add_Click({ Set-AppSetting 'FreeOff' (-not $ui.SwFree.IsChecked); if (-not $AppSettings.FreeOff) { Start-FreeCheck } })
+$ui.BtnFree.Add_Click({ Start-FreeCheck; Set-Status 'Asking Epic...' })
+function Test-Timers {   # with the live readings, every 1.5 seconds
+    if ($SelfTest -or $ScreenshotDir) { return }
+    $now = Get-Date; $at = "$($AppSettings.OffAt)" -as [datetime]
+    if ($at) {
+        if ($now -gt $at.AddMinutes(2)) { Set-AppSetting 'OffAt' $null; Set-Awake; Show-OffTimer }   # something stopped the shutdown
+        elseif (($at - $now).TotalMinutes -le 5 -and -not $script:OffWarned) { $script:OffWarned = $true; Send-Alert 'off' 'The PC turns off soon' "At $($at.ToString('t')). Save your work, or cancel the timer." 'NavTime' 'Open the timer' }
+        elseif ($ui.PageTime.IsVisible) { Show-OffTimer }
+    }
+    $play = $script:GameNow -and -not $script:GameNow.Pending
+    if (Test-Break $now ([bool]$play)) { Send-Alert 'break' 'Time for a break' "You have played for $([int]$AppSettings.BreakMin / 60) hour(s). Stand up, drink something, and rest your eyes." 'NavTime' 'Change this' }
+    Update-Dim; Add-TempSample $now; Test-MicMute
+    if (($script:TimerTick++ % 40) -ne 10) { return }   # the rest once a minute
+    if (-not $AppSettings.FreeOff -and (-not $script:FreeAt -or ($now - $script:FreeAt).TotalHours -ge 6)) { Start-FreeCheck }
+    if (-not $AppSettings.RecapOff) { if (-not $AppSettings.Told_recap) { Set-AppSetting 'Told_recap' $now.ToString('yyyy-MM-dd') } elseif ($r = Get-Recap) { Send-Alert 'recap' 'Your week' $r 'NavTime' 'Show me' 7 } }
+}
+if (-not $SelfTest -and -not $ScreenshotDir) {
+    if ($at = "$($AppSettings.OffAt)" -as [datetime]) {   # still planned? Windows refuses a second shutdown (1190). If it takes one, the PC was restarted since: take it back
+        $left = [int]($at - (Get-Date)).TotalSeconds; if ($left -lt 60 -or (Invoke-Off "/s /t $left") -eq 0) { if ($left -ge 60) { [void](Invoke-Off '/a') }; Set-AppSetting 'OffAt' $null }
+    }
+    Set-Awake
+}
+
+# ---------------------------------------------------------------- mute the microphone in every app, and swap the sound device
+function Set-MicMute([bool]$On) {   # what it did. Only the ones muted here are unmuted again
+    if ($On) {
+        $ids = @([HT.EqEngine]::Devices(1) | ForEach-Object { ($_ -split "`t", 2)[0] } | Where-Object { "$(@([HT.MicTest]::Volume($_))[0])" -eq '0' })
+        $ids = @($ids | Where-Object { [HT.MicTest]::SetMute($_, $true) }); if (-not $ids) { return 'No microphone to mute (none is connected, or it is already muted in Windows)' }
+        Set-AppSetting 'MicMuted' $ids; Show-MicMute; return 'Microphone muted'
+    }
+    foreach ($id in @($AppSettings.MicMuted)) { if ($id) { [void][HT.MicTest]::SetMute($id, $false) } }
+    Set-AppSetting 'MicMuted' $null; Show-MicMute; 'Microphone on'
+}
+function Switch-MicMute { Test-MicMute; Set-MicMute (-not $AppSettings.MicMuted) }
+function Test-MicMute { if ($AppSettings.MicMuted) { if (-not @($AppSettings.MicMuted | Where-Object { "$(@([HT.MicTest]::Volume($_))[0])" -eq '1' })) { [void](Set-MicMute $false) } elseif ($script:MicWin) { [HT.Native]::KeepOnTop((New-Object Windows.Interop.WindowInteropHelper($script:MicWin)).Handle) } } }   # unmuted in Windows meanwhile
+function Show-MicMute {
+    $on = [bool]$AppSettings.MicMuted; $ui.SwMicMute.IsChecked = $on
+    if (-not $on) { if ($script:MicWin) { $script:MicWin.Close(); $script:MicWin = $null }; return }
+    if ($script:MicWin -or $SelfTest) { return }
+    $w = [HT.Theme]::Parse(@"
+<Window xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' WindowStyle='None' AllowsTransparency='True' Background='Transparent' Topmost='True' ShowInTaskbar='False' ShowActivated='False' SizeToContent='WidthAndHeight' ResizeMode='NoResize' Left='-2000' Top='14'>
+ <Border CornerRadius='22' Width='44' Height='44' Background='#D91E38'><TextBlock Text='&#xEC54;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='20' Foreground='White' HorizontalAlignment='Center' VerticalAlignment='Center'/></Border></Window>
+"@)
+    $w.Title = 'Microphone muted'; $w.Add_SourceInitialized({ [HT.Native]::ClickThrough((New-Object Windows.Interop.WindowInteropHelper($this)).Handle) }); $script:MicWin = $w
+    $w.Show(); $w.Left = ([Windows.SystemParameters]::PrimaryScreenWidth - $w.ActualWidth) / 2
+}
+function Get-NextOut([string[]]$Have, [string[]]$Pick, [string]$Now) {   # the next picked device that is connected; '' when there is nothing to swap to
+    $l = @($Have | Where-Object { -not $Pick -or $_ -in $Pick }); if (-not $l) { return '' }
+    $n = $l[([array]::IndexOf($l, $Now) + 1) % $l.Count]; if ($n -eq $Now) { '' } else { $n }
+}
+function Switch-AudioOut {   # what it did
+    $all = [ordered]@{}; foreach ($d in @([HT.EqEngine]::Devices(0))) { $f = $d -split "`t", 2; $all[$f[0]] = $f[1] }
+    $to = Get-NextOut @($all.Keys) @($AppSettings.AudSwap | Where-Object { $_ }) ([HT.MicTest]::DefaultId(0)); if (-not $to) { return 'Only one of your sound devices is connected, nothing to swap to' }
+    $why = [HT.AudioSwitch]::Use($to); if ($why) { throw "Windows did not switch the sound device ($why). Use Sound settings, and check for a Hype Tweaks update." }
+    if ($ui.PageAudio.IsVisible) { Show-Audio; Show-AudKeys }; "Sound: $($all[$to])"
+}
+function Show-AudKeys {
+    $key = { param($i) $h = Get-Hotkey $i; if ($AppSettings.Hotkeys -eq $false) { 'Hotkeys are off in Settings.' } else { "Hotkey: $(Format-Hotkey $h[0] $h[1]) (change it in Settings)." } }
+    $ui.TxtMicMute.Text = "Mutes your microphone for every app at once, with a red icon at the top of the screen while it is off. $(& $key 22)"; $ui.SwMicMute.IsChecked = [bool]$AppSettings.MicMuted
+    $ui.TxtAudSwap.Text = "Changes the sound device Windows plays on. $(& $key 23)"
+    $ui.AudSwapRow.Children.Clear(); $pick = @($AppSettings.AudSwap | Where-Object { $_ }); $dev = @([HT.EqEngine]::Devices(0)); $ui.BtnAudSwap.IsEnabled = $dev.Count -gt 1
+    foreach ($d in $dev) {
+        $f = $d -split "`t", 2; $b = New-Pill $f[1] (-not $pick -or $f[0] -in $pick) $f[0] {
+            $have = @([HT.EqEngine]::Devices(0) | ForEach-Object { ($_ -split "`t", 2)[0] }); $p = @($AppSettings.AudSwap | Where-Object { $_ }); if (-not $p) { $p = $have }
+            $p = @(if ($this.Tag -in $p) { $p | Where-Object { $_ -ne $this.Tag } } else { $p + $this.Tag }); if (@($p | Where-Object { $_ -in $have }).Count -lt 2) { Set-Status 'Keep at least two, or there is nothing to swap.' $true; return }
+            Set-AppSetting 'AudSwap' $p; Show-AudKeys }
+        $b.Margin = '0,0,6,6'; [void]$ui.AudSwapRow.Children.Add($b)
+    }
+}
+$ui.SwMicMute.Add_Click({ Set-Status (Set-MicMute ([bool]$ui.SwMicMute.IsChecked)); Show-MicMute })
+$ui.BtnAudSwap.Add_Click({ try { Set-Status (Switch-AudioOut) } catch { Set-Status $_.Exception.Message $true } })
+if (-not $SelfTest -and -not $ScreenshotDir) { if ($AppSettings.MicMuted) { [void](Set-MicMute $false) }; $Window.Add_Closed({ if ($AppSettings.MicMuted) { [void](Set-MicMute $false) } }) }   # never leave a mic muted without the icon
+
+# ---------------------------------------------------------------- dim the other screens while a game runs
+$script:DimWins = @()
+function Get-DimRects($Screens, $Game) { if (@($Screens).Count -gt 1) { @($Screens | Where-Object { "$_" -ne "$Game" }) } }
+function Update-Dim {
+    $s = $script:GameNow; $want = @()
+    if ($AppSettings.DimOn -and $s -and -not $s.Pending) {
+        $all = [System.Windows.Forms.Screen]::AllScreens; $h = try { [Diagnostics.Process]::GetProcessById([int]$s.Pid).MainWindowHandle } catch { [IntPtr]::Zero }
+        $on = if ($h -ne [IntPtr]::Zero) { [System.Windows.Forms.Screen]::FromHandle($h) } else { [System.Windows.Forms.Screen]::PrimaryScreen }; $want = @(Get-DimRects @($all | ForEach-Object Bounds) $on.Bounds)
+    }
+    Set-DimWins $want
+}
+function Set-DimWins($Rects) {
+    $key = "$Rects|$($AppSettings.DimLevel)"; if ($key -eq $script:DimKey) { return }; $script:DimKey = $key
+    foreach ($w in $script:DimWins) { $w.Close() }
+    $script:DimWins = @(foreach ($r in @($Rects)) {
+        $w = New-Object Windows.Window -Property @{ WindowStyle = 'None'; AllowsTransparency = $true; Background = 'Black'; Opacity = (Get-DimLevel) / 100; Topmost = $true; ShowInTaskbar = $false; ShowActivated = $false; ResizeMode = 'NoResize'; Left = -9000; Width = 10; Height = 10; Title = 'Hype Tweaks dimmer' }
+        $w.Add_SourceInitialized({ [HT.Native]::ClickThrough((New-Object Windows.Interop.WindowInteropHelper($this)).Handle) }); $w.Show()
+        [HT.Native]::Place((New-Object Windows.Interop.WindowInteropHelper($w)).Handle, $r.X, $r.Y, $r.Width, $r.Height); $w })
+}
+function Get-DimLevel { $n = 0; if (-not [int]::TryParse("$($AppSettings.DimLevel)", [ref]$n)) { $n = 70 }; [math]::Max(30, [math]::Min(100, $n)) }
+function Show-Dim {
+    $ui.SwDim.IsChecked = [bool]$AppSettings.DimOn; $ui.SlDim.Value = Get-DimLevel; $ui.TxtDimPct.Text = "$(Get-DimLevel)%"
+    $ui.TxtDim.Text = if ([System.Windows.Forms.Screen]::AllScreens.Count -gt 1) { 'Darkens every screen except the one with your game, and clears them when you close it. You can still click through.' } else { 'Darkens every screen except the one with your game. Only one screen is connected right now, so nothing happens yet.' }
+}
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$ui.SwDim.Add_Click({ Set-AppSetting 'DimOn' ([bool]$ui.SwDim.IsChecked); Update-Dim })
+$ui.SlDim.Add_ValueChanged({ $ui.TxtDimPct.Text = "$([int]$ui.SlDim.Value)%" }); foreach ($e in 'LostMouseCapture', 'KeyUp') { $ui.SlDim."Add_$e"({ Set-AppSetting 'DimLevel' ([int]$ui.SlDim.Value); Update-Dim }) }
+$Window.Add_Closed({ Set-DimWins @() })
+
+# ---------------------------------------------------------------- temperature history: one line per 5 minutes (minutes since 1970, CPU, graphics card), 7 days
+$TempFile = Join-Path $DataDir 'temps.csv'; $script:TempSum = @(0.0, 0, 0.0, 0); $script:TempAt = Get-Date
+function Get-UnixMin([datetime]$D) { [long][math]::Floor(($D.ToUniversalTime() - [datetime]'1970-01-01').TotalMinutes) }
+function Add-TempSample([datetime]$Now) {
+    $s = $script:TempSum; if ($Sensors.CpuTemp -gt 0) { $s[0] += $Sensors.CpuTemp; $s[1]++ }; if ($Sensors.GpuTemp -gt 0) { $s[2] += $Sensors.GpuTemp; $s[3]++ }
+    if (($Now - $script:TempAt).TotalMinutes -lt 5) { return }
+    $script:TempAt = $Now; $script:TempSum = @(0.0, 0, 0.0, 0); if (-not $s[1] -and -not $s[3]) { return }
+    try { [IO.File]::AppendAllText($TempFile, "$(Get-UnixMin $Now),$(if ($s[1]) { [int]($s[0] / $s[1]) }),$(if ($s[3]) { [int]($s[2] / $s[3]) })`r`n") } catch { }
+    if ($ui.PageMon.IsVisible) { Show-TempHist }
+}
+function Read-Temps([long]$From) {   # damaged lines are skipped
+    foreach ($l in @(try { [IO.File]::ReadAllLines($TempFile) } catch { })) { if ($l -match '^(\d{1,10}),(\d{0,3}),(\d{0,3})$' -and [long]$Matches[1] -ge $From) { , @([long]$Matches[1], $Matches[2], $Matches[3]) } }
+}
+function Get-TempPath($Rows, [int]$Col, [long]$From, [long]$To, [double]$W, [double]$H, [int]$Lo, [int]$Hi) {   # one line, broken where the PC was off
+    $sb = New-Object Text.StringBuilder; $last = 0; $ci = [cultureinfo]::InvariantCulture
+    foreach ($r in $Rows) { if ($r[$Col] -eq '') { continue }
+        $x = ($W * ($r[0] - $From) / ($To - $From)).ToString('0.0', $ci); $y = ($H * ($Hi - [math]::Max($Lo, [math]::Min($Hi, [int]$r[$Col]))) / ($Hi - $Lo)).ToString('0.0', $ci)
+        [void]$sb.Append($(if ($r[0] - $last -gt 15) { "M$x,$y h1 " } else { "L$x,$y " })); $last = $r[0] }
+    $sb.ToString()
+}
+$TempSpans = [ordered]@{ '24 hours' = 1; '3 days' = 3; '7 days' = 7 }; $script:TempSpan = '24 hours'
+function Show-TempHist {
+    Show-PillRow $ui.TempRow $TempSpans.Keys $script:TempSpan { $script:TempSpan = $this.Tag; Show-TempHist }
+    $to = Get-UnixMin (Get-Date); $from = $to - 1440 * $TempSpans[$script:TempSpan]; $rows = @(Read-Temps $from); $w = [math]::Max(50, $ui.TempChart.ActualWidth); $h = $ui.TempChart.Height; $lo = 20; $hi = 100
+    if (-not $ui.TempScale.Children.Count) {
+        foreach ($v in 40, 60, 80) { $y = $h * ($hi - $v) / ($hi - $lo)
+            [void]$ui.TempScale.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = "$v$Deg"; FontSize = 11; Foreground = '#8E8E96'; Margin = "0,$([int]$y - 8),0,0" }))
+            [void]$ui.TempLines.Children.Add((New-Object Windows.Shapes.Rectangle -Property @{ Width = 4000; Height = 1; Fill = '#22FFFFFF'; Margin = "0,$([int]$y),0,0" })) }
+    }
+    $ui.TempCpu.Data = [Windows.Media.Geometry]::Parse((Get-TempPath $rows 1 $from $to $w $h $lo $hi)); $ui.TempGpu.Data = [Windows.Media.Geometry]::Parse((Get-TempPath $rows 2 $from $to $w $h $lo $hi))
+    $ui.TxtTempFrom.Text = (Get-Date).AddDays(-$TempSpans[$script:TempSpan]).ToString('g')
+    $sum = foreach ($c in @(1, 'CPU'), @(2, 'graphics card')) { $m = @($rows | Where-Object { $_[$c[0]] -ne '' } | ForEach-Object { [int]$_[$c[0]] }) | Measure-Object -Average -Maximum; if ($m.Count) { "$($c[1]) $([int]$m.Average)$Deg on average, $($m.Maximum)$Deg at most" } }
+    $ui.TxtTemp.Text = if ($sum) { "$($sum -join '; '). One point is the average of 5 minutes. A gap means Hype Tweaks was closed." } else { 'Nothing recorded yet. The first point comes after 5 minutes with Hype Tweaks open (the tray is fine).' }
+}
+$ui.TempChart.Add_SizeChanged({ if ($_.WidthChanged -and $ui.PageMon.IsVisible) { Show-TempHist } })
+if (-not $SelfTest -and (Test-Path $TempFile)) { try { $k = @(Read-Temps ((Get-UnixMin (Get-Date)) - 10080) | ForEach-Object { $_ -join ',' }); [IO.File]::WriteAllLines($TempFile, [string[]]$k) } catch { } }
+
 # ---------------------------------------------------------------- self-test (no admin needed): .\Hype Tweaks.ps1 -SelfTest
 if ($SelfTest) {
     foreach ($x in 'NavPins', 'NavNames', 'NavIcons', 'NavWidth', 'HiddenPages', 'NavFolded', 'NavOrder', 'Simple') { $AppSettings[$x] = $null }; Set-NavOrder; Update-NavLook   # in memory: the checks expect the normal menu
@@ -13116,7 +14804,8 @@ if ($SelfTest) {
     $sys = & $SysWork | ConvertFrom-Json
     foreach ($k in 'Windows', 'Processor', 'Memory', 'Graphics', 'Storage') { if (-not $sys.$k) { throw "system details: no $k" } }
     "system details: $(@($sys.PSObject.Properties).Count) sections"
-    if (-not [HT.Native]::SetGamma(0, 0, 1, 0)) { throw 'gamma ramp' }
+    New-Item $DataDir -ItemType Directory -Force | Out-Null; Set-Content $ColorPause ''; $kc = $script:ColorKept; $kg = ($kc.Bright / 100), ($kc.Contrast / 100), ($kc.Gamma / 100), ($kc.Temp / 100)   # the real color helper waits
+    if (-not [HT.Native]::SetGamma($kg[0], $kg[1], $kg[2], $kg[3])) { throw 'gamma ramp' }
     $r = [HT.Native]::GammaRamp(0.1, 0.1, 1.2, -0.3); if ($r.Count -ne 768 -or $r[255] -lt $r[128] -or $r[767] -ge $r[255]) { throw 'gamma math' }
     $cm = [HT.Native]::CurrentMode(); if (@([HT.Native]::ListModes()) -notcontains "$($cm[0]) x $($cm[1]) @ $($cm[2]) Hz") { throw 'display modes' }
     foreach ($p in $Profiles.Values) { foreach ($id in $p.On) { if (-not ($Tweaks | Where-Object Id -eq $id)) { throw "profile uses unknown tweak $id" } } }
@@ -13143,17 +14832,21 @@ if ($SelfTest) {
     $kt = $null; $ke = $null; [void][Management.Automation.Language.Parser]::ParseInput((Get-ColorKeeperScript), [ref]$kt, [ref]$ke); if ($ke.Count) { throw "color keeper script: $($ke[0].Message)" }
     # ... and it really runs, with no window: started like the task does, it must put a wrong color back
     $cf0 = $ColorFile; $cp0 = $ColorPause; $ColorFile = Join-Path $env:TEMP 'ht-color-test.json'; $ColorPause = "$ColorFile.pause"; $ck = "$ColorFile.ps1"
-    @{ Vib = [HT.Native]::GetVibrance(); Bright = 0; Contrast = 0; Gamma = 100; Temp = 0 } | ConvertTo-Json | Set-Content $ColorFile; Set-Content $ck (Get-ColorKeeperScript) -Encoding UTF8
-    [void][HT.Native]::SetGamma(0.05, 0, 1, 0)
+    Set-Content $cp0 ''
+    @{ Vib = [HT.Native]::GetVibrance(); Bright = $kc.Bright; Contrast = $kc.Contrast; Gamma = $kc.Gamma; Temp = $kc.Temp } | ConvertTo-Json | Set-Content $ColorFile; Set-Content $ck (Get-ColorKeeperScript) -Encoding UTF8
+    [void][HT.Native]::SetGamma($kg[0] + 0.03, $kg[1], $kg[2], $kg[3])
     $kp = Start-Process "$env:windir\System32\conhost.exe" "--headless powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$ck`"" -PassThru
-    for ($i = 0; $i -lt 60 -and -not [HT.Native]::GammaIs(0, 0, 1, 0); $i++) { Start-Sleep -Milliseconds 250 }
-    $kok = [HT.Native]::GammaIs(0, 0, 1, 0); [void][HT.Native]::SetGamma(0, 0, 1, 0); Remove-Item $ColorFile, $ck -ErrorAction SilentlyContinue
-    if (-not $kp.WaitForExit(10000)) { $kp.Kill() }; $ColorFile = $cf0; $ColorPause = $cp0; if (-not $kok) { throw 'color keeper did not put the colors back' }
-    [void][HT.Native]::SetGamma(0, 0, 1, 0); if (-not [HT.Native]::GammaIs(0, 0, 1, 0) -or [HT.Native]::GammaIs(0.3, 0, 1, 0)) { throw 'gamma read-back' }
+    for ($i = 0; $i -lt 60 -and -not [HT.Native]::GammaIs($kg[0], $kg[1], $kg[2], $kg[3]); $i++) { Start-Sleep -Milliseconds 250 }
+    $kok = [HT.Native]::GammaIs($kg[0], $kg[1], $kg[2], $kg[3]); [void][HT.Native]::SetGamma($kg[0], $kg[1], $kg[2], $kg[3]); Remove-Item $ColorFile, $ck -ErrorAction SilentlyContinue
+    if (-not $kp.WaitForExit(10000)) { $kp.Kill() }; $ColorFile = $cf0; $ColorPause = $cp0; Remove-Item $cp0 -ErrorAction SilentlyContinue; if (-not $kok) { throw 'color keeper did not put the colors back' }
+    if (-not [HT.Native]::GammaIs($kg[0], $kg[1], $kg[2], $kg[3]) -or [HT.Native]::GammaIs($kg[0] + 0.3, $kg[1], $kg[2], $kg[3])) { throw 'gamma read-back' }
     # keep bar: a second kind of change keeps the first; Revert runs only the pending one
     $script:kt = @()
     Start-Keep 'a' { $script:kt += 'revert a' } { $script:kt += 'save a' }; Start-Keep 'b' { $script:kt += 'revert b' } { $script:kt += 'save b' }; Stop-Keep $false
     if (($script:kt -join ',') -ne 'save a,revert b' -or $script:Keep -or $ui.KeepBar.Visibility -ne 'Collapsed') { throw "keep bar: $($script:kt -join ',')" }
+    # the color helper wakes up only after the choice is saved
+    $script:kt = @(); $cp0 = $ColorPause; $ColorPause = Join-Path $env:TEMP 'ht-pause-test'; Start-Keep 'color' { } { $script:kt += Test-Path $ColorPause }; Stop-Keep $true; $kl = Test-Path $ColorPause; $ColorPause = $cp0
+    if (-not $script:kt[0] -or $kl) { throw 'color pause order' }
     "nvidia: $(if ($NvOk) { "driver settings readable, vibrance $([HT.Native]::GetVibrance())%" } else { 'not present' })"
     # updater: version compare, and the release lookup does not throw
     if (-not (Test-NewerVersion 'v1.4' '1.3') -or (Test-NewerVersion 'v1.3' '1.3') -or (Test-NewerVersion 'v1.10' '1.9') -eq $false -or (Test-NewerVersion 'junk' '1.3')) { throw 'version compare failed' }
@@ -13508,7 +15201,7 @@ if ($SelfTest) {
     Set-Dock 'Left'; if ($ui.NavDash.Style -ne $NavStyle -or $ui.RailScroll.Visibility -ne 'Collapsed') { throw 'tabs back to sidebar' }
     # the look: bad values fall back, codes survive the round trip, custom colors stay readable, the default changes nothing
     $lk = Get-Look @{ Accent = 'zz'; LookBg = "x' y"; LookCorners = 'round'; LookFont = 'Comic'; LookText = $null }
-    if (($lk.Values -join ',') -ne 'Red,Black,Round,Normal,Default,Normal') { throw "look check: $($lk.Values -join ',')" }
+    if (($lk.Values -join ',') -ne 'Red,Black,Round,Normal,Default,Normal,Default,Default') { throw "look check: $($lk.Values -join ',')" }
     $lk = Get-Look @{ Accent = '#00e5ff'; LookBg = 'Gray'; LookFont = 'Trebuchet MS' }; $lc = Get-LookCode $lk
     if ($lc -ne 'HTL1-00E5FF-Gray-Soft-Normal-TrebuchetMS-Normal' -or ((Read-LookCode $lc).Values -join ',') -ne ($lk.Values -join ',')) { throw "look code: $lc" }
     foreach ($x in '', 'HTL1-Red', 'HTL1-Red-Gray-Soft-Normal-Default-Huge', 'HTL2-Red-Gray-Soft-Normal-Default-Normal', ('HTL1-' + 'a-' * 90)) { $ok = $false; try { [void](Read-LookCode $x); $ok = $true } catch { }; if ($ok) { throw "bad look code taken: $x" } }
@@ -13517,6 +15210,67 @@ if ($SelfTest) {
         Set-ThemeLook (Get-Look $null); if ([HT.Theme]::Apply($XamlPlain) -cne $XamlPlain) { throw 'the default look changes the app' }
         foreach ($l in @($LookReady.Values) + @(@{ Accent = '#FFE600'; LookBg = 'Picture'; LookCorners = 'Round'; LookCards = 'Compact'; LookFont = 'Consolas'; LookText = 'Larger' })) { Set-ThemeLook (Get-Look $l); [void][Windows.Markup.XamlReader]::Parse([HT.Theme]::Apply($XamlPlain)) }   # every look still builds the whole window
     } finally { Set-ThemeLook $LookNow }
+    # own back and text color: codes with and without them, always readable, and every grey of the app follows
+    $lk = Get-Look @{ LookBase = '#FFFFFF'; LookInk = '#003300' }; if ((Get-Contrast $lk.LookBase.Substring(1) 'FFFFFF') -lt 15 -or (Get-Contrast $lk.LookInk.Substring(1) $lk.LookBase.Substring(1)) -lt 12) { throw "own colors unreadable: $($lk.Values -join ',')" }
+    foreach ($n in $LookReady.Keys) { $l = Get-Look $LookReady[$n]; if (((Read-LookCode (Get-LookCode $l)).Values -join ',') -ne ($l.Values -join ',')) { throw "look code: $n" } }
+    try {
+        Set-ThemeLook (Get-Look $LookReady.Matrix); $x = [HT.Theme]::Apply("<B Foreground='White' Background='#080809' X='#8E8E96' Y='#99000000' Z='#FF2E4A'/>")
+        if ($x -ne "<B Foreground='#8CFFA6' Background='#061208' X='#50943F' Y='#99000000' Z='#00FF41'/>" -and $x -notmatch "Foreground='#8CFFA6' Background='#0[0-9A-F]1[0-9A-F]0[0-9A-F]' X='#[0-9A-F]{6}' Y='#99000000' Z='#00FF41'") { throw "tint: $x" }
+        $g = [HT.Theme]::InkFor([Windows.Media.ColorConverter]::ConvertFromString('#9A9AA2')); if (-not $g -or [HT.Theme]::InkFor($g.Color)) { throw 'tint runs twice' }
+    } finally { Set-ThemeLook $LookNow }
+    $rain = New-Object HT.Rain ([Windows.Media.Colors]::Lime), $false; $rain.Measure((New-Object Windows.Size 1920, 1080)); $rain.Arrange((New-Object Windows.Rect 0, 0, 1920, 1080)); $rain.UpdateLayout(); $sw = [Diagnostics.Stopwatch]::StartNew(); for ($i = 0; $i -lt 50; $i++) { $rain.Step(); $rain.Draw() }
+    $rb = New-Object Windows.Media.Imaging.RenderTargetBitmap 1920, 1080, 96, 96, ([Windows.Media.PixelFormats]::Pbgra32); $px = New-Object byte[] (1920 * 1080 * 4); $rb.Render($rain); $rb.CopyPixels($px, 7680, 0); $lit = 0; for ($i = 1; $i -lt $px.Length; $i += 404) { if ($px[$i]) { $lit++ } }
+    if ($lit -lt 10) { throw "matrix rain draws nothing ($lit)" }; "matrix rain: $([int]($sw.ElapsedMilliseconds / 50)) ms per picture"
+    # languages: every line complete and used once; translation changes only what is shown, never the button's own name, and never translates a translation
+    $seen = New-Object 'Collections.Generic.Dictionary[string,int]'; foreach ($line in ($LangTable -split '\r?\n')) { $p = $line -split "`t"; if ($p.Count -ne 3 -or -not $p[1].Trim() -or -not $p[2].Trim() -or $seen.ContainsKey($p[0])) { throw "language line: $line" }; $seen[$p[0]] = 1 }
+    $all = @($Tweaks | ForEach-Object { $_.Title; $_.Desc }) + @($xml.SelectNodes('//@Text | //@Content') | ForEach-Object Value) | Where-Object { "$_" -match '[A-Za-z]{3}' -and "$_" -notlike '{*' } | Select-Object -Unique
+    $miss = @($all | Where-Object { -not $seen.ContainsKey("$_") }); "languages: $($seen.Count) texts, $($miss.Count) of $($all.Count) in the app still English$(if ($miss) { ', like: ' + (($miss | Select-Object -First 4) -join ' / ') })"
+    foreach ($to in 'es', 'pt') {
+        $m = Read-Lang $to; if ($m.Count -ne $seen.Count -or $m['Overview'] -ceq $m['OVERVIEW']) { throw "language $to" }; [HT.Live]::Map.Clear(); foreach ($k in $m.Keys) { [HT.Live]::Map[$k] = $m[$k] }
+        $b = New-Object Windows.Controls.Button -Property @{ Content = 'Network'; Style = $Window.FindResource('Ghost') }; $t = New-Object Windows.Controls.TextBlock -Property @{ Text = 'Settings' }; $sp = New-Object Windows.Controls.StackPanel; [void]$sp.Children.Add($b); [void]$sp.Children.Add($t)
+        $lay = { $sp.Measure((New-Object Windows.Size 400, 400)); $sp.Arrange((New-Object Windows.Rect 0, 0, 400, 400)); $sp.UpdateLayout(); [HT.Live]::Walk($sp); [HT.Live]::Walk($sp) }
+        $see = { $q = New-Object Collections.Queue; $q.Enqueue($b); while ($q.Count) { $o = $q.Dequeue(); if ($o -is [Windows.Controls.TextBlock]) { return $o.Text }; for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($o); $i++) { $q.Enqueue([Windows.Media.VisualTreeHelper]::GetChild($o, $i)) } } }
+        & $lay; if ((& $see) -ne $m['Network'] -or $b.Content -ne 'Network' -or $t.Text -ne $m['Settings']) { throw "language $to on screen: $(& $see), $($b.Content), $($t.Text)" }
+        $b.Content = 'Open'; & $lay; if ((& $see) -ne $m['Open']) { throw "language $($to): a changed button keeps its old text" }
+        $b.Content = 'Not in the list 7'; & $lay; if ((& $see) -ne 'Not in the list 7') { throw "language $to fallback" }
+    }
+    [HT.Live]::Map.Clear()
+    $sf0 = $SettingsFile; $SettingsFile = Join-Path $env:TEMP "ht-timers-$PID.json"   # these tests save settings: never into the real file
+    # timers page: the shutdown command, breaks, the recap, Epic's list
+    & {
+        $script:off = @(); $script:offCode = 0; function Invoke-Off($w) { $script:off += $w; $script:offCode }
+        Set-OffTimer 30; if (-not $AppSettings.OffAt -or $ui.BtnOffCancel.Visibility -ne 'Visible' -or $ui.TxtOff.Text -notmatch 'in (30|31) min') { throw "sleep timer: $($ui.TxtOff.Text)" }
+        Set-OffTimer 60; Set-OffTimer 0; if (($script:off -join ';') -ne '/s /t 1800 /c "Hype Tweaks sleep timer";/a;/s /t 3600 /c "Hype Tweaks sleep timer";/a' -or $AppSettings.OffAt -or $ui.BtnOffCancel.Visibility -ne 'Collapsed') { throw "sleep timer: $($script:off -join ';')" }
+        $script:offCode = 1190; Set-OffTimer 30; if ($AppSettings.OffAt) { throw 'refused timer shown as on' }
+        $o = $AppSettings.BreakMin; $AppSettings.BreakMin = 60; $script:BreakFrom = $script:BreakSeen = $null; $d = Get-Date '2026-01-01'
+        $hit = @(foreach ($i in 0..200) { $p = -not ($i -ge 100 -and $i -lt 115); if (Test-Break $d.AddMinutes($i) $p) { $i } }); $AppSettings.BreakMin = $o; $script:BreakFrom = $script:BreakSeen = $null
+        if (($hit -join ',') -ne '60,175') { throw "break reminder: $($hit -join ',')" }   # 60 min, then a real break at 100, so again 60 min after 115
+        $DayFile = "$DataDir\ht-days-test.json"; $PlayDays = @{ '2020-01-01|Old' = 9999 }; if (Get-Recap) { throw 'recap of old days' }
+        Add-PlayDay 'Roblox' 36000 80 0; Add-PlayDay 'A|B' 3600 70 65; $PlayDays["$((Get-Date).AddDays(-7).ToString('yyyy-MM-dd'))|Roblox"] = 9e5
+        $r = Get-Recap; if ($r -notlike "You played 11 h in the last 7 days, mostly Roblox (10 h). Hottest while playing: CPU 80*, graphics card 65*" -or $PlayDays.ContainsKey('2020-01-01|Old')) { throw "recap: $r" }; Remove-Item $DayFile
+        $j = '{"data":{"Catalog":{"searchStore":{"elements":[{"title":"Free <A>","productSlug":"free-a","price":{"totalPrice":{"discountPrice":0}},"promotions":{"promotionalOffers":[{"promotionalOffers":[{"startDate":"2026-01-01T16:00:00.000Z","endDate":"2026-01-08T16:00:00.000Z","discountSetting":{"discountPercentage":0}}]}]}},{"title":"Sale","productSlug":"b","price":{"totalPrice":{"discountPrice":500}},"promotions":{"promotionalOffers":[{"promotionalOffers":[{"startDate":"2026-01-01T16:00:00.000Z","endDate":"2026-01-08T16:00:00.000Z","discountSetting":{"discountPercentage":50}}]}]}},{"title":"Later","productSlug":null,"price":{"totalPrice":{"discountPrice":0}},"promotions":{"promotionalOffers":[]}},{"title":"None","promotions":null}]}}}}'
+        $f = @(Read-FreeGames $j ([datetime]'2026-01-03')); if ($f.Count -ne 1 -or $f[0].Name -ne 'Free <A>' -or $f[0].Url -notlike '*/p/free-a' -or @(Read-FreeGames $j ([datetime]'2026-02-03')).Count) { throw "free games: $($f | ConvertTo-Json -Compress)" }
+        $script:Free = $f; $script:FreeAt = Get-Date; Show-Time; if ($ui.FreeList.Children.Count -ne 1) { throw 'free games list' }; $script:Free = $script:FreeAt = $null; $ok = $false; try { [void](Read-FreeGames 'ERR' (Get-Date)); $ok = $true } catch { }; if ($ok) { throw 'bad Epic answer taken' }
+    }
+    # Epic changing its list is only reported: a release must not wait for them
+    "free games now: $(try { @(Read-FreeGames (& $FreeWork 'US') ([datetime]::UtcNow) | ForEach-Object Name) -join ', ' } catch { 'NO ANSWER FROM EPIC, check the free games alert' })"
+    if (-not [HT.Native]::KeepAwake($true) -or -not [HT.Native]::KeepAwake($false)) { throw 'keep awake' }
+    # sound: the undocumented switch really runs (to the device already in use, so nothing changes); this stops a release when Windows breaks it
+    if ($a = [HT.MicTest]::DefaultId(0)) { $why = [HT.AudioSwitch]::Use($a); if ($why) { throw "Windows changed how sound devices are switched ($why): fix HT.AudioSwitch before this release" }; 'sound device switch: works on this Windows' } else { 'sound device switch: NOT TESTED, no playback device' }
+    if ([HT.AudioSwitch]::Use('{nope}') -eq '') { throw 'sound switch to nothing' }
+    if ((Get-NextOut @('a', 'b', 'c') @('a', 'c') 'a') -ne 'c' -or (Get-NextOut @('a', 'b', 'c') @('a', 'c') 'c') -ne 'a' -or (Get-NextOut @('a', 'b') @() 'b') -ne 'a' -or (Get-NextOut @('a', 'b') @('a', 'z') 'a') -ne '' -or (Get-NextOut @('a', 'b') @('a') 'b') -ne 'a') { throw 'next sound device' }
+    $mic = @([HT.EqEngine]::Devices(1) | ForEach-Object { ($_ -split "`t", 2)[0] } | Where-Object { @([HT.MicTest]::Volume($_))[0] -eq '0' })
+    if ($mic) { try { [void](Set-MicMute $true); if (@($mic | Where-Object { @([HT.MicTest]::Volume($_))[0] -ne '1' })) { throw 'mic not muted' } } finally { [void](Set-MicMute $false) }; if (@($mic | Where-Object { @([HT.MicTest]::Volume($_))[0] -ne '0' })) { throw 'mic stays muted' }; "mic mute: works on $($mic.Count) microphone(s)" }
+    Show-AudKeys; Show-Dim
+    if ("$($ui.PvGray.Children[5].Fill) $($ui.PvGray.Children[10].Fill) $($ui.PvDark.Children[5].Fill) $($ui.PvEnemy.Background)" -ne '#FF808080 #FFFFFFFF #FF222222 #FFC81E3A') { throw 'color samples' }
+    $q = @('0,0', '1920,0', '-1080,0'); if ((@(Get-DimRects $q '1920,0') -join ' ') -ne '0,0 -1080,0' -or @(Get-DimRects @('0,0') '0,0' | Where-Object { $_ }).Count) { throw 'dimmer screens' }
+    & {
+        $TempFile = "$DataDir\ht-temps-test.csv"; $n = Get-UnixMin (Get-Date); [IO.File]::WriteAllLines($TempFile, [string[]]@("$($n - 100),50,40", 'junk', "$($n - 95),60,", "$($n - 20),70,45", '5,1,1'))
+        $rw = @(Read-Temps ($n - 1440)); $gp = Get-TempPath $rw 1 ($n - 100) $n 100 80 20 100; if ($rw.Count -ne 3 -or $gp -ne 'M0.0,50.0 h1 L5.0,40.0 M80.0,30.0 h1 ') { throw "temperature history: $($rw.Count) $gp" }
+        Show-TempHist; if ($ui.TxtTemp.Text -notmatch 'CPU 60.+70.+graphics card 42.+45') { throw "temperature text: $($ui.TxtTemp.Text)" }; Remove-Item $TempFile; Show-TempHist; if ($ui.TxtTemp.Text -notmatch '^Nothing') { throw 'empty history' }
+    }
+    if ((Get-Item $sf0 -ErrorAction SilentlyContinue).LastWriteTime -gt (Get-Process -Id $PID).StartTime -and (Get-Content $sf0 -Raw) -eq (Get-Content $SettingsFile -Raw)) { throw 'the test saved into the real settings' }
+    Remove-Item $SettingsFile -ErrorAction SilentlyContinue; $SettingsFile = $sf0
     # the background picture: real pictures only, stored smaller, never too bright
     & {
         $DataDir = Join-Path $env:TEMP "ht-bg-$PID"; [void](New-Item $DataDir -ItemType Directory -Force)
@@ -13843,7 +15597,7 @@ if ($ScreenshotDir) {
     $kf = [IO.File]::Create((Join-Path $ScreenshotDir 'KeyWindow.png')); $ke.Save($kf); $kf.Close(); $kw.Close()
     $Window.WindowStartupLocation = 'Manual'; $Window.Left = -5000; $Window.Top = 0
     $script:Shots = @('NavDash', 'NavAbout', 'NavPerf', 'NavMon', 'NavClean', 'NavSettings', 'NavDisplay', 'NavNet', 'NavPad', 'NavApps', 'NavTools', 'NavFixer', 'NavInput', 'NavProfiles', 'NavColor', 'NavTasks', 'NavBench', 'NavDebloat', 'NavFans', 'NavRec', 'NavMouse', 'NavKeys', 'NavBoost', 'NavGpu', 'NavAudio', 'NavSvc', 'NavStorage', 'NavSec', 'NavLib', 'NavFpsTool', 'NavHist', 'NavHwid', 'NavSpecs', 'NavStretch', 'NavOc', 'Tcp', 'GamePing', 'LibCfg', 'SetGen', 'Curves', 'Health', 'MonMore', 'CleanMore', 'Speed', 'Sys', 'Upd', 'Mac', 'FpsBa'); $script:ShotIdx = -1
-    $script:Shots += 'NavCross', 'NavAim'
+    $script:Shots += 'NavCross', 'NavAim', 'NavTime'
     $ShotScroll = @{ Mac = 'NavNet', 'MacList'; SetGen = 'NavSettings', 'ThemeRow'; GamePing = 'NavNet', 'GamePingList'; LibCfg = 'NavLib', 'GameCfgList'; Tcp = 'NavNet', 'ListTcp'; Curves = 'NavPad', 'CurveLine'; Health = 'NavDash', 'HealthList'; MonMore = 'NavMon', 'BtnGpuBack'; CleanMore = 'NavClean', 'BtnCleanAll'; FpsBa = 'NavFpsTool', 'FpsRuns' }   # page, element scrolled into view
     $ShotScroll.Board = 'NavBench', 'BtnBoardJoin'
     $script:Shots += 'NavSaves', 'Board'
