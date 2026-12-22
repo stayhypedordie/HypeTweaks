@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.35'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.36'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -2249,15 +2249,15 @@ $Xaml = @'
     <FontFamily x:Key="Icons">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
     <CubicEase x:Key="Out" EasingMode="EaseOut"/>
 
-    <Style x:Key="H1" TargetType="TextBlock"><Setter Property="FontSize" Value="26"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="#F5F5F7"/></Style>
+    <Style x:Key="H1" TargetType="TextBlock"><Setter Property="FontSize" Value="24"/><Setter Property="FontWeight" Value="Bold"/><Setter Property="Foreground" Value="#F5F5F7"/></Style>
     <Style x:Key="Sub" TargetType="TextBlock"><Setter Property="FontSize" Value="13.5"/><Setter Property="Foreground" Value="#8E8E96"/><Setter Property="Margin" Value="0,4,0,0"/><Setter Property="TextWrapping" Value="Wrap"/></Style>
     <Style x:Key="H2" TargetType="TextBlock"><Setter Property="FontSize" Value="11"/><Setter Property="FontWeight" Value="Bold"/><Setter Property="Foreground" Value="#FF4A62"/><Setter Property="Margin" Value="2,22,0,10"/></Style>
     <Style x:Key="Label" TargetType="TextBlock"><Setter Property="FontSize" Value="11"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="#6E6E76"/></Style>
     <Style x:Key="Small" TargetType="TextBlock"><Setter Property="FontSize" Value="12.5"/><Setter Property="Foreground" Value="#8E8E96"/><Setter Property="TextWrapping" Value="Wrap"/></Style>
 
     <Style x:Key="Card" TargetType="Border">
-      <Setter Property="Background" Value="#111113"/><Setter Property="CornerRadius" Value="12"/><Setter Property="Padding" Value="20,16"/>
-      <Setter Property="BorderBrush" Value="#1F1F23"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Margin" Value="0,0,0,10"/>
+      <Setter Property="Background" Value="#0F0F11"/><Setter Property="CornerRadius" Value="10"/><Setter Property="Padding" Value="20,16"/>
+      <Setter Property="BorderBrush" Value="#1B1B1F"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Margin" Value="0,0,0,10"/>
       <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="#2E2E34"/></Trigger></Style.Triggers>
     </Style>
 
@@ -2317,6 +2317,55 @@ $Xaml = @'
               <DoubleAnimation Storyboard.TargetName="Bar" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.22" EasingFunction="{StaticResource Out}"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
             <Trigger.ExitActions><BeginStoryboard><Storyboard>
               <DoubleAnimation Storyboard.TargetName="Bar" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="0" Duration="0:0:0.12"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+          </Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+
+    <!-- section rail on the left: icon over name, red marker on the open section -->
+    <Style x:Key="Rail" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="#76767E"/><Setter Property="Cursor" Value="Hand"/><Setter Property="GroupName" Value="Rail"/><Setter Property="Margin" Value="10,2"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
+        <Grid Height="60">
+          <Border x:Name="Bd" CornerRadius="10" Background="Transparent"/>
+          <Border x:Name="Bar" Width="3" CornerRadius="2" HorizontalAlignment="Left" Margin="-10,17,0,17" Background="{StaticResource AccentBrush}" RenderTransformOrigin="0.5,0.5"><Border.RenderTransform><ScaleTransform ScaleY="0"/></Border.RenderTransform></Border>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock x:Name="Ico" Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" FontFamily="{StaticResource Icons}" FontSize="18" HorizontalAlignment="Center"/>
+            <TextBlock Text="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+          </StackPanel>
+        </Grid>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#141417"/><Setter Property="Foreground" Value="#D6D6DC"/></Trigger>
+          <Trigger Property="IsChecked" Value="True">
+            <Setter TargetName="Bd" Property="Background" Value="#19191C"/><Setter Property="Foreground" Value="White"/><Setter TargetName="Ico" Property="Foreground" Value="{StaticResource AccentBrush}"/>
+            <Trigger.EnterActions><BeginStoryboard><Storyboard>
+              <DoubleAnimation Storyboard.TargetName="Bar" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.22" EasingFunction="{StaticResource Out}"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+            <Trigger.ExitActions><BeginStoryboard><Storyboard>
+              <DoubleAnimation Storyboard.TargetName="Bar" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="0" Duration="0:0:0.12"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+          </Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <!-- page tabs across the top: the red underline slides open on the open page -->
+    <Style x:Key="Tab" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="#85858D"/><Setter Property="Cursor" Value="Hand"/><Setter Property="GroupName" Value="Nav"/><Setter Property="FontSize" Value="13.5"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
+        <Grid Background="Transparent">
+          <Border x:Name="Bd" CornerRadius="7" Margin="2,8,2,9" Background="Transparent"/>
+          <StackPanel Orientation="Horizontal" Margin="14,15,14,17" VerticalAlignment="Center">
+            <TextBlock x:Name="Ico" Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" FontFamily="{StaticResource Icons}" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="#5E5E66"/>
+            <ContentPresenter VerticalAlignment="Center"/>
+          </StackPanel>
+          <Border x:Name="Line" Height="2" CornerRadius="1" VerticalAlignment="Bottom" Margin="12,0" Background="{StaticResource AccentBrush}" RenderTransformOrigin="0.5,0.5"><Border.RenderTransform><ScaleTransform ScaleX="0"/></Border.RenderTransform></Border>
+        </Grid>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#141417"/><Setter Property="Foreground" Value="#E6E6EA"/></Trigger>
+          <Trigger Property="IsChecked" Value="True">
+            <Setter Property="Foreground" Value="White"/><Setter TargetName="Ico" Property="Foreground" Value="{StaticResource AccentBrush}"/>
+            <Trigger.EnterActions><BeginStoryboard><Storyboard>
+              <DoubleAnimation Storyboard.TargetName="Line" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1" Duration="0:0:0.24" EasingFunction="{StaticResource Out}"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+            <Trigger.ExitActions><BeginStoryboard><Storyboard>
+              <DoubleAnimation Storyboard.TargetName="Line" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="0" Duration="0:0:0.12"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
           </Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
@@ -2513,13 +2562,14 @@ $Xaml = @'
     <Border x:Name="FxGlow2" Grid.ColumnSpan="2" Grid.RowSpan="3" IsHitTestVisible="False"><Border.Background><RadialGradientBrush Center="0.15,1" GradientOrigin="0.15,1" RadiusX="0.7" RadiusY="0.8"><GradientStop Color="#10B0001C" Offset="0"/><GradientStop Color="#00B0001C" Offset="1"/></RadialGradientBrush></Border.Background></Border>
     <Border x:Name="FxGrid" Grid.ColumnSpan="2" Grid.RowSpan="3" IsHitTestVisible="False"/>
     <Border x:Name="SideBg" Grid.RowSpan="3" Background="#0C0C0E" BorderThickness="0,0,1,0" BorderBrush="#18181B"/>
-    <StackPanel Orientation="Horizontal" Margin="22,0,0,0" VerticalAlignment="Center">
+    <StackPanel x:Name="Brand" Orientation="Horizontal" Margin="22,0,0,0" VerticalAlignment="Center">
       <Border Width="30" Height="30" CornerRadius="8" Background="#0E0E10" BorderBrush="#3A0D14" BorderThickness="1">
         <Viewbox Margin='5.5'><Canvas Width='24' Height='24'><Rectangle Canvas.Left='1' Canvas.Top='8.6' Width='4.4' Height='11.4' RadiusX='1.2' RadiusY='1.2' Fill='White'/><Rectangle Canvas.Left='5' Canvas.Top='12.4' Width='5' Height='3.6' Fill='White'/><Rectangle Canvas.Left='9.6' Canvas.Top='8.6' Width='4.4' Height='11.4' RadiusX='1.2' RadiusY='1.2' Fill='White'/><Rectangle Canvas.Left='8.4' Canvas.Top='4' Width='14.6' Height='3.6' RadiusX='1.2' RadiusY='1.2' Fill='#FF2E4A'/><Rectangle Canvas.Left='15.6' Canvas.Top='4' Width='4.4' Height='16' RadiusX='1.2' RadiusY='1.2' Fill='#FF2E4A'/></Canvas></Viewbox><!-- HT logo: white H, red T (same shapes as assets\make-icon.ps1) -->
       </Border>
-      <TextBlock FontSize="15.5" FontWeight="Bold" Margin="10,0,0,0" VerticalAlignment="Center"><Run Text="HYPE"/><Run Text=" TWEAKS" Foreground="#FF2E4A"/></TextBlock>
+      <TextBlock x:Name="BrandText" FontSize="15.5" FontWeight="Bold" Margin="10,0,0,0" VerticalAlignment="Center"><Run Text="HYPE"/><Run Text=" TWEAKS" Foreground="#FF2E4A"/></TextBlock>
     </StackPanel>
-    <Grid Grid.Column="1" Width="320" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="32,0,0,0" WindowChrome.IsHitTestVisibleInChrome="True">
+    <TextBlock x:Name="TxtGroup" Grid.Column="1" VerticalAlignment="Center" Margin="24,0,0,0" FontSize="14" FontWeight="Bold" Visibility="Collapsed" IsHitTestVisible="False"><Run Text="HYPE"/><Run Text=" TWEAKS" Foreground="#FF2E4A"/><Run Text="    /    " Foreground="#3A3A40"/><Run x:Name="RunGroup" Text="Overview" Foreground="#A6A6AE" FontWeight="SemiBold"/></TextBlock>
+    <Grid x:Name="SearchBox" Grid.Column="1" Width="320" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="32,0,0,0" WindowChrome.IsHitTestVisibleInChrome="True">
       <TextBox x:Name="TxtSearch" Height="34" Padding="34,0,10,0"/>
       <TextBlock Text="&#xE721;" FontFamily="{StaticResource Icons}" Foreground="#77777F" Margin="12,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
       <TextBlock x:Name="TxtSearchHint" Text="Search all tweaks..." Foreground="#5E5E66" Margin="35,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
@@ -2543,22 +2593,24 @@ $Xaml = @'
       <RadioButton x:Name="NavFans" Style="{StaticResource Nav}" Tag="&#xE9CA;" Content="Fans &amp; Cooling"/>
       <RadioButton x:Name="NavBoost" Style="{StaticResource Nav}" Tag="&#xE945;" Content="Game Boost"/>
       <RadioButton x:Name="NavSvc" Style="{StaticResource Nav}" Tag="&#xE71D;" Content="Services"/>
-      <TextBlock Tag="DISPLAY &amp; INPUT" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
+      <TextBlock Tag="DISPLAY &amp; AUDIO" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
       <RadioButton x:Name="NavDisplay" Style="{StaticResource Nav}" Tag="&#xE7F8;" Content="Display"/>
       <RadioButton x:Name="NavStretch" Style="{StaticResource Nav}" Tag="&#xE740;" Content="Stretched Res"/>
       <RadioButton x:Name="NavColor" Style="{StaticResource Nav}" Tag="&#xE790;" Content="Color &amp; Quality"/>
+      <RadioButton x:Name="NavAudio" Style="{StaticResource Nav}" Tag="&#xE767;" Content="Audio"/>
+      <TextBlock Tag="INPUT" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
       <RadioButton x:Name="NavInput" Style="{StaticResource Nav}" Tag="&#xE916;" Content="Input &amp; Latency"/>
       <RadioButton x:Name="NavMouse" Style="{StaticResource Nav}" Tag="&#xE962;" Content="Mouse"/>
       <RadioButton x:Name="NavKeys" Style="{StaticResource Nav}" Tag="&#xE765;" Content="Keyboard"/>
       <RadioButton x:Name="NavPad" Style="{StaticResource Nav}" Tag="&#xE7FC;" Content="Controller"/>
       <RadioButton x:Name="NavMacro" Style="{StaticResource Nav}" Tag="&#xE8B0;" Content="Macros"/>
-      <RadioButton x:Name="NavAudio" Style="{StaticResource Nav}" Tag="&#xE767;" Content="Audio"/>
       <TextBlock Tag="SYSTEM" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
       <RadioButton x:Name="NavNet" Style="{StaticResource Nav}" Tag="&#xE968;" Content="Network &amp; Wi-Fi"/>
       <RadioButton x:Name="NavPriv" Style="{StaticResource Nav}" Tag="&#xE72E;" Content="Privacy &amp; Bloat"/>
       <RadioButton x:Name="NavWin" Style="{StaticResource Nav}" Tag="&#xE770;" Content="Windows &amp; QoL"/>
       <RadioButton x:Name="NavDebloat" Style="{StaticResource Nav}" Tag="&#xE7B8;" Content="Debloat Apps"/>
       <RadioButton x:Name="NavStart" Style="{StaticResource Nav}" Tag="&#xE7E8;" Content="Startup Apps"/>
+      <TextBlock Tag="CLEANUP &amp; REPAIR" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
       <RadioButton x:Name="NavClean" Style="{StaticResource Nav}" Tag="&#xE74D;" Content="Cleaner"/>
       <RadioButton x:Name="NavStorage" Style="{StaticResource Nav}" Tag="&#xEDA2;" Content="Storage"/>
       <RadioButton x:Name="NavFixer" Style="{StaticResource Nav}" Tag="&#xE90F;" Content="Fixer"/>
@@ -2580,6 +2632,7 @@ $Xaml = @'
       <RadioButton x:Name="NavAbout" Style="{StaticResource Nav}" Tag="&#xE946;" Content="About"/>
       <RadioButton x:Name="NavSettings" Style="{StaticResource Nav}" Tag="&#xE713;" Content="Settings"/>
     </StackPanel></ScrollViewer>
+    <StackPanel x:Name="Rail" Grid.Row="1" Margin="0,4,0,0" Visibility="Collapsed"/>
     <Button x:Name="BtnUpdPill" Grid.Row="1" Grid.RowSpan="2" VerticalAlignment="Bottom" Margin="16,0,16,42" Style="{StaticResource BtnBig}" FontSize="13" Padding="12,9" Visibility="Collapsed">
       <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE896;" FontFamily="{StaticResource Icons}" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock x:Name="TxtUpdPill" Text="Update available"/></StackPanel></Button>
     <TextBlock Grid.Row="1" Grid.RowSpan="2" VerticalAlignment="Bottom" Margin="26,0,0,16" Style="{StaticResource Small}" FontSize="11.5" x:Name="TxtVersion"/>
@@ -2590,7 +2643,7 @@ $Xaml = @'
     <Grid Grid.Row="1" Grid.Column="1">
       <!-- DASHBOARD -->
       <ScrollViewer x:Name="PageDash" VerticalScrollBarVisibility="Auto">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,18"><StackPanel Margin="0,0,160,0"><TextBlock Text="Dashboard" Style="{StaticResource H1}"/>
             <TextBlock Text="Live system status, one-click optimization and health checks." Style="{StaticResource Sub}" Margin="0,4,0,0"/></StackPanel>
             <Button x:Name="BtnDashCustom" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0">
@@ -2699,7 +2752,7 @@ $Xaml = @'
 
       <!-- RECOMMENDED SETTINGS -->
       <ScrollViewer x:Name="PageRec" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,14"><StackPanel Margin="0,0,230,0"><TextBlock Text="Recommended settings" Style="{StaticResource H1}"/>
             <TextBlock Text="Picked for your hardware. Windows settings Hype Tweaks can change for you, and the in-game settings that suit your PC." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnRecAll" Style="{StaticResource BtnBig}" Width="210" HorizontalAlignment="Right" VerticalAlignment="Center"><TextBlock x:Name="TxtRecAll" Text="Apply all"/></Button></Grid>
@@ -2713,7 +2766,7 @@ $Xaml = @'
 
       <!-- PERFORMANCE -->
       <ScrollViewer x:Name="PagePerf" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,200,0"><TextBlock Text="FPS &amp; Performance" Style="{StaticResource H1}"/>
             <TextBlock Text="CPU, GPU and scheduler settings for higher, steadier frame rates." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnRecPerf" Tag="Perf" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
@@ -2740,7 +2793,7 @@ $Xaml = @'
 
       <!-- INPUT -->
       <ScrollViewer x:Name="PageInput" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,200,0"><TextBlock Text="Input &amp; Latency" Style="{StaticResource H1}"/>
             <TextBlock Text="Mouse, keyboard and system latency settings for raw, consistent and responsive input." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnRecInput" Tag="Input" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
@@ -2774,7 +2827,7 @@ $Xaml = @'
 
       <!-- MOUSE -->
       <ScrollViewer x:Name="PageMouse" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,200,0"><TextBlock Text="Mouse" Style="{StaticResource H1}"/>
             <TextBlock Text="Raw, 1:1 aim: no acceleration, no skipped pixels, nothing between your hand and the crosshair." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnRecMouse" Tag="Mouse" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
@@ -2818,7 +2871,7 @@ $Xaml = @'
 
       <!-- KEYBOARD -->
       <ScrollViewer x:Name="PageMacro" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <TextBlock Text="Macros" Style="{StaticResource H1}"/>
           <TextBlock Text="Auto clicker, anti-AFK and macros you record and play back. Each one has a hotkey, so you can use it inside a game." Style="{StaticResource Sub}"/>
           <Border Style="{StaticResource Card}" Margin="0,12,0,0" Padding="16,12" Background="#2A1015"><TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Foreground="#FFB3BC" Text="Some online games ban auto clickers, macros or anti-AFK tools. Only use them where the game allows it."/></Border>
@@ -2847,7 +2900,7 @@ $Xaml = @'
         </StackPanel>
       </ScrollViewer>
       <ScrollViewer x:Name="PageKeys" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,200,0"><TextBlock Text="Keyboard" Style="{StaticResource H1}"/>
             <TextBlock Text="Faster key repeat with Filter Keys, and no popups or shortcuts that pull you out of a game." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnRecKeys" Tag="Keys" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
@@ -2880,7 +2933,7 @@ $Xaml = @'
 
       <!-- NETWORK -->
       <ScrollViewer x:Name="PageNet" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,200,0"><TextBlock Text="Network &amp; Wi-Fi" Style="{StaticResource H1}"/>
             <TextBlock Text="Lower ping on Ethernet and Wi-Fi, test your connection, pick the fastest DNS and repair networking." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnRecNet" Tag="Net" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
@@ -2980,7 +3033,7 @@ $Xaml = @'
 
       <!-- PRIVACY -->
       <ScrollViewer x:Name="PagePriv" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,200,0"><TextBlock Text="Privacy &amp; Bloat" Style="{StaticResource H1}"/>
             <TextBlock Text="Turn off tracking, ads and background services that take CPU, RAM and bandwidth." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnRecPriv" Tag="Priv" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
@@ -2990,7 +3043,7 @@ $Xaml = @'
 
       <!-- MONITOR -->
       <ScrollViewer x:Name="PageMon" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <TextBlock Text="Monitor" Style="{StaticResource H1}"/>
           <TextBlock Text="Live CPU, GPU, memory, disk, network, clocks and temperatures over the last 2 minutes, plus driver and Windows Update checks and driver installs." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
           <UniformGrid x:Name="MonGrid" Columns="3" Margin="0,0,-10,0"/>
@@ -3021,7 +3074,7 @@ $Xaml = @'
 
       <!-- FIXER -->
       <ScrollViewer x:Name="PageFixer" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <TextBlock Text="Fixer" Style="{StaticResource H1}"/>
           <TextBlock Text="One-click repairs for common Windows problems. Run one fix at a time; the result shows in the log." Style="{StaticResource Sub}" Margin="0,4,0,14"/>
           <TextBox x:Name="TxtFixOut" Style="{StaticResource Log}" Height="120" Margin="0,0,0,14" Text="Pick a fix below."/>
@@ -3031,7 +3084,7 @@ $Xaml = @'
 
       <!-- GAME PROFILES -->
       <ScrollViewer x:Name="PageProfiles" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <TextBlock Text="Game Profiles" Style="{StaticResource H1}"/>
           <TextBlock Text="One click sets your Ethernet and Wi-Fi drivers, NVIDIA graphics driver and Windows game settings for how you play. Switching undoes what the last profile changed, and every change is backed up." Style="{StaticResource Sub}" Margin="0,4,0,8"/>
           <TextBlock x:Name="TxtProfHw" Style="{StaticResource Small}" Margin="0,0,0,14"/>
@@ -3043,7 +3096,7 @@ $Xaml = @'
 
       <!-- COLOR & QUALITY -->
       <ScrollViewer x:Name="PageColor" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <TextBlock Text="Color &amp; Quality" Style="{StaticResource H1}"/>
           <TextBlock Text="Change your screen's colors and resolution and see it live. Every change goes back by itself after 15 seconds unless you click Keep, so you can never get stuck with a bad picture." Style="{StaticResource Sub}" Margin="0,4,0,14"/>
           <Border x:Name="KeepBar" Visibility="Collapsed" CornerRadius="12" Padding="18,12" Margin="0,0,0,12" Background="#24161A" BorderBrush="#FF2E4A" BorderThickness="1"><Grid>
@@ -3183,7 +3236,7 @@ $Xaml = @'
 
       <!-- SYSTEM DETAILS (opened from the dashboard's System card) -->
       <ScrollViewer x:Name="PageSys" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid><StackPanel Margin="0,0,220,0"><TextBlock Text="System details" Style="{StaticResource H1}"/>
             <TextBlock Text="Everything about your PC's hardware, drivers and Windows." Style="{StaticResource Sub}"/></StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -3196,7 +3249,7 @@ $Xaml = @'
       <!-- SEARCH RESULTS -->
       <!-- GRAPHICS CARD -->
       <ScrollViewer x:Name="PageGpu" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <TextBlock Text="Graphics Card" Style="{StaticResource H1}"/>
           <TextBlock Text="Live clocks, power, temperature and PCIe link of your graphics card, and the tools to tune it." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
           <Border Style="{StaticResource Card}" Padding="22,18" Margin="0,0,0,10"><StackPanel>
@@ -3215,7 +3268,7 @@ $Xaml = @'
 
       <!-- AUDIO -->
       <ScrollViewer x:Name="PageAudio" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,200,0"><TextBlock Text="Audio" Style="{StaticResource H1}"/>
             <TextBlock Text="Clear, steady game sound: no volume ducking or surprises, and quick links to every sound setting." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnRecAudio" Tag="Audio" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
@@ -3258,7 +3311,7 @@ $Xaml = @'
 
       <!-- SERVICES -->
       <ScrollViewer x:Name="PageSvc" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,200,0"><TextBlock Text="Services" Style="{StaticResource H1}"/>
             <TextBlock Text="Windows background services you can safely switch off if you do not use them. Each one starts again with Undo." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnRecSvc" Tag="Svc" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
@@ -3268,7 +3321,7 @@ $Xaml = @'
 
       <!-- STORAGE -->
       <ScrollViewer x:Name="PageStorage" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,200,0"><TextBlock Text="Storage" Style="{StaticResource H1}"/>
             <TextBlock Text="Drive health, SSD wear and TRIM, what fills your disk, and the page file." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnRecDisk" Tag="Disk" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
@@ -3299,7 +3352,7 @@ $Xaml = @'
 
       <!-- SECURITY -->
       <ScrollViewer x:Name="PageSec" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <TextBlock Text="Security" Style="{StaticResource H1}"/>
           <TextBlock Text="A quick check of what keeps your PC safe, and what games with anti-cheat (Valorant, Battlefield, Call of Duty) need." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
           <Border Style="{StaticResource Card}" Padding="22,18" Margin="0,0,0,10"><StackPanel>
@@ -3320,7 +3373,7 @@ $Xaml = @'
 
       <!-- GAME LIBRARY -->
       <ScrollViewer x:Name="PageSpotify" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <TextBlock Text="Spotify" Style="{StaticResource H1}"/>
           <TextBlock Text="Control Spotify without leaving Hype Tweaks or your game: see what is playing, play, skip, shuffle, repeat, seek and set its volume." Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,4,0,14"/>
           <Border Style="{StaticResource Card}" Padding="22"><Grid>
@@ -3366,7 +3419,7 @@ $Xaml = @'
       </ScrollViewer>
 
       <ScrollViewer x:Name="PageAbout" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Border CornerRadius="14" Padding="28,24" Margin="0,0,0,12" BorderBrush="#1F1F23" BorderThickness="1">
             <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#1A0B0E" Offset="0"/><GradientStop Color="#111113" Offset="0.5"/></LinearGradientBrush></Border.Background>
             <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -3395,10 +3448,10 @@ $Xaml = @'
               <Grid Margin="0,8,0,0" TextElement.FontSize="13"><Grid.ColumnDefinitions><ColumnDefinition Width="140"/><ColumnDefinition/></Grid.ColumnDefinitions>
                 <Grid.RowDefinitions><RowDefinition Height="21"/><RowDefinition Height="21"/><RowDefinition Height="21"/><RowDefinition Height="21"/><RowDefinition Height="21"/></Grid.RowDefinitions>
                 <TextBlock Text="Ctrl + F" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas"/><TextBlock Grid.Column="1" Text="Search every tweak and page" Foreground="#D6D6DC"/>
-                <TextBlock Grid.Row="1" Text="Ctrl + Tab" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas"/><TextBlock Grid.Row="1" Grid.Column="1" Text="Next page (Shift: previous)" Foreground="#D6D6DC"/>
-                <TextBlock Grid.Row="2" Text="Ctrl + 1 to 9" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas"/><TextBlock Grid.Row="2" Grid.Column="1" Text="Jump to a page in the sidebar" Foreground="#D6D6DC"/>
+                <TextBlock Grid.Row="1" Text="Ctrl + Tab" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas"/><TextBlock Grid.Row="1" Grid.Column="1" Text="Next tab (Shift: previous)" Foreground="#D6D6DC"/>
+                <TextBlock Grid.Row="2" Text="Ctrl + 1 to 9" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas"/><TextBlock Grid.Row="2" Grid.Column="1" Text="Jump to a tab in this section" Foreground="#D6D6DC"/>
                 <TextBlock Grid.Row="3" Text="Right-click" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas"/><TextBlock Grid.Row="3" Grid.Column="1" Text="More on any page, card, game or tab" Foreground="#D6D6DC"/>
-                <TextBlock Grid.Row="4" Text="Group name" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas"/><TextBlock Grid.Row="4" Grid.Column="1" Text="Click to fold a sidebar group" Foreground="#D6D6DC"/>
+                <TextBlock Grid.Row="4" Text="Settings" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas"/><TextBlock Grid.Row="4" Grid.Column="1" Text="Layout: tabs, or a sidebar on any edge" Foreground="#D6D6DC"/>
               </Grid>
             </StackPanel></Border>
           </UniformGrid>
@@ -3408,7 +3461,7 @@ $Xaml = @'
       </ScrollViewer>
 
       <ScrollViewer x:Name="PageLib" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,160,0"><TextBlock Text="Game Hub" Style="{StaticResource H1}"/>
             <TextBlock Text="All your installed games from Steam, Epic, Riot, Battle.net, EA and Ubisoft in one place. Click Play to launch; right-click a game for more." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnLibScan" Content="Scan again" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
@@ -3459,7 +3512,7 @@ $Xaml = @'
 
       <!-- FPS OVERLAY & TEST -->
       <ScrollViewer x:Name="PageFpsTool" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <TextBlock Text="FPS Overlay &amp; Test" Style="{StaticResource H1}"/>
           <TextBlock Text="See your real frame rate in game and measure average FPS and 1% lows, to prove what your tweaks changed." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
           <Border Style="{StaticResource Card}" Padding="22,18" Margin="0,0,0,10"><Grid>
@@ -3496,7 +3549,7 @@ $Xaml = @'
 
       <!-- HISTORY -->
       <ScrollViewer x:Name="PageHist" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,160,0"><TextBlock Text="History" Style="{StaticResource H1}"/>
             <TextBlock Text="Every change Hype Tweaks made on this PC, newest first. Undo any of them right here." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnHistClear" Content="Clear list" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
@@ -3505,7 +3558,7 @@ $Xaml = @'
       </ScrollViewer>
 
       <ScrollViewer x:Name="PageHwid" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,300,0"><TextBlock Text="Hardware IDs" Style="{StaticResource H1}"/>
             <TextBlock Text="The serial numbers and IDs of every part, the ones games, anti-cheat and Windows activation use to recognize this PC. Read-only: nothing here is changed." Style="{StaticResource Sub}" TextWrapping="Wrap"/></StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -3519,7 +3572,7 @@ $Xaml = @'
       </ScrollViewer>
 
       <ScrollViewer x:Name="PageSpecs" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,430,0"><TextBlock Text="LARP Specs" Style="{StaticResource H1}"/>
             <TextBlock Text="Change the names Task Manager, Device Manager and Settings show for your processor, graphics cards and drives, and the PC maker and model in Settings > System > About. Only the name changes: the parts, their speed and your games stay exactly the same." Style="{StaticResource Sub}" TextWrapping="Wrap"/></StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -3533,7 +3586,7 @@ $Xaml = @'
       </ScrollViewer>
 
       <ScrollViewer x:Name="PageStretch" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <TextBlock Text="Stretched Resolution" Style="{StaticResource H1}"/>
           <TextBlock Text="Play at 4:3 or another lower resolution stretched to fill your screen: wider-looking players and higher FPS, like the pros in Valorant, Fortnite and CS2." Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,4,0,14"/>
           <Border x:Name="StretchKeepBar" Visibility="Collapsed" CornerRadius="12" Padding="18,12" Margin="0,0,0,12" Background="#24161A" BorderBrush="#FF2E4A" BorderThickness="1"><Grid>
@@ -3567,7 +3620,7 @@ $Xaml = @'
       </ScrollViewer>
 
       <ScrollViewer x:Name="PageOc" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,140,0"><TextBlock Text="Overclocking" Style="{StaticResource H1}"/>
             <TextBlock Text="Where your CPU, memory and graphics card stand, the safe one-click limits, and a step-by-step plan for the rest." Style="{StaticResource Sub}" TextWrapping="Wrap"/></StackPanel>
             <Button x:Name="BtnOcRefresh" Content="Refresh" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
@@ -3590,7 +3643,7 @@ $Xaml = @'
       </ScrollViewer>
 
       <ScrollViewer x:Name="PageSearch" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <TextBlock Text="Search results" Style="{StaticResource H1}"/>
           <TextBlock x:Name="TxtSearchCount" Style="{StaticResource Sub}" Margin="0,4,0,18"/>
           <StackPanel x:Name="SearchList"/>
@@ -3599,7 +3652,7 @@ $Xaml = @'
 
       <!-- BENCHMARK: a cartoon race; each stage is one test -->
       <ScrollViewer x:Name="PageBench" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <TextBlock Text="Benchmark" Style="{StaticResource H1}"/>
           <TextBlock Text="Run it once before you tweak (that run is your baseline), then again after tweaking and restarting, to see what really changed. Close games and heavy apps first." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
           <Grid Margin="0,0,8,26">
@@ -3678,7 +3731,7 @@ $Xaml = @'
 
       <!-- WINDOWS -->
       <ScrollViewer x:Name="PageWin" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,200,0"><TextBlock Text="Windows &amp; QoL" Style="{StaticResource H1}"/>
             <TextBlock Text="Stop surprise restarts and annoyances, and make Windows nicer to use." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnRecWin" Tag="Win" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
@@ -3688,7 +3741,7 @@ $Xaml = @'
 
       <!-- DEBLOAT -->
       <ScrollViewer x:Name="PageDebloat" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,200,0"><TextBlock Text="Debloat Apps" Style="{StaticResource H1}"/>
             <TextBlock Text="Pick the preinstalled apps you never use and remove them in one go. Only apps on this PC are listed; any of them can be reinstalled from the Microsoft Store." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnDebloatAll" Style="{StaticResource BtnBig}" Width="200" HorizontalAlignment="Right" VerticalAlignment="Center"><TextBlock x:Name="TxtDebloatBtn" Text="Remove selected"/></Button></Grid>
@@ -3712,7 +3765,7 @@ $Xaml = @'
 
       <!-- CLEANER -->
       <ScrollViewer x:Name="PageClean" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <TextBlock Text="Cleaner" Style="{StaticResource H1}"/>
           <TextBlock Text="Free disk space safely. Every item shows how much space it takes as soon as you open this page; files in use are skipped." Style="{StaticResource Sub}" Margin="0,4,0,16"/>
           <Border Style="{StaticResource Card}" Padding="26,22"><Grid>
@@ -3754,7 +3807,7 @@ $Xaml = @'
 
       <!-- STARTUP -->
       <ScrollViewer x:Name="PageStart" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,140,0"><TextBlock Text="Startup Apps" Style="{StaticResource H1}"/>
             <TextBlock Text="Apps that launch with Windows. Fewer means faster boot and more free RAM and CPU in games. Uses the same switch as Task Manager." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnStartRefresh" Content="Refresh" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
@@ -3771,7 +3824,7 @@ $Xaml = @'
       <!-- BOOST -->
       <!-- DISPLAY -->
       <ScrollViewer x:Name="PageDisplay" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,200,0"><TextBlock Text="Display" Style="{StaticResource H1}"/>
             <TextBlock Text="Monitor and frame presentation settings for smoother motion and lower display latency." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnRecDisplay" Tag="Display" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
@@ -3800,7 +3853,7 @@ $Xaml = @'
 
       <!-- CONTROLLER -->
       <ScrollViewer x:Name="PagePad" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,200,0"><TextBlock Text="Controller" Style="{StaticResource H1}"/>
             <TextBlock Text="Test your controller live, check stick drift and polling rate, and stop Windows interrupting it." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnRecPad" Tag="Pad" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
@@ -3921,7 +3974,7 @@ $Xaml = @'
 
       <!-- APPS & UPDATES -->
       <ScrollViewer x:Name="PageApps" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,300,0"><TextBlock Text="Apps &amp; Updates" Style="{StaticResource H1}"/>
             <TextBlock Text="Update your installed programs and uninstall the ones you don't need. Updates come from winget, Windows' own package manager." Style="{StaticResource Sub}"/></StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -3937,7 +3990,7 @@ $Xaml = @'
         </StackPanel>
       </ScrollViewer>
       <ScrollViewer x:Name="PageUninst" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,140,0"><TextBlock Text="Uninstaller" Style="{StaticResource H1}"/>
             <TextBlock Text="Remove programs completely: their own uninstaller runs first, then Hype Tweaks finds the files and registry entries they leave behind. Right-click a program for Force remove and more." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnUnRefresh" Content="Refresh" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
@@ -3965,7 +4018,7 @@ $Xaml = @'
       <!-- TOOL DOWNLOADS -->
       <!-- FANS -->
       <ScrollViewer x:Name="PageFans" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <TextBlock Text="Fans &amp; Cooling" Style="{StaticResource H1}"/>
           <TextBlock x:Name="TxtFanPc" Style="{StaticResource Sub}" Margin="0,4,0,16"/>
           <UniformGrid Columns="3" Margin="-5,0,-5,6">
@@ -4002,14 +4055,14 @@ $Xaml = @'
       </ScrollViewer>
 
       <ScrollViewer x:Name="PageRecApps" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <TextBlock Text="Recommended Apps" Style="{StaticResource H1}"/>
           <TextBlock Text="Our picks for each job, and why. BEST PICK is the one we would install first. Installs come from the official source through winget; nothing installs until you click." Style="{StaticResource Sub}"/>
           <StackPanel x:Name="AppsList"/>
         </StackPanel>
       </ScrollViewer>
       <ScrollViewer x:Name="PageTools" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <TextBlock Text="Tools &amp; Downloads" Style="{StaticResource H1}"/>
           <TextBlock Text="Trusted tools and everyday apps, installed in one click from their official sources with winget (Windows' own package manager). Nothing installs until you click." Style="{StaticResource Sub}" Margin="0,4,0,16"/>
           <Border Style="{StaticResource Card}" Padding="24,20" BorderBrush="#FF2E4A"><Grid>
@@ -4046,7 +4099,7 @@ $Xaml = @'
 
       <!-- SETTINGS -->
       <ScrollViewer x:Name="PageSettings" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <TextBlock Text="Settings" Style="{StaticResource H1}"/>
           <TextBlock Text="Your account, updates, how the app behaves, saved configs and backups." Style="{StaticResource Sub}" Margin="0,4,0,0"/>
 
@@ -4137,7 +4190,7 @@ $Xaml = @'
               <StackPanel Margin="0,0,12,0"><TextBlock Text="Intro animation" FontWeight="SemiBold"/><TextBlock Text="The logo animation when Hype Tweaks opens. Click it to skip." Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
               <ToggleButton x:Name="SwIntro" Grid.Column="1" Style="{StaticResource Switch}" VerticalAlignment="Center"/></Grid></Border>
             <Border Style="{StaticResource Card}" Margin="5,0,5,10"><StackPanel>
-              <TextBlock Text="Sidebar position" FontWeight="SemiBold"/><TextBlock Text="Or drag the grip in the sidebar's corner to any edge." Style="{StaticResource Small}" TextWrapping="Wrap"/>
+              <TextBlock Text="Layout" FontWeight="SemiBold"/><TextBlock Text="Tabs: sections on the left and their pages as tabs on top. Or a classic sidebar on any edge; drag its corner grip to move it." Style="{StaticResource Small}" TextWrapping="Wrap"/>
               <WrapPanel x:Name="DockRow" Margin="0,10,0,0"/></StackPanel></Border>
             <Border Style="{StaticResource Card}" Margin="5,0,5,10"><StackPanel>
               <TextBlock Text="Your own color" FontWeight="SemiBold"/><TextBlock Text="Any color as a hex code, like #00E5FF. Used after a restart of the app." Style="{StaticResource Small}"/>
@@ -4182,7 +4235,7 @@ $Xaml = @'
       </ScrollViewer>
 
       <ScrollViewer x:Name="PageBoost" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel Margin="32,6,32,28">
+        <StackPanel Margin="32,24,32,28">
           <TextBlock Text="Game Boost" Style="{StaticResource H1}"/>
           <TextBlock Text="Windows will always start these games with higher CPU priority, so background apps cannot steal their CPU time." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
           <Border Style="{StaticResource Card}"><StackPanel>
@@ -7794,12 +7847,18 @@ function Set-Fx([bool]$On) { foreach ($n in 'FxGlow1', 'FxGlow2', 'FxGrid') { $u
 # graphics without full hardware drawing (old or basic GPUs, remote desktop): effects start off unless turned on
 $LowGfx = ([Windows.Media.RenderCapability]::Tier -shr 16) -lt 2
 function Test-Fx { if ($null -ne $AppSettings.Fx) { [bool]$AppSettings.Fx } else { -not $LowGfx } }
-function Update-NavHidden {   # hidden pages, and pages in a folded group (the open page always shows)
-    $h = @($AppSettings.HiddenPages); $fold = @($AppSettings.NavFolded); $bar = $script:Dock -in 'Top', 'Bottom'; $sec = $null
+function Update-NavHidden {   # hidden pages; folded groups in a sidebar; with tabs, only the open page's section
+    $h = @($AppSettings.HiddenPages); $fold = @($AppSettings.NavFolded); $bar = $script:Dock -in 'Top', 'Bottom'; $tabs = $script:Dock -eq 'Tabs'; $sec = $null; $live = @{}
+    foreach ($c in $NavPanel.Children) { if ($c -is [Windows.Controls.TextBlock]) { $sec = "$($c.Tag)" } elseif ($c.IsChecked) { $script:TabGroup = $sec; $script:GroupLast[$sec] = $c.Name; $open = $c; break } }
+    $sec = $null
     foreach ($c in $NavPanel.Children) {
         if ($c -is [Windows.Controls.TextBlock]) { $sec = "$($c.Tag)"; Set-NavHeading $c ($sec -in $fold); continue }
-        $c.Visibility = if ($c.Name -in $h -or (-not $bar -and $sec -in $fold -and -not $c.IsChecked)) { 'Collapsed' } else { 'Visible' }
+        if ($c.Name -notin $h) { $live[$sec] = $true }
+        $c.Visibility = if ($c.Name -in $h) { 'Collapsed' } elseif ($tabs) { if ($sec -eq $script:TabGroup) { 'Visible' } else { 'Collapsed' } } elseif (-not $bar -and $sec -in $fold -and -not $c.IsChecked) { 'Collapsed' } else { 'Visible' }
     }
+    foreach ($r in $ui.Rail.Children) { $r.IsChecked = $r.Uid -eq $script:TabGroup; $r.Visibility = if ($live[$r.Uid]) { 'Visible' } else { 'Collapsed' } }
+    $ui.RunGroup.Text = "$($RailNames[$script:TabGroup])"
+    if ($open -and $tabs) { $open.BringIntoView() }
 }
 function Set-NavHeading($T, [bool]$Folded) {   # "v GROUP" or "> GROUP"; the group name stays in Tag, which the saved order uses
     $T.Inlines.Clear()
@@ -7809,7 +7868,7 @@ function Set-NavHeading($T, [bool]$Folded) {   # "v GROUP" or "> GROUP"; the gro
 function Show-PillRow($Row, $Keys, [string]$Cur, [scriptblock]$Click) {
     $Row.Children.Clear(); foreach ($k in $Keys) { $b = New-Pill $k ($k -eq $Cur) $k $Click; $b.Margin = '0,0,8,0'; [void]$Row.Children.Add($b) }
 }
-function Show-DockPills { Show-PillRow $ui.DockRow @('Left', 'Right', 'Top', 'Bottom') "$script:Dock" { Set-Dock $this.Tag; Save-Dock; Show-DockPills }; foreach ($b in $ui.DockRow.Children) { $b.Margin = '0,0,6,6' } }
+function Show-DockPills { Show-PillRow $ui.DockRow @('Tabs', 'Left', 'Right', 'Top', 'Bottom') "$script:Dock" { Set-Dock $this.Tag; Save-Dock; Show-DockPills }; foreach ($b in $ui.DockRow.Children) { $b.Margin = '0,0,6,6' } }
 function Show-Customize {
     Show-DockPills
     Show-PillRow $ui.ScaleRow $Scales.Keys $(if ($Scales.Contains("$($AppSettings.Scale)")) { "$($AppSettings.Scale)" } else { '100%' }) { Set-AppSetting 'Scale' $this.Tag; Set-AppScale $Scales[$this.Tag]; Show-Customize }
@@ -8207,7 +8266,7 @@ $PageWords = @{ NavUninst = 'uninstall uninstaller remove delete program leftove
 foreach ($n in $Pages.Keys) {
     $ui[$n].Add_Checked({
         if ($ui.TxtSearch.Text) { $ui.TxtSearch.Text = '' }   # leaving search puts the cards back
-        if ($AppSettings.NavFolded) { Update-NavHidden }   # a page opened from search or a link shows in its folded group
+        if ($AppSettings.NavFolded -or $script:Dock -eq 'Tabs') { Update-NavHidden }   # tabs follow the page's section; a folded group shows the page opened from search
         foreach ($p in @($Pages.Values) + 'PageSys') { $ui[$p].Visibility = 'Collapsed' }
         $page = $ui[$Pages[$this.Name]]
         $page.Visibility = 'Visible'
@@ -8236,9 +8295,25 @@ foreach ($c in $NavOrig) {   # click a group heading to fold it
     $c.Add_MouseLeftButtonUp({ $f = @(@($AppSettings.NavFolded) | Where-Object { $_ }); $g = "$($this.Tag)"
         Set-AppSetting 'NavFolded' @(if ($g -in $f) { $f | Where-Object { $_ -ne $g } } else { $f + $g }); Update-NavHidden })
 }
+$RailIcons = @{ 'OVERVIEW' = 0xE80F; 'PERFORMANCE' = 0xEC4A; 'DISPLAY & AUDIO' = 0xE7F4; 'INPUT' = 0xE962; 'SYSTEM' = 0xE713; 'CLEANUP & REPAIR' = 0xE90F; 'GAMING' = 0xE7FC; 'APPS' = 0xE71D; 'INFO' = 0xE946 }
+$script:TabGroup = 'OVERVIEW'; $script:GroupLast = @{}; $RailNames = @{}; $TitleCase = (Get-Culture).TextInfo
+foreach ($c in $NavOrig) {
+    if ($c -isnot [Windows.Controls.TextBlock]) { continue }
+    $g = "$($c.Tag)"; $RailNames[$g] = $TitleCase.ToTitleCase($g.ToLower())
+    $r = New-Object Windows.Controls.RadioButton -Property @{ Style = $Window.FindResource('Rail'); Uid = $g; Content = $TitleCase.ToTitleCase(($g -split ' & ')[0].ToLower()); Tag = [string][char]$(if ($RailIcons[$g]) { $RailIcons[$g] } else { 0xE8A9 }); ToolTip = $RailNames[$g] }
+    $r.Add_Click({   # back to the page last open in that section, else its first page
+        $g = $this.Uid; $sec = $null; $first = $null; $last = $null
+        foreach ($c in $NavPanel.Children) {
+            if ($c -is [Windows.Controls.TextBlock]) { $sec = "$($c.Tag)"; continue }
+            if ($sec -ne $g -or $c.Name -in @($AppSettings.HiddenPages)) { continue }
+            if (-not $first) { $first = $c }; if ($c.Name -eq $script:GroupLast[$g]) { $last = $c }
+        }
+        $p = if ($last) { $last } else { $first }; if ($p) { $p.IsChecked = $true } })
+    [void]$ui.Rail.Children.Add($r)
+}
 function Set-NavOrder {   # items missing from the saved list (new pages in an update) keep their normal place
     $saved = @(@($AppSettings.NavOrder) | Where-Object { $_ }); $list = New-Object System.Collections.ArrayList
-    if ('label:OPTIMIZE' -in $saved -or 'label:TOOLS' -in $saved) { $saved = @() }   # an order saved with the old two groups: start from the new groups
+    if (@('label:OPTIMIZE', 'label:TOOLS', 'label:DISPLAY & INPUT' | Where-Object { $_ -in $saved }).Count) { $saved = @() }   # an order saved with older groups: start from the current groups
     foreach ($k in $saved) { $c = @($NavOrig | Where-Object { (Get-NavKey $_) -eq $k })[0]; if ($c -and -not $list.Contains($c)) { [void]$list.Add($c) } }
     for ($i = 0; $i -lt $NavOrig.Count; $i++) { if (-not $list.Contains($NavOrig[$i])) { $list.Insert([math]::Min($i, $list.Count), $NavOrig[$i]) } }
     $NavPanel.Children.Clear(); foreach ($c in $list) { [void]$NavPanel.Children.Add($c) }
@@ -8266,11 +8341,14 @@ foreach ($c in @($DockRoot.Children)) {
     $o = @{ El = $c; Row = [Windows.Controls.Grid]::GetRow($c); Span = [Windows.Controls.Grid]::GetRowSpan($c); Margin = $c.Margin; HA = $c.HorizontalAlignment; VA = $c.VerticalAlignment }
     if ([Windows.Controls.Grid]::GetColumn($c) -eq 0) { $DockSide += $o } else { $DockMain += $o }
 }
-$script:Dock = 'Left'
-function Set-Dock([string]$Side) {
-    if ($Side -notin 'Left', 'Right', 'Top', 'Bottom') { $Side = 'Left' }
-    $script:Dock = $Side; $bar = $Side -in 'Top', 'Bottom'; $sc = [int]($Side -eq 'Right'); $navRow = if ($Side -eq 'Top') { 1 } else { 3 }
-    $DockRoot.ColumnDefinitions[0].Width = if ($Side -eq 'Right') { New-Object Windows.GridLength 1, 'Star' } elseif ($bar) { [Windows.GridLength]::Auto } else { New-Object Windows.GridLength 236 }
+$TabLine = New-Object Windows.Controls.Border -Property @{ Height = 1; VerticalAlignment = 'Bottom'; Background = '#1A1A1E'; IsHitTestVisible = $false; Visibility = 'Collapsed' }
+[Windows.Controls.Grid]::SetRow($TabLine, 1); [Windows.Controls.Grid]::SetColumn($TabLine, 1); [Windows.Controls.Panel]::SetZIndex($TabLine, -1); [void]$DockRoot.Children.Add($TabLine)
+$NavStyle = $Window.FindResource('Nav'); $TabStyle = $Window.FindResource('Tab')
+$script:Dock = 'Tabs'
+function Set-Dock([string]$Side) {   # Tabs: section rail on the left, that section's pages as tabs on top. Or a classic sidebar on any edge.
+    if ($Side -notin 'Tabs', 'Left', 'Right', 'Top', 'Bottom') { $Side = 'Tabs' }
+    $script:Dock = $Side; $tabs = $Side -eq 'Tabs'; $bar = $Side -in 'Top', 'Bottom'; $horiz = $bar -or $tabs; $sc = [int]($Side -eq 'Right'); $navRow = if ($Side -eq 'Top') { 1 } else { 3 }
+    $DockRoot.ColumnDefinitions[0].Width = if ($Side -eq 'Right') { New-Object Windows.GridLength 1, 'Star' } elseif ($bar) { [Windows.GridLength]::Auto } elseif ($tabs) { New-Object Windows.GridLength 84 } else { New-Object Windows.GridLength 236 }
     $DockRoot.ColumnDefinitions[1].Width = if ($Side -eq 'Right') { New-Object Windows.GridLength 236 } else { New-Object Windows.GridLength 1, 'Star' }
     foreach ($o in $DockMain) {   # search and window buttons stay in the title row; pages and the status line take the full width under a bar
         $full = $bar -and $o.Row -ne 0
@@ -8279,6 +8357,17 @@ function Set-Dock([string]$Side) {
     foreach ($o in $DockSide) {
         $c = $o.El; [Windows.Controls.Grid]::SetColumn($c, $sc); [Windows.Controls.Grid]::SetColumnSpan($c, 1); [Windows.Controls.Grid]::SetRow($c, $o.Row); [Windows.Controls.Grid]::SetRowSpan($c, $o.Span)
         $c.Margin = $o.Margin; $c.HorizontalAlignment = $o.HA; $c.VerticalAlignment = $o.VA
+        if ($c -eq $ui.Rail) { $c.Visibility = if ($tabs) { 'Visible' } else { 'Collapsed' } }
+        if ($c -eq $ui.SideGrip) { $c.Visibility = if ($tabs) { 'Collapsed' } else { 'Visible' } }   # the tabs layout is picked in Settings or the right-click menu
+        if ($tabs) {
+            switch ($c) {
+                { $_ -eq $ui.NavScroll } { [Windows.Controls.Grid]::SetRow($c, 1); [Windows.Controls.Grid]::SetRowSpan($c, 1); [Windows.Controls.Grid]::SetColumn($c, 1); $c.Margin = '18,0,18,0' }
+                { $_ -eq $ui.Rail } { [Windows.Controls.Grid]::SetRow($c, 1); [Windows.Controls.Grid]::SetRowSpan($c, 3) }
+                { $_ -eq $ui.Brand } { $c.HorizontalAlignment = 'Center'; $c.Margin = '0' }
+                { $_ -eq $ui.BtnUpdPill } { [Windows.Controls.Grid]::SetRow($c, 0); [Windows.Controls.Grid]::SetRowSpan($c, 1); [Windows.Controls.Grid]::SetColumn($c, 1); $c.HorizontalAlignment = 'Right'; $c.VerticalAlignment = 'Center'; $c.Margin = '0,0,400,0' }
+            }
+            continue
+        }
         if (-not $bar) { continue }
         switch ($c) {
             { $_ -eq $ui.SideBg -or $_ -eq $ui.NavScroll } { [Windows.Controls.Grid]::SetRow($c, $navRow); [Windows.Controls.Grid]::SetRowSpan($c, 1); [Windows.Controls.Grid]::SetColumnSpan($c, 2) }
@@ -8287,18 +8376,21 @@ function Set-Dock([string]$Side) {
             { $_ -eq $ui.BtnUpdPill } { [Windows.Controls.Grid]::SetRow($c, 0); [Windows.Controls.Grid]::SetRowSpan($c, 1); [Windows.Controls.Grid]::SetColumn($c, 1); $c.HorizontalAlignment = 'Right'; $c.VerticalAlignment = 'Center'; $c.Margin = '0,0,110,0' }
         }
     }
-    $ui.TxtVersion.Visibility = if ($bar) { 'Collapsed' } else { 'Visible' }
-    $ui.SideBg.BorderThickness = switch ($Side) { 'Left' { '0,0,1,0' } 'Right' { '1,0,0,0' } 'Top' { '0,0,0,1' } 'Bottom' { '0,1,0,0' } }
-    $NavPanel.Orientation = if ($bar) { 'Horizontal' } else { 'Vertical' }
-    $ui.NavScroll.VerticalScrollBarVisibility = if ($bar) { 'Disabled' } else { 'Auto' }; $ui.NavScroll.HorizontalScrollBarVisibility = if ($bar) { 'Hidden' } else { 'Disabled' }
+    $ui.TxtVersion.Visibility = if ($horiz) { 'Collapsed' } else { 'Visible' }
+    $ui.BrandText.Visibility = if ($tabs) { 'Collapsed' } else { 'Visible' }; $ui.TxtGroup.Visibility = $TabLine.Visibility = if ($tabs) { 'Visible' } else { 'Collapsed' }
+    $ui.SearchBox.HorizontalAlignment = if ($tabs) { 'Right' } else { 'Left' }; $ui.SearchBox.Margin = if ($tabs) { '0,0,104,0' } else { '32,0,0,0' }; $ui.SearchBox.Width = if ($tabs) { 280 } else { 320 }
+    $ui.SideBg.BorderThickness = switch ($Side) { 'Tabs' { '0,0,1,0' } 'Left' { '0,0,1,0' } 'Right' { '1,0,0,0' } 'Top' { '0,0,0,1' } 'Bottom' { '0,1,0,0' } }
+    $NavPanel.Orientation = if ($horiz) { 'Horizontal' } else { 'Vertical' }
+    $ui.NavScroll.VerticalScrollBarVisibility = if ($horiz) { 'Disabled' } else { 'Auto' }; $ui.NavScroll.HorizontalScrollBarVisibility = if ($horiz) { 'Hidden' } else { 'Disabled' }
     foreach ($c in $NavOrig) {
-        if ($c -is [Windows.Controls.TextBlock]) { $c.Visibility = if ($bar) { 'Collapsed' } else { 'Visible' } }
-        elseif ($bar) { $c.Margin = '2,0' } else { $c.ClearValue([Windows.FrameworkElement]::MarginProperty) }
+        if ($c -is [Windows.Controls.TextBlock]) { $c.Visibility = if ($horiz) { 'Collapsed' } else { 'Visible' }; continue }
+        $c.Style = if ($tabs) { $TabStyle } else { $NavStyle }
+        if ($bar) { $c.Margin = '2,0' } else { $c.ClearValue([Windows.FrameworkElement]::MarginProperty) }
     }
     Update-NavHidden   # a top or bottom bar shows every page; folded groups apply on the sides
 }
-function Save-Dock { if (-not $SelfTest) { Set-AppSetting 'Dock' $script:Dock }; Set-Status "Sidebar moved to the $($script:Dock.ToLower())." }
-$ui.NavScroll.Add_PreviewMouseWheel({ if ($script:Dock -in 'Top', 'Bottom') { $this.ScrollToHorizontalOffset($this.HorizontalOffset - $_.Delta); $_.Handled = $true } })   # the wheel scrolls a top or bottom bar sideways
+function Save-Dock { if (-not $SelfTest) { Set-AppSetting 'Dock' $script:Dock }; Set-Status $(if ($script:Dock -eq 'Tabs') { 'Sections on the left, pages as tabs on top.' } else { "Sidebar moved to the $($script:Dock.ToLower())." }) }
+$ui.NavScroll.Add_PreviewMouseWheel({ if ($script:Dock -in 'Top', 'Bottom', 'Tabs') { $this.ScrollToHorizontalOffset($this.HorizontalOffset - $_.Delta); $_.Handled = $true } })   # the wheel scrolls a top or bottom bar sideways
 function Get-DockEdge($P) {   # the window edge nearest the mouse
     $w = $DockRoot.ActualWidth; $h = $DockRoot.ActualHeight; $d = @{ Left = $P.X; Right = $w - $P.X; Top = $P.Y; Bottom = $h - $P.Y }
     @($d.Keys | Sort-Object { $d[$_] })[0]
@@ -8320,7 +8412,7 @@ $ui.SideGrip.Add_LostMouseCapture({ $script:DockDrag = $false; $ui.DockPreview.V
 # sidebar right-click: start page and hiding; saved size, background and hidden pages apply right away
 foreach ($n in $Pages.Keys) {
     $ui[$n].ContextMenu = New-Menu $n ([ordered]@{
-        'Sidebar on the left' = { Set-Dock 'Left'; Save-Dock; Show-DockPills }; 'Sidebar on the right' = { Set-Dock 'Right'; Save-Dock; Show-DockPills }; 'Sidebar on top' = { Set-Dock 'Top'; Save-Dock; Show-DockPills }; 'Sidebar at the bottom' = { Set-Dock 'Bottom'; Save-Dock; Show-DockPills }; '-0' = $null
+        'Sections and tabs (default)' = { Set-Dock 'Tabs'; Save-Dock; Show-DockPills }; 'Sidebar on the left' = { Set-Dock 'Left'; Save-Dock; Show-DockPills }; 'Sidebar on the right' = { Set-Dock 'Right'; Save-Dock; Show-DockPills }; 'Sidebar on top' = { Set-Dock 'Top'; Save-Dock; Show-DockPills }; 'Sidebar at the bottom' = { Set-Dock 'Bottom'; Save-Dock; Show-DockPills }; '-0' = $null
         'Move to top' = { Move-Nav $this.Tag -100 }; 'Move up' = { Move-Nav $this.Tag -1 }; 'Move down' = { Move-Nav $this.Tag 1 }; 'Reset sidebar order' = { Set-AppSetting 'NavOrder' $null; Set-NavOrder; Set-Status 'Sidebar back to its normal order.' }; '-1' = $null
         'Open this page at start' = { Set-AppSetting 'StartPage' $this.Tag; Set-Status "Hype Tweaks now opens on $($ui[$this.Tag].Content)."; Show-Customize }
         'Hide from sidebar' = {
@@ -8329,6 +8421,10 @@ foreach ($n in $Pages.Keys) {
             Update-NavHidden; Show-Customize; Set-Status "$($ui[$this.Tag].Content) hidden. Settings > Customize > Show all brings it back." } })
 }
 if ($Scales.Contains("$($AppSettings.Scale)")) { Set-AppScale $Scales["$($AppSettings.Scale)"] }
+if (-not $AppSettings.TabsLayout) {   # once, with v1.36: the old default sidebar becomes the new tabs layout; right, top and bottom were picked on purpose and stay
+    if ("$($AppSettings.Dock)" -eq 'Left') { $AppSettings.Dock = $null; if (-not $SelfTest -and -not $ScreenshotDir) { Set-AppSetting 'Dock' $null } }
+    if (-not $SelfTest -and -not $ScreenshotDir) { Set-AppSetting 'TabsLayout' $true }
+}
 Set-Fx (Test-Fx); Set-NavOrder; Set-Dock "$($AppSettings.Dock)"; Update-NavHidden
 $ui.BtnCheckUpd.Add_Click({ Start-UpdateCheck })
 $ui.BtnOpenWU.Add_Click({ Start-Process 'ms-settings:windowsupdate' })
@@ -10417,7 +10513,7 @@ if ($SelfTest) {
     $AppSettings.NavOrder = $null; Set-NavOrder; if ($NavPanel.Children[1] -ne $NavOrig[1]) { throw 'nav order reset' }
     $AppSettings.NavOrder = @('label:OPTIMIZE', 'NavSpotify'); Set-NavOrder; if ($NavPanel.Children[1] -ne $NavOrig[1]) { throw 'old nav order not reset' }; $AppSettings.NavOrder = $null
     # sidebar groups fold; the open page stays visible; a top bar shows everything
-    $AppSettings.NavFolded = @('OVERVIEW'); $ui.NavDash.IsChecked = $true; Update-NavHidden
+    Set-Dock 'Left'; $AppSettings.NavFolded = @('OVERVIEW'); $ui.NavDash.IsChecked = $true; Update-NavHidden
     if ($ui.NavRec.Visibility -ne 'Collapsed' -or $ui.NavDash.Visibility -ne 'Visible' -or $ui.NavPerf.Visibility -ne 'Visible' -or $NavOrig[0].Inlines.Count -ne 2) { throw "nav fold: rec $($ui.NavRec.Visibility) dash $($ui.NavDash.Visibility) perf $($ui.NavPerf.Visibility) dock $script:Dock inlines $($NavOrig[0].Inlines.Count)" }
     $AppSettings.NavFolded = $null; Update-NavHidden; if ($ui.NavRec.Visibility -ne 'Visible') { throw 'nav unfold' }
     Step-Page 1; if (-not $ui.NavRec.IsChecked) { throw 'ctrl+tab' }; Step-Page -1; if (-not $ui.NavDash.IsChecked) { throw 'ctrl+shift+tab' }
@@ -10460,6 +10556,14 @@ if ($SelfTest) {
         if (($d -in 'Top', 'Bottom') -ne ($NavPanel.Orientation -eq 'Horizontal')) { throw "dock $d orientation" }
     }
     if ($ui.SideBg.BorderThickness.Right -ne 1 -or $ui.TxtVersion.Visibility -ne 'Visible' -or $ui.NavDash.Margin.Left -ne 10) { throw 'dock back to left' }
+    # tabs layout: the rail picks the section, the tabs show only its pages, and the rail goes back to the page last open there
+    Set-Dock 'Tabs'; $ui.NavDash.IsChecked = $true; Update-NavHidden
+    if ($ui.Rail.Children.Count -ne 9 -or -not $ui.Rail.Children[0].IsChecked -or $ui.NavRec.Visibility -ne 'Visible' -or $ui.NavPerf.Visibility -ne 'Collapsed' -or $ui.NavDash.Style -ne $TabStyle -or [Windows.Controls.Grid]::GetRow($ui.NavScroll) -ne 1) { throw 'tabs layout' }
+    $ui.NavSvc.IsChecked = $true
+    if (-not $ui.Rail.Children[1].IsChecked -or $ui.NavDash.Visibility -ne 'Collapsed' -or $ui.NavPerf.Visibility -ne 'Visible' -or $ui.RunGroup.Text -ne 'Performance') { throw "tabs switch: $($ui.RunGroup.Text)" }
+    $ui.Rail.Children[0].RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))); if (-not $ui.NavDash.IsChecked -or $ui.NavSvc.Visibility -ne 'Collapsed') { throw 'rail click' }
+    "tabs: $(@($ui.Rail.Children | ForEach-Object Content) -join ', ')"
+    Set-Dock 'Left'; if ($ui.NavDash.Style -ne $NavStyle -or $ui.Rail.Visibility -ne 'Collapsed') { throw 'tabs back to sidebar' }
     $tr = Join-Path $env:TEMP "ht-uninst-test-$PID"; Remove-Item $tr -Recurse -Force -ErrorAction SilentlyContinue
     foreach ($d in 'PF\Contoso Widget Pro\bin', 'AD\HTTestContoso\Contoso Widget Pro', 'AD\Contoso Widget Pro Shared', 'LD\ContosoWidgetPro', 'PF\Other App\Contoso Widget Pro', 'PD\Contoso Widget Pro', 'DK') { New-Item (Join-Path $tr $d) -ItemType Directory -Force | Out-Null }
     Set-Content (Join-Path $tr 'PF\Contoso Widget Pro\bin\a.dll') ('x' * 2048); Set-Content (Join-Path $tr 'DK\Contoso Widget Pro.lnk') 'x'; Set-Content (Join-Path $tr 'DK\Notepad.lnk') 'x'
