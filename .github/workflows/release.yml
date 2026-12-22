@@ -37,5 +37,7 @@ jobs:
           # the commit message is what the app's update popup shows under "What's new"
           $msg = (Invoke-RestMethod "https://api.github.com/repos/$env:GH_REPO/commits/$env:GITHUB_SHA" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }).commit.message
           [IO.File]::WriteAllText("$PWD\notes.md", (@($msg -split "`n" | Where-Object { $_ -notmatch '^Co-Authored-By' }) -join "`n").Trim())   # no BOM: it would show as "?" in the update popup
-          gh release create "v$v" '.\Hype Tweaks.exe' --title "Hype Tweaks v$v" --notes-file notes.md
+          # GitHub names the asset Hype.Tweaks.exe; the app checks this file when the API is rate-limited
+          [IO.File]::WriteAllText("$PWD\Hype.Tweaks.exe.sha256", "$((Get-FileHash '.\Hype Tweaks.exe' -Algorithm SHA256).Hash.ToLower())  Hype.Tweaks.exe`n")
+          gh release create "v$v" '.\Hype Tweaks.exe' '.\Hype.Tweaks.exe.sha256' --title "Hype Tweaks v$v" --notes-file notes.md
           if ($LASTEXITCODE -ne 0) { throw 'release upload failed' }

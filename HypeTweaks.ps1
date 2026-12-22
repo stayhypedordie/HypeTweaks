@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.34'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.35'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -2243,131 +2243,128 @@ $Xaml = @'
     <WindowChrome CaptionHeight="48" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False"/>
   </WindowChrome.WindowChrome>
   <Window.Resources>
-    <LinearGradientBrush x:Key="AccentBrush" StartPoint="0,0" EndPoint="1,1">
-      <GradientStop Color="#FF2E4A" Offset="0"/><GradientStop Color="#A3001B" Offset="1"/>
-    </LinearGradientBrush>
+    <!-- Hype Tweaks look: flat black surfaces, one red accent, no blur effects (they are slow on weak GPUs).
+         Only the 11 accent hex values in $AccentKeys are recolored by the accent setting. -->
+    <SolidColorBrush x:Key="AccentBrush" Color="#FF2E4A"/>
     <FontFamily x:Key="Icons">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
-    <!-- aura: red glow on black -->
-    <DropShadowEffect x:Key="Glow" Color="#FF1F3D" BlurRadius="22" ShadowDepth="0" Opacity="0.75"/>
-    <DropShadowEffect x:Key="GlowText" Color="#FF1F3D" BlurRadius="16" ShadowDepth="0" Opacity="0.6"/>
+    <CubicEase x:Key="Out" EasingMode="EaseOut"/>
 
-    <Style x:Key="H1" TargetType="TextBlock"><Setter Property="FontSize" Value="28"/><Setter Property="FontWeight" Value="Bold"/><Setter Property="Foreground"><Setter.Value><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#FFFFFF" Offset="0.3"/><GradientStop Color="#FFB3BC" Offset="1"/></LinearGradientBrush></Setter.Value></Setter><Setter Property="Effect" Value="{StaticResource GlowText}"/></Style>
-    <Style x:Key="Sub" TargetType="TextBlock"><Setter Property="FontSize" Value="13.5"/><Setter Property="Foreground" Value="#9A9AA2"/><Setter Property="Margin" Value="0,4,0,0"/><Setter Property="TextWrapping" Value="Wrap"/></Style>
-    <Style x:Key="H2" TargetType="TextBlock"><Setter Property="FontSize" Value="11.5"/><Setter Property="FontWeight" Value="Bold"/><Setter Property="Foreground" Value="#FF4A62"/><Setter Property="Margin" Value="2,20,0,10"/><Setter Property="Effect" Value="{StaticResource GlowText}"/></Style>
-    <Style x:Key="Label" TargetType="TextBlock"><Setter Property="FontSize" Value="11.5"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="#7E7E86"/></Style>
-    <Style x:Key="Small" TargetType="TextBlock"><Setter Property="FontSize" Value="12.5"/><Setter Property="Foreground" Value="#9A9AA2"/><Setter Property="TextWrapping" Value="Wrap"/></Style>
+    <Style x:Key="H1" TargetType="TextBlock"><Setter Property="FontSize" Value="26"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="#F5F5F7"/></Style>
+    <Style x:Key="Sub" TargetType="TextBlock"><Setter Property="FontSize" Value="13.5"/><Setter Property="Foreground" Value="#8E8E96"/><Setter Property="Margin" Value="0,4,0,0"/><Setter Property="TextWrapping" Value="Wrap"/></Style>
+    <Style x:Key="H2" TargetType="TextBlock"><Setter Property="FontSize" Value="11"/><Setter Property="FontWeight" Value="Bold"/><Setter Property="Foreground" Value="#FF4A62"/><Setter Property="Margin" Value="2,22,0,10"/></Style>
+    <Style x:Key="Label" TargetType="TextBlock"><Setter Property="FontSize" Value="11"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="#6E6E76"/></Style>
+    <Style x:Key="Small" TargetType="TextBlock"><Setter Property="FontSize" Value="12.5"/><Setter Property="Foreground" Value="#8E8E96"/><Setter Property="TextWrapping" Value="Wrap"/></Style>
 
     <Style x:Key="Card" TargetType="Border">
-      <Setter Property="Background"><Setter.Value><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#131315" Offset="0"/><GradientStop Color="#08080A" Offset="1"/></LinearGradientBrush></Setter.Value></Setter><Setter Property="CornerRadius" Value="14"/><Setter Property="Padding" Value="20,16"/>
-      <Setter Property="BorderBrush"><Setter.Value><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#2C2C31" Offset="0"/><GradientStop Color="#141416" Offset="1"/></LinearGradientBrush></Setter.Value></Setter><Setter Property="BorderThickness" Value="1"/><Setter Property="Margin" Value="0,0,0,10"/>
-      <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="#FF2E4A"/><Setter Property="Effect" Value="{StaticResource Glow}"/></Trigger></Style.Triggers>
+      <Setter Property="Background" Value="#111113"/><Setter Property="CornerRadius" Value="12"/><Setter Property="Padding" Value="20,16"/>
+      <Setter Property="BorderBrush" Value="#1F1F23"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Margin" Value="0,0,0,10"/>
+      <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="#2E2E34"/></Trigger></Style.Triggers>
     </Style>
 
     <Style x:Key="Bar" TargetType="ProgressBar">
       <Setter Property="Height" Value="6"/><Setter Property="Maximum" Value="100"/><Setter Property="Foreground" Value="{StaticResource AccentBrush}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ProgressBar">
-        <Grid><Border x:Name="PART_Track" CornerRadius="3" Background="#2A2A2E"/>
-              <Border x:Name="PART_Indicator" CornerRadius="3" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}" Effect="{StaticResource Glow}"/></Grid>
+        <Grid><Border x:Name="PART_Track" CornerRadius="3" Background="#222226"/>
+              <Border x:Name="PART_Indicator" CornerRadius="3" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}"/></Grid>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
 
     <Style x:Key="Switch" TargetType="ToggleButton">
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToggleButton">
-        <Grid Width="46" Height="24" Background="Transparent">
-          <Border x:Name="Track" CornerRadius="12" Background="#26262A" BorderBrush="#3A3A40" BorderThickness="1"/>
-          <Ellipse x:Name="Knob" Width="16" Height="16" Fill="#A0A0A8" HorizontalAlignment="Left" Margin="4,0,0,0">
-            <Ellipse.Effect><DropShadowEffect BlurRadius="6" ShadowDepth="1" Opacity="0.4" Color="Black"/></Ellipse.Effect>
-          </Ellipse>
+        <Grid Width="44" Height="24" Background="Transparent">
+          <Border x:Name="Track" CornerRadius="12" Background="#1E1E22" BorderBrush="#34343A" BorderThickness="1"/>
+          <Border x:Name="On" CornerRadius="12" Background="{StaticResource AccentBrush}" Opacity="0"/>
+          <Ellipse x:Name="Knob" Width="16" Height="16" Fill="#8E8E96" HorizontalAlignment="Left" Margin="4,0,0,0"/>
         </Grid>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Track" Property="BorderBrush" Value="#FF2E4A"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Track" Property="BorderBrush" Value="#4A4A52"/><Setter TargetName="Knob" Property="Fill" Value="#C9C9CF"/></Trigger>
           <Trigger Property="IsChecked" Value="True">
-            <Setter TargetName="Track" Property="Background" Value="{StaticResource AccentBrush}"/>
-            <Setter TargetName="Track" Property="BorderBrush" Value="Transparent"/>
             <Setter TargetName="Knob" Property="Fill" Value="White"/>
             <Trigger.EnterActions><BeginStoryboard><Storyboard>
-              <ThicknessAnimation Storyboard.TargetName="Knob" Storyboard.TargetProperty="Margin" To="26,0,0,0" Duration="0:0:0.16"><ThicknessAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></ThicknessAnimation.EasingFunction></ThicknessAnimation>
+              <ThicknessAnimation Storyboard.TargetName="Knob" Storyboard.TargetProperty="Margin" To="24,0,0,0" Duration="0:0:0.18" EasingFunction="{StaticResource Out}"/>
+              <DoubleAnimation Storyboard.TargetName="On" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.18"/>
             </Storyboard></BeginStoryboard></Trigger.EnterActions>
             <Trigger.ExitActions><BeginStoryboard><Storyboard>
-              <ThicknessAnimation Storyboard.TargetName="Knob" Storyboard.TargetProperty="Margin" To="4,0,0,0" Duration="0:0:0.16"><ThicknessAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></ThicknessAnimation.EasingFunction></ThicknessAnimation>
+              <ThicknessAnimation Storyboard.TargetName="Knob" Storyboard.TargetProperty="Margin" To="4,0,0,0" Duration="0:0:0.18" EasingFunction="{StaticResource Out}"/>
+              <DoubleAnimation Storyboard.TargetName="On" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.18"/>
             </Storyboard></BeginStoryboard></Trigger.ExitActions>
           </Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
 
+    <!-- sidebar: the red marker grows in on the page you open -->
     <Style x:Key="Nav" TargetType="RadioButton">
-      <Setter Property="Foreground" Value="#A0A0A8"/><Setter Property="Margin" Value="12,1"/><Setter Property="Cursor" Value="Hand"/><Setter Property="GroupName" Value="Nav"/>
+      <Setter Property="Foreground" Value="#9A9AA2"/><Setter Property="Margin" Value="10,1"/><Setter Property="Cursor" Value="Hand"/><Setter Property="GroupName" Value="Nav"/><Setter Property="FontSize" Value="13.5"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
-        <Border x:Name="Bd" CornerRadius="9" Padding="14,8" Background="Transparent">
+        <Border x:Name="Bd" CornerRadius="8" Padding="14,7" Background="Transparent">
           <Grid>
-            <Border x:Name="Bar" Width="3" CornerRadius="2" HorizontalAlignment="Left" Margin="-14,1,0,1" Background="{StaticResource AccentBrush}" Visibility="Collapsed" Effect="{StaticResource Glow}"/>
+            <Border x:Name="Bar" Width="3" CornerRadius="2" HorizontalAlignment="Left" Margin="-14,3,0,3" Background="{StaticResource AccentBrush}" RenderTransformOrigin="0.5,0.5">
+              <Border.RenderTransform><ScaleTransform ScaleY="0"/></Border.RenderTransform></Border>
             <StackPanel Orientation="Horizontal">
-              <TextBlock x:Name="Ico" Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" FontFamily="{StaticResource Icons}" FontSize="15" VerticalAlignment="Center" Margin="0,0,12,0"/>
+              <TextBlock x:Name="Ico" Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" FontFamily="{StaticResource Icons}" FontSize="15" VerticalAlignment="Center" Margin="0,0,12,0" Foreground="#6E6E76"/>
               <ContentPresenter VerticalAlignment="Center"/>
             </StackPanel>
           </Grid>
         </Border>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#141416"/><Setter Property="Foreground" Value="#E8EAF0"/><Setter TargetName="Ico" Property="Foreground" Value="#FF7A8F"/></Trigger>
-          <Trigger Property="IsChecked" Value="True"><Setter TargetName="Bd" Property="Background"><Setter.Value><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#3A0D14" Offset="0"/><GradientStop Color="#0E0E10" Offset="1"/></LinearGradientBrush></Setter.Value></Setter><Setter Property="Foreground" Value="White"/><Setter TargetName="Ico" Property="Foreground" Value="#FF4A62"/><Setter TargetName="Bar" Property="Visibility" Value="Visible"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#141417"/><Setter Property="Foreground" Value="#E8E8EC"/><Setter TargetName="Ico" Property="Foreground" Value="#C9C9CF"/></Trigger>
+          <Trigger Property="IsChecked" Value="True">
+            <Setter TargetName="Bd" Property="Background" Value="#1A1A1E"/><Setter Property="Foreground" Value="White"/><Setter TargetName="Ico" Property="Foreground" Value="#FF2E4A"/>
+            <Trigger.EnterActions><BeginStoryboard><Storyboard>
+              <DoubleAnimation Storyboard.TargetName="Bar" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.22" EasingFunction="{StaticResource Out}"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+            <Trigger.ExitActions><BeginStoryboard><Storyboard>
+              <DoubleAnimation Storyboard.TargetName="Bar" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="0" Duration="0:0:0.12"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+          </Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
 
+    <!-- buttons: hover fades a light layer in, press gives a little -->
     <Style x:Key="Btn" TargetType="Button">
-      <Setter Property="Foreground" Value="White"/><Setter Property="Background" Value="{StaticResource AccentBrush}"/><Setter Property="BorderBrush" Value="#55FFFFFF"/>
-      <Setter Property="BorderThickness" Value="0,1,0,0"/><Setter Property="Padding" Value="16,9"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Margin" Value="0,0,8,0"/>
+      <Setter Property="Foreground" Value="White"/><Setter Property="Background" Value="{StaticResource AccentBrush}"/><Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="16,9"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Margin" Value="0,0,8,0"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
         <Grid x:Name="Root" RenderTransformOrigin="0.5,0.5"><Grid.RenderTransform><ScaleTransform/></Grid.RenderTransform>
-          <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="10" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"/>
-          <Border CornerRadius="10,10,0,0" VerticalAlignment="Top" Height="14" Margin="1,1,1,0" IsHitTestVisible="False">
-            <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#2EFFFFFF" Offset="0"/><GradientStop Color="#00FFFFFF" Offset="1"/></LinearGradientBrush></Border.Background></Border>
+          <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"/>
+          <Border x:Name="Hi" CornerRadius="8" Background="White" Opacity="0" IsHitTestVisible="False"/>
           <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Grid>
         <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True">
-            <Setter TargetName="Bd" Property="Effect"><Setter.Value><DropShadowEffect Color="#FF2E4A" BlurRadius="24" ShadowDepth="0" Opacity="0.7"/></Setter.Value></Setter>
-            <Trigger.EnterActions><BeginStoryboard><Storyboard>
-              <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1.04" Duration="0:0:0.12"/>
-              <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1.04" Duration="0:0:0.12"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
-            <Trigger.ExitActions><BeginStoryboard><Storyboard>
-              <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1" Duration="0:0:0.15"/>
-              <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.15"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+            <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Hi" Storyboard.TargetProperty="Opacity" To="0.12" Duration="0:0:0.12"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+            <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Hi" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.18"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
           </Trigger>
-          <Trigger Property="IsPressed" Value="True"><Setter TargetName="Root" Property="Opacity" Value="0.8"/></Trigger>
+          <Trigger Property="IsPressed" Value="True">
+            <Trigger.EnterActions><BeginStoryboard><Storyboard>
+              <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="0.97" Duration="0:0:0.06"/>
+              <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="0.97" Duration="0:0:0.06"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+            <Trigger.ExitActions><BeginStoryboard><Storyboard>
+              <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1" Duration="0:0:0.14" EasingFunction="{StaticResource Out}"/>
+              <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.14" EasingFunction="{StaticResource Out}"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+          </Trigger>
           <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Root" Property="Opacity" Value="0.4"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="Ghost" TargetType="Button" BasedOn="{StaticResource Btn}">
-      <Setter Property="BorderBrush" Value="#2A2A2F"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Foreground" Value="#DDE1EA"/>
-      <Setter Property="Background"><Setter.Value><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#1C1C1F" Offset="0"/><GradientStop Color="#111113" Offset="1"/></LinearGradientBrush></Setter.Value></Setter>
-      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-        <Grid x:Name="Root" RenderTransformOrigin="0.5,0.5"><Grid.RenderTransform><ScaleTransform/></Grid.RenderTransform>
-          <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="10" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"/>
-          <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-        </Grid>
-        <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#1A0C0F"/><Setter TargetName="Bd" Property="BorderBrush" Value="#FF2E4A"/><Setter Property="Foreground" Value="White"/>
-            <Trigger.EnterActions><BeginStoryboard><Storyboard>
-              <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1.03" Duration="0:0:0.12"/>
-              <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1.03" Duration="0:0:0.12"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
-            <Trigger.ExitActions><BeginStoryboard><Storyboard>
-              <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1" Duration="0:0:0.15"/>
-              <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.15"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
-          </Trigger>
-          <Trigger Property="IsPressed" Value="True"><Setter TargetName="Root" Property="Opacity" Value="0.8"/></Trigger>
-          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Root" Property="Opacity" Value="0.4"/></Trigger>
-        </ControlTemplate.Triggers>
-      </ControlTemplate></Setter.Value></Setter>
+      <Setter Property="Background" Value="#17171A"/><Setter Property="BorderBrush" Value="#2A2A2F"/><Setter Property="Foreground" Value="#E2E2E6"/>
+      <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="#44444B"/><Setter Property="Foreground" Value="White"/></Trigger></Style.Triggers>
     </Style>
-    <!-- right-click menus -->
+    <Style x:Key="Danger" TargetType="Button" BasedOn="{StaticResource Ghost}">
+      <Setter Property="Foreground" Value="#FF7A8C"/><Setter Property="BorderBrush" Value="#3A0D14"/>
+      <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#2A1015"/><Setter Property="BorderBrush" Value="#FF2E4A"/><Setter Property="Foreground" Value="White"/></Trigger></Style.Triggers>
+    </Style>
+    <Style x:Key="BtnBig" TargetType="Button" BasedOn="{StaticResource Btn}">
+      <Setter Property="FontWeight" Value="Bold"/><Setter Property="FontSize" Value="15"/><Setter Property="Padding" Value="22,13"/><Setter Property="Margin" Value="0"/>
+    </Style>
+    <!-- right-click menus: no shadow (a popup with an effect is drawn in software) -->
     <Style x:Key="MenuRow" TargetType="MenuItem">
-      <Setter Property="Foreground" Value="#E8EAF0"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Foreground" Value="#E2E2E6"/><Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="MenuItem">
-        <Border x:Name="Bd" CornerRadius="7" Padding="12,7" Background="Transparent"><ContentPresenter ContentSource="Header" RecognizesAccessKey="False"/></Border>
+        <Border x:Name="Bd" CornerRadius="6" Padding="12,7" Background="Transparent"><ContentPresenter ContentSource="Header" RecognizesAccessKey="False"/></Border>
         <ControlTemplate.Triggers>
           <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Bd" Property="Background" Value="#2A1015"/><Setter Property="Foreground" Value="White"/></Trigger>
           <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Bd" Property="Opacity" Value="0.4"/></Trigger>
@@ -2376,79 +2373,60 @@ $Xaml = @'
     </Style>
     <Style TargetType="MenuItem" BasedOn="{StaticResource MenuRow}"/>
     <Style x:Key="Menu" TargetType="ContextMenu">
-      <Setter Property="OverridesDefaultStyle" Value="True"/><Setter Property="FontSize" Value="13"/>
+      <Setter Property="OverridesDefaultStyle" Value="True"/><Setter Property="FontSize" Value="13"/><Setter Property="HasDropShadow" Value="False"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ContextMenu">
-        <Border Background="#0E0E10" BorderBrush="#2E2E33" BorderThickness="1" CornerRadius="10" Padding="5" MinWidth="200" Margin="0,0,10,10">
-          <Border.Effect><DropShadowEffect Color="Black" BlurRadius="14" ShadowDepth="3" Opacity="0.7"/></Border.Effect>
-          <StackPanel IsItemsHost="True"/></Border>
+        <Border Background="#141416" BorderBrush="#2E2E34" BorderThickness="1" CornerRadius="10" Padding="4" MinWidth="210"><StackPanel IsItemsHost="True"/></Border>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style TargetType="ContextMenu" BasedOn="{StaticResource Menu}"/>
-    <Style TargetType="Separator"><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Separator"><Border Height="1" Background="#232327" Margin="8,4"/></ControlTemplate></Setter.Value></Setter></Style>
-    <Style x:Key="Danger" TargetType="Button" BasedOn="{StaticResource Ghost}"><Setter Property="Foreground" Value="#FF7A8F"/><Setter Property="BorderBrush" Value="#3A0D14"/></Style>
+    <Style TargetType="Separator"><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Separator"><Border Height="1" Background="#26262B" Margin="8,4"/></ControlTemplate></Setter.Value></Setter></Style>
+    <Style TargetType="ToolTip">
+      <Setter Property="OverridesDefaultStyle" Value="True"/><Setter Property="HasDropShadow" Value="False"/><Setter Property="Foreground" Value="#E2E2E6"/><Setter Property="FontSize" Value="12.5"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToolTip">
+        <Border Background="#1A1A1E" BorderBrush="#2E2E34" BorderThickness="1" CornerRadius="7" Padding="10,6" MaxWidth="360"><ContentPresenter><ContentPresenter.Resources><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></ContentPresenter.Resources></ContentPresenter></Border>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
     <Style x:Key="Tile" TargetType="CheckBox">
       <Setter Property="Cursor" Value="Hand"/><Setter Property="Margin" Value="5"/><Setter Property="Foreground" Value="#EDEDEF"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
-        <Border x:Name="Bd" CornerRadius="14" Padding="16,14" Background="#111113" BorderBrush="#232327" BorderThickness="1.5">
+        <Border x:Name="Bd" CornerRadius="12" Padding="16,14" Background="#111113" BorderBrush="#1F1F23" BorderThickness="1.5">
           <Grid><ContentPresenter/>
-            <Border x:Name="Tick" Width="22" Height="22" CornerRadius="11" HorizontalAlignment="Right" VerticalAlignment="Top" Background="#1E1E22" BorderBrush="#3A3A40" BorderThickness="1">
+            <Border x:Name="Tick" Width="22" Height="22" CornerRadius="11" HorizontalAlignment="Right" VerticalAlignment="Top" Background="#1A1A1E" BorderBrush="#34343A" BorderThickness="1">
               <TextBlock x:Name="Mark" Text="&#xE73E;" FontFamily="{StaticResource Icons}" FontSize="11" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/></Border></Grid></Border>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#4A4A52"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#3A3A40"/></Trigger>
           <Trigger Property="IsChecked" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#FF2E4A"/><Setter TargetName="Bd" Property="Background" Value="#170F11"/>
             <Setter TargetName="Tick" Property="Background" Value="{StaticResource AccentBrush}"/><Setter TargetName="Tick" Property="BorderBrush" Value="Transparent"/><Setter TargetName="Mark" Property="Visibility" Value="Visible"/></Trigger>
-        </ControlTemplate.Triggers>
-      </ControlTemplate></Setter.Value></Setter>
-    </Style>
-    <Style x:Key="BtnBig" TargetType="Button">
-      <Setter Property="Foreground" Value="White"/><Setter Property="FontWeight" Value="Bold"/><Setter Property="FontSize" Value="15"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="22,13"/>
-      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-        <Grid x:Name="Root" RenderTransformOrigin="0.5,0.5"><Grid.RenderTransform><ScaleTransform/></Grid.RenderTransform>
-          <Border x:Name="Bd" CornerRadius="12" Background="{StaticResource AccentBrush}"><Border.Effect><DropShadowEffect Color="#FF1F3D" BlurRadius="16" ShadowDepth="0" Opacity="0.8"/></Border.Effect>
-            <Border.Triggers><EventTrigger RoutedEvent="Loaded"><BeginStoryboard><Storyboard>
-              <DoubleAnimation Storyboard.TargetProperty="(UIElement.Effect).(DropShadowEffect.BlurRadius)" From="12" To="32" Duration="0:0:1" AutoReverse="True" RepeatBehavior="Forever"/></Storyboard></BeginStoryboard></EventTrigger></Border.Triggers></Border>
-          <Border CornerRadius="12" ClipToBounds="True"><Rectangle x:Name="Shine" Width="90" HorizontalAlignment="Left" RenderTransformOrigin="0.5,0.5">
-            <Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#00FFFFFF" Offset="0"/><GradientStop Color="#55FFFFFF" Offset="0.5"/><GradientStop Color="#00FFFFFF" Offset="1"/></LinearGradientBrush></Rectangle.Fill>
-            <Rectangle.RenderTransform><TransformGroup><SkewTransform AngleX="-20"/><TranslateTransform X="-120"/></TransformGroup></Rectangle.RenderTransform>
-            <Rectangle.Triggers><EventTrigger RoutedEvent="Loaded"><BeginStoryboard><Storyboard>
-              <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.X)" From="-120" To="520" Duration="0:0:1.6" BeginTime="0:0:0.4" RepeatBehavior="Forever"/></Storyboard></BeginStoryboard></EventTrigger></Rectangle.Triggers></Rectangle></Border>
-          <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-        </Grid>
-        <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Trigger.EnterActions><BeginStoryboard><Storyboard>
-            <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1.04" Duration="0:0:0.15"/><DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1.04" Duration="0:0:0.15"/>
-          </Storyboard></BeginStoryboard></Trigger.EnterActions><Trigger.ExitActions><BeginStoryboard><Storyboard>
-            <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1" Duration="0:0:0.15"/><DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.15"/>
-          </Storyboard></BeginStoryboard></Trigger.ExitActions></Trigger>
-          <Trigger Property="IsPressed" Value="True"><Setter TargetName="Root" Property="Opacity" Value="0.85"/></Trigger>
-          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Root" Property="Opacity" Value="0.5"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
 
     <Style x:Key="Cap" TargetType="Button">
       <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True"/><Setter Property="Width" Value="46"/><Setter Property="Height" Value="48"/>
-      <Setter Property="Foreground" Value="#A0A0A8"/><Setter Property="FontFamily" Value="{StaticResource Icons}"/><Setter Property="FontSize" Value="10"/>
+      <Setter Property="Foreground" Value="#9A9AA2"/><Setter Property="FontFamily" Value="{StaticResource Icons}"/><Setter Property="FontSize" Value="10"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
         <Border x:Name="Bd" Background="Transparent"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
-        <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#1E1E22"/></Trigger></ControlTemplate.Triggers>
+        <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#1C1C20"/><Setter Property="Foreground" Value="White"/></Trigger></ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="CapClose" TargetType="Button" BasedOn="{StaticResource Cap}">
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
         <Border x:Name="Bd" Background="Transparent"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
-        <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#C42B1C"/></Trigger></ControlTemplate.Triggers>
+        <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#C42B1C"/><Setter Property="Foreground" Value="White"/></Trigger></ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
 
     <Style TargetType="TextBox">
-      <Setter Property="Background" Value="#0E0E10"/><Setter Property="Foreground" Value="#E8EAF0"/><Setter Property="BorderBrush" Value="#2E2E33"/>
-      <Setter Property="Padding" Value="10,8"/><Setter Property="CaretBrush" Value="White"/><Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Background" Value="#0E0E10"/><Setter Property="Foreground" Value="#E8E8EC"/><Setter Property="BorderBrush" Value="#26262B"/>
+      <Setter Property="Padding" Value="10,8"/><Setter Property="CaretBrush" Value="White"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="SelectionBrush" Value="#FF2E4A"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
         <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
           <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"/>
         </Border>
-        <ControlTemplate.Triggers><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#FF2E4A"/></Trigger></ControlTemplate.Triggers>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#3A3A40"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#FF2E4A"/></Trigger>
+        </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="Log" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
@@ -2458,7 +2436,7 @@ $Xaml = @'
     </Style>
 
     <Style TargetType="CheckBox">
-      <Setter Property="Foreground" Value="#DDE1EA"/><Setter Property="Margin" Value="0,7"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Foreground" Value="#DDDDE2"/><Setter Property="Margin" Value="0,7"/><Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
         <StackPanel Orientation="Horizontal" Background="Transparent">
           <Border x:Name="Box" Width="18" Height="18" CornerRadius="5" BorderThickness="1.5" BorderBrush="#3A3A40" Background="#0E0E10" VerticalAlignment="Top" Margin="0,2,0,0">
@@ -2467,10 +2445,12 @@ $Xaml = @'
           <ContentPresenter Margin="12,0,0,0"/>
         </StackPanel>
         <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#5A5A62"/></Trigger>
           <Trigger Property="IsChecked" Value="True">
             <Setter TargetName="Box" Property="Background" Value="{StaticResource AccentBrush}"/><Setter TargetName="Box" Property="BorderBrush" Value="Transparent"/>
             <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
           </Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
@@ -2479,18 +2459,19 @@ $Xaml = @'
       <Setter Property="Cursor" Value="Hand"/><Setter Property="IsMoveToPointEnabled" Value="True"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Slider">
         <Grid Height="22" Background="Transparent">
-          <Border Height="4" CornerRadius="2" Background="#2A2A2E" VerticalAlignment="Center"/>
+          <Border Height="4" CornerRadius="2" Background="#26262B" VerticalAlignment="Center"/>
           <Track x:Name="PART_Track">
             <Track.DecreaseRepeatButton><RepeatButton Command="Slider.DecreaseLarge" Focusable="False"><RepeatButton.Template><ControlTemplate><Border Height="4" CornerRadius="2" VerticalAlignment="Center" Background="{StaticResource AccentBrush}"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton>
             <Track.IncreaseRepeatButton><RepeatButton Command="Slider.IncreaseLarge" Focusable="False"><RepeatButton.Template><ControlTemplate><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.IncreaseRepeatButton>
-            <Track.Thumb><Thumb><Thumb.Template><ControlTemplate><Ellipse Width="16" Height="16" Fill="White" Effect="{StaticResource Glow}"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+            <Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb"><Ellipse x:Name="Th" Width="16" Height="16" Fill="White" Stroke="#FF2E4A" StrokeThickness="3"/>
+              <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Th" Property="StrokeThickness" Value="4"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
           </Track>
         </Grid>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="Rows" TargetType="ListBox">
-      <Setter Property="Background" Value="#0C0C0E"/><Setter Property="BorderBrush" Value="#232327"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Foreground" Value="#EDEDEF"/>
-      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/><Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
+      <Setter Property="Background" Value="#0E0E10"/><Setter Property="BorderBrush" Value="#1F1F23"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Foreground" Value="#EDEDEF"/>
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/><Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/><Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBox">
         <Border CornerRadius="12" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="4">
           <ScrollViewer Focusable="False" CanContentScroll="True" HorizontalScrollBarVisibility="Disabled"><ItemsPresenter/></ScrollViewer></Border>
@@ -2498,10 +2479,10 @@ $Xaml = @'
       <Setter Property="ItemContainerStyle"><Setter.Value><Style TargetType="ListBoxItem">
         <Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Foreground" Value="#EDEDEF"/>
         <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
-          <Border x:Name="Bd" CornerRadius="8" Padding="10,5" Background="Transparent"><ContentPresenter/></Border>
+          <Border x:Name="Bd" CornerRadius="7" Padding="10,5" Background="Transparent"><ContentPresenter/></Border>
           <ControlTemplate.Triggers>
-            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#1C1C1F"/></Trigger>
-            <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="Background" Value="#2E1A1F"/></Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#18181B"/></Trigger>
+            <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="Background" Value="#2A1015"/></Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate></Setter.Value></Setter>
       </Style></Setter.Value></Setter>
@@ -2510,37 +2491,33 @@ $Xaml = @'
       <Setter Property="Width" Value="8"/><Setter Property="MinWidth" Value="8"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
         <Track x:Name="PART_Track" IsDirectionReversed="True"><Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb">
-          <Border CornerRadius="4" Background="#3A3A40" Margin="1"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track>
+          <Border x:Name="T" CornerRadius="4" Background="#2A2A2F" Margin="1"/><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="T" Property="Background" Value="#46464E"/></Trigger><Trigger Property="IsDragging" Value="True"><Setter TargetName="T" Property="Background" Value="#FF2E4A"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track>
       </ControlTemplate></Setter.Value></Setter>
       <Style.Triggers>
         <Trigger Property="Orientation" Value="Horizontal">
           <Setter Property="Width" Value="Auto"/><Setter Property="MinWidth" Value="0"/><Setter Property="Height" Value="8"/><Setter Property="MinHeight" Value="8"/>
           <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
             <Track x:Name="PART_Track"><Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb">
-              <Border CornerRadius="4" Background="#3A3A40" Margin="1"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track>
+              <Border x:Name="T" CornerRadius="4" Background="#2A2A2F" Margin="1"/><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="T" Property="Background" Value="#46464E"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track>
           </ControlTemplate></Setter.Value></Setter>
         </Trigger>
       </Style.Triggers>
     </Style>
   </Window.Resources>
 
-  <Grid x:Name="Root" Background="#000000">
+  <Grid x:Name="Root" Background="#080809">
     <Grid.ColumnDefinitions><ColumnDefinition Width="236"/><ColumnDefinition/></Grid.ColumnDefinitions>
     <Grid.RowDefinitions><RowDefinition Height="48"/><RowDefinition/><RowDefinition Height="34"/></Grid.RowDefinitions>
 
-    <Border x:Name="FxGlow1" Grid.ColumnSpan="2" Grid.RowSpan="3" IsHitTestVisible="False"><Border.Background><RadialGradientBrush Center="1,0" GradientOrigin="1,0" RadiusX="0.8" RadiusY="1"><GradientStop Color="#1CFF1F3D" Offset="0"/><GradientStop Color="#06FF1F3D" Offset="0.45"/><GradientStop Color="#00FF1F3D" Offset="1"/></RadialGradientBrush></Border.Background></Border>
+    <Border x:Name="FxGlow1" Grid.ColumnSpan="2" Grid.RowSpan="3" IsHitTestVisible="False"><Border.Background><RadialGradientBrush Center="1,0" GradientOrigin="1,0" RadiusX="0.8" RadiusY="1"><GradientStop Color="#12FF1F3D" Offset="0"/><GradientStop Color="#04FF1F3D" Offset="0.45"/><GradientStop Color="#00FF1F3D" Offset="1"/></RadialGradientBrush></Border.Background></Border>
     <Border x:Name="FxGlow2" Grid.ColumnSpan="2" Grid.RowSpan="3" IsHitTestVisible="False"><Border.Background><RadialGradientBrush Center="0.15,1" GradientOrigin="0.15,1" RadiusX="0.7" RadiusY="0.8"><GradientStop Color="#10B0001C" Offset="0"/><GradientStop Color="#00B0001C" Offset="1"/></RadialGradientBrush></Border.Background></Border>
-    <Border x:Name="FxGrid" Grid.ColumnSpan="2" Grid.RowSpan="3" IsHitTestVisible="False" Opacity="0.06">
-      <Border.Background><DrawingBrush TileMode="Tile" Viewport="0,0,44,44" ViewportUnits="Absolute"><DrawingBrush.Drawing>
-        <GeometryDrawing Geometry="M0,0 L44,0 M0,0 L0,44"><GeometryDrawing.Pen><Pen Brush="White" Thickness="1"/></GeometryDrawing.Pen></GeometryDrawing></DrawingBrush.Drawing></DrawingBrush></Border.Background>
-      <Border.OpacityMask><RadialGradientBrush Center="1,0" GradientOrigin="1,0" RadiusX="1" RadiusY="1.3"><GradientStop Color="#FF000000" Offset="0"/><GradientStop Color="#00000000" Offset="1"/></RadialGradientBrush></Border.OpacityMask></Border>
-    <Border x:Name="SideBg" Grid.RowSpan="3" Background="#F0080809" BorderThickness="0,0,1,0">
-      <Border.BorderBrush><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#1C1C20" Offset="0"/><GradientStop Color="#3A0D14" Offset="0.5"/><GradientStop Color="#1C1C20" Offset="1"/></LinearGradientBrush></Border.BorderBrush></Border>
+    <Border x:Name="FxGrid" Grid.ColumnSpan="2" Grid.RowSpan="3" IsHitTestVisible="False"/>
+    <Border x:Name="SideBg" Grid.RowSpan="3" Background="#0C0C0E" BorderThickness="0,0,1,0" BorderBrush="#18181B"/>
     <StackPanel Orientation="Horizontal" Margin="22,0,0,0" VerticalAlignment="Center">
-      <Border Width="28" Height="28" CornerRadius="8" Background="{StaticResource AccentBrush}" Effect="{StaticResource Glow}">
-        <Viewbox Margin='5.5'><Canvas Width='24' Height='24'><Rectangle Canvas.Left='2' Canvas.Top='4' Width='4.6' Height='17' RadiusX='1.4' RadiusY='1.4' Fill='White'/><Rectangle Canvas.Left='6' Canvas.Top='10.6' Width='8' Height='3.8' Fill='White'/><Rectangle Canvas.Left='13.4' Canvas.Top='4' Width='4.6' Height='17' RadiusX='1.4' RadiusY='1.4' Fill='White'/><Rectangle Canvas.Left='9.6' Canvas.Top='3' Width='12.4' Height='4.2' RadiusX='1.4' RadiusY='1.4' Fill='White'/></Canvas></Viewbox><!-- HT logo: the H shares its right stem with the T -->
+      <Border Width="30" Height="30" CornerRadius="8" Background="#0E0E10" BorderBrush="#3A0D14" BorderThickness="1">
+        <Viewbox Margin='5.5'><Canvas Width='24' Height='24'><Rectangle Canvas.Left='1' Canvas.Top='8.6' Width='4.4' Height='11.4' RadiusX='1.2' RadiusY='1.2' Fill='White'/><Rectangle Canvas.Left='5' Canvas.Top='12.4' Width='5' Height='3.6' Fill='White'/><Rectangle Canvas.Left='9.6' Canvas.Top='8.6' Width='4.4' Height='11.4' RadiusX='1.2' RadiusY='1.2' Fill='White'/><Rectangle Canvas.Left='8.4' Canvas.Top='4' Width='14.6' Height='3.6' RadiusX='1.2' RadiusY='1.2' Fill='#FF2E4A'/><Rectangle Canvas.Left='15.6' Canvas.Top='4' Width='4.4' Height='16' RadiusX='1.2' RadiusY='1.2' Fill='#FF2E4A'/></Canvas></Viewbox><!-- HT logo: white H, red T (same shapes as assets\make-icon.ps1) -->
       </Border>
-      <TextBlock FontSize="17" FontWeight="Black" Margin="10,0,0,0" VerticalAlignment="Center"><Run Text="HYPE"/><Run Text=" TWEAKS" Foreground="#FF2E4A"/><TextBlock.Effect><DropShadowEffect Color="#FF1F3D" BlurRadius="14" ShadowDepth="0" Opacity="0.8"/></TextBlock.Effect></TextBlock>
+      <TextBlock FontSize="15.5" FontWeight="Bold" Margin="10,0,0,0" VerticalAlignment="Center"><Run Text="HYPE"/><Run Text=" TWEAKS" Foreground="#FF2E4A"/></TextBlock>
     </StackPanel>
     <Grid Grid.Column="1" Width="320" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="32,0,0,0" WindowChrome.IsHitTestVisibleInChrome="True">
       <TextBox x:Name="TxtSearch" Height="34" Padding="34,0,10,0"/>
@@ -2553,40 +2530,55 @@ $Xaml = @'
     </StackPanel>
 
     <ScrollViewer x:Name="NavScroll" Grid.Row="1" Margin="0,10,0,34" VerticalScrollBarVisibility="Auto"><StackPanel>
-      <TextBlock Text="OPTIMIZE" Style="{StaticResource Label}" Margin="26,0,0,8"/>
-      <RadioButton x:Name="NavDash"  Style="{StaticResource Nav}" Tag="&#xE80F;" Content="Dashboard" IsChecked="True"/>
+      <TextBlock Tag="OVERVIEW" Style="{StaticResource Label}" Margin="22,0,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
+      <RadioButton x:Name="NavDash" Style="{StaticResource Nav}" Tag="&#xE80F;" Content="Dashboard" IsChecked="True"/>
       <RadioButton x:Name="NavRec" Style="{StaticResource Nav}" Tag="&#xE734;" Content="Recommended"/>
       <RadioButton x:Name="NavProfiles" Style="{StaticResource Nav}" Tag="&#xE8FD;" Content="Game Profiles"/>
-      <RadioButton x:Name="NavMon"   Style="{StaticResource Nav}" Tag="&#xE7F4;" Content="Monitor"/>
-      <RadioButton x:Name="NavFans"  Style="{StaticResource Nav}" Tag="&#xE9CA;" Content="Fans &amp; Cooling"/>
-      <RadioButton x:Name="NavPerf"  Style="{StaticResource Nav}" Tag="&#xEC4A;" Content="FPS &amp; Performance"/>
-      <RadioButton x:Name="NavGpu"  Style="{StaticResource Nav}" Tag="&#xE964;" Content="Graphics Card"/>
-      <RadioButton x:Name="NavOc"  Style="{StaticResource Nav}" Tag="&#xE945;" Content="Overclocking"/>
+      <RadioButton x:Name="NavMon" Style="{StaticResource Nav}" Tag="&#xE7F4;" Content="Monitor"/>
+      <RadioButton x:Name="NavBench" Style="{StaticResource Nav}" Tag="&#xE9D9;" Content="Benchmark"/>
+      <TextBlock Tag="PERFORMANCE" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
+      <RadioButton x:Name="NavPerf" Style="{StaticResource Nav}" Tag="&#xEC4A;" Content="FPS &amp; Performance"/>
+      <RadioButton x:Name="NavGpu" Style="{StaticResource Nav}" Tag="&#xE964;" Content="Graphics Card"/>
+      <RadioButton x:Name="NavOc" Style="{StaticResource Nav}" Tag="&#xE945;" Content="Overclocking"/>
+      <RadioButton x:Name="NavFans" Style="{StaticResource Nav}" Tag="&#xE9CA;" Content="Fans &amp; Cooling"/>
+      <RadioButton x:Name="NavBoost" Style="{StaticResource Nav}" Tag="&#xE945;" Content="Game Boost"/>
+      <RadioButton x:Name="NavSvc" Style="{StaticResource Nav}" Tag="&#xE71D;" Content="Services"/>
+      <TextBlock Tag="DISPLAY &amp; INPUT" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
       <RadioButton x:Name="NavDisplay" Style="{StaticResource Nav}" Tag="&#xE7F8;" Content="Display"/>
-      <RadioButton x:Name="NavStretch" Style="{StaticResource Nav}" Tag="&#xE740;" Content="Stretched Res"/><RadioButton x:Name="NavColor" Style="{StaticResource Nav}" Tag="&#xE790;" Content="Color &amp; Quality"/><RadioButton x:Name="NavInput" Style="{StaticResource Nav}" Tag="&#xE916;" Content="Input &amp; Latency"/>
-      <RadioButton x:Name="NavMouse" Style="{StaticResource Nav}" Tag="&#xE962;" Content="Mouse"/><RadioButton x:Name="NavKeys" Style="{StaticResource Nav}" Tag="&#xE765;" Content="Keyboard"/><RadioButton x:Name="NavMacro" Style="{StaticResource Nav}" Tag="&#xE8B0;" Content="Macros"/>
-      <RadioButton x:Name="NavNet"   Style="{StaticResource Nav}" Tag="&#xE968;" Content="Network &amp; Wi-Fi"/><RadioButton x:Name="NavPad" Style="{StaticResource Nav}" Tag="&#xE7FC;" Content="Controller"/>
+      <RadioButton x:Name="NavStretch" Style="{StaticResource Nav}" Tag="&#xE740;" Content="Stretched Res"/>
+      <RadioButton x:Name="NavColor" Style="{StaticResource Nav}" Tag="&#xE790;" Content="Color &amp; Quality"/>
+      <RadioButton x:Name="NavInput" Style="{StaticResource Nav}" Tag="&#xE916;" Content="Input &amp; Latency"/>
+      <RadioButton x:Name="NavMouse" Style="{StaticResource Nav}" Tag="&#xE962;" Content="Mouse"/>
+      <RadioButton x:Name="NavKeys" Style="{StaticResource Nav}" Tag="&#xE765;" Content="Keyboard"/>
+      <RadioButton x:Name="NavPad" Style="{StaticResource Nav}" Tag="&#xE7FC;" Content="Controller"/>
+      <RadioButton x:Name="NavMacro" Style="{StaticResource Nav}" Tag="&#xE8B0;" Content="Macros"/>
       <RadioButton x:Name="NavAudio" Style="{StaticResource Nav}" Tag="&#xE767;" Content="Audio"/>
-      <RadioButton x:Name="NavPriv"  Style="{StaticResource Nav}" Tag="&#xE72E;" Content="Privacy &amp; Bloat"/>
-      <RadioButton x:Name="NavWin"   Style="{StaticResource Nav}" Tag="&#xE770;" Content="Windows &amp; QoL"/>
-      <RadioButton x:Name="NavSvc"   Style="{StaticResource Nav}" Tag="&#xE71D;" Content="Services"/>
-      <TextBlock Text="TOOLS" Style="{StaticResource Label}" Margin="26,18,0,8"/>
-      <RadioButton x:Name="NavLib" Style="{StaticResource Nav}" Tag="&#xE7FC;" Content="Game Hub"/>
-      <RadioButton x:Name="NavFpsTool" Style="{StaticResource Nav}" Tag="&#xE9D2;" Content="FPS Overlay &amp; Test"/>
-      <RadioButton x:Name="NavSpotify" Style="{StaticResource Nav}" Tag="&#xE8D6;" Content="Spotify"/>
+      <TextBlock Tag="SYSTEM" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
+      <RadioButton x:Name="NavNet" Style="{StaticResource Nav}" Tag="&#xE968;" Content="Network &amp; Wi-Fi"/>
+      <RadioButton x:Name="NavPriv" Style="{StaticResource Nav}" Tag="&#xE72E;" Content="Privacy &amp; Bloat"/>
+      <RadioButton x:Name="NavWin" Style="{StaticResource Nav}" Tag="&#xE770;" Content="Windows &amp; QoL"/>
+      <RadioButton x:Name="NavDebloat" Style="{StaticResource Nav}" Tag="&#xE7B8;" Content="Debloat Apps"/>
+      <RadioButton x:Name="NavStart" Style="{StaticResource Nav}" Tag="&#xE7E8;" Content="Startup Apps"/>
       <RadioButton x:Name="NavClean" Style="{StaticResource Nav}" Tag="&#xE74D;" Content="Cleaner"/>
       <RadioButton x:Name="NavStorage" Style="{StaticResource Nav}" Tag="&#xEDA2;" Content="Storage"/>
       <RadioButton x:Name="NavFixer" Style="{StaticResource Nav}" Tag="&#xE90F;" Content="Fixer"/>
       <RadioButton x:Name="NavTasks" Style="{StaticResource Nav}" Tag="&#xE950;" Content="Task Manager"/>
-      <RadioButton x:Name="NavApps"  Style="{StaticResource Nav}" Tag="&#xE895;" Content="Apps &amp; Updates"/><RadioButton x:Name="NavUninst" Style="{StaticResource Nav}" Tag="&#xE74D;" Content="Uninstaller"/><RadioButton x:Name="NavStart" Style="{StaticResource Nav}" Tag="&#xE7E8;" Content="Startup Apps"/>
-      <RadioButton x:Name="NavBoost" Style="{StaticResource Nav}" Tag="&#xE945;" Content="Game Boost"/>
-      <RadioButton x:Name="NavDebloat" Style="{StaticResource Nav}" Tag="&#xE7B8;" Content="Debloat Apps"/>
-      <RadioButton x:Name="NavBench" Style="{StaticResource Nav}" Tag="&#xE9D9;" Content="Benchmark"/>
       <RadioButton x:Name="NavSec" Style="{StaticResource Nav}" Tag="&#xEA18;" Content="Security"/>
+      <TextBlock Tag="GAMING" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
+      <RadioButton x:Name="NavLib" Style="{StaticResource Nav}" Tag="&#xE7FC;" Content="Game Hub"/>
+      <RadioButton x:Name="NavFpsTool" Style="{StaticResource Nav}" Tag="&#xE9D2;" Content="FPS Overlay &amp; Test"/>
+      <RadioButton x:Name="NavSpotify" Style="{StaticResource Nav}" Tag="&#xE8D6;" Content="Spotify"/>
+      <RadioButton x:Name="NavSpecs" Style="{StaticResource Nav}" Tag="&#xE8AC;" Content="LARP Specs"/>
+      <TextBlock Tag="APPS" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
+      <RadioButton x:Name="NavApps" Style="{StaticResource Nav}" Tag="&#xE895;" Content="Apps &amp; Updates"/>
+      <RadioButton x:Name="NavUninst" Style="{StaticResource Nav}" Tag="&#xE74D;" Content="Uninstaller"/>
+      <RadioButton x:Name="NavRecApps" Style="{StaticResource Nav}" Tag="&#xE734;" Content="Recommended Apps"/>
+      <RadioButton x:Name="NavTools" Style="{StaticResource Nav}" Tag="&#xE896;" Content="Tools &amp; Downloads"/>
+      <TextBlock Tag="INFO" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
       <RadioButton x:Name="NavHist" Style="{StaticResource Nav}" Tag="&#xE81C;" Content="History"/>
       <RadioButton x:Name="NavHwid" Style="{StaticResource Nav}" Tag="&#xE8EC;" Content="Hardware IDs"/>
-      <RadioButton x:Name="NavSpecs" Style="{StaticResource Nav}" Tag="&#xE8AC;" Content="LARP Specs"/>
-      <RadioButton x:Name="NavRecApps" Style="{StaticResource Nav}" Tag="&#xE734;" Content="Recommended Apps"/><RadioButton x:Name="NavTools" Style="{StaticResource Nav}" Tag="&#xE896;" Content="Tools &amp; Downloads"/><RadioButton x:Name="NavAbout" Style="{StaticResource Nav}" Tag="&#xE946;" Content="About"/><RadioButton x:Name="NavSettings" Style="{StaticResource Nav}" Tag="&#xE713;" Content="Settings"/>
+      <RadioButton x:Name="NavAbout" Style="{StaticResource Nav}" Tag="&#xE946;" Content="About"/>
+      <RadioButton x:Name="NavSettings" Style="{StaticResource Nav}" Tag="&#xE713;" Content="Settings"/>
     </StackPanel></ScrollViewer>
     <Button x:Name="BtnUpdPill" Grid.Row="1" Grid.RowSpan="2" VerticalAlignment="Bottom" Margin="16,0,16,42" Style="{StaticResource BtnBig}" FontSize="13" Padding="12,9" Visibility="Collapsed">
       <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE896;" FontFamily="{StaticResource Icons}" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock x:Name="TxtUpdPill" Text="Update available"/></StackPanel></Button>
@@ -2617,15 +2609,15 @@ $Xaml = @'
             <TextBlock Text="&#xE789;" FontFamily="{StaticResource Icons}" FontSize="16" Foreground="#FF4A62" VerticalAlignment="Center" Margin="0,0,12,0"/>
             <TextBlock x:Name="TxtAnn" Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="White"/>
             <Button x:Name="BtnAnnClose" Grid.Column="2" Content="Dismiss" Style="{StaticResource Ghost}" Padding="10,4" Margin="12,0,0,0"/></Grid></Border>
-          <Border x:Name="DashHero" CornerRadius="18" Padding="28,24" Margin="0,0,0,12" BorderBrush="#2A2A2F" BorderThickness="1">
-            <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#2A0A10" Offset="0"/><GradientStop Color="#121214" Offset="0.55"/><GradientStop Color="#0B0B0C" Offset="1"/></LinearGradientBrush></Border.Background>
-            <Border.Effect><DropShadowEffect Color="#FF1F3D" BlurRadius="40" ShadowDepth="0" Opacity="0.18"/></Border.Effect>
+          <Border x:Name="DashHero" CornerRadius="14" Padding="28,24" Margin="0,0,0,12" BorderBrush="#1F1F23" BorderThickness="1">
+            <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#1A0B0E" Offset="0"/><GradientStop Color="#111113" Offset="0.45"/></LinearGradientBrush></Border.Background>
+            
             <Grid>
               <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
               <Grid Width="136" Height="136" VerticalAlignment="Center">
                 <Ellipse Stroke="#232327" StrokeThickness="11" Margin="5.5"/>
                 <Path x:Name="RingArc" Stroke="{StaticResource AccentBrush}" StrokeThickness="11" StrokeStartLineCap="Round" StrokeEndLineCap="Round">
-                  <Path.Effect><DropShadowEffect Color="#FF2E4A" BlurRadius="16" ShadowDepth="0" Opacity="0.7"/></Path.Effect>
+                  
                 </Path>
                 <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
                   <TextBlock x:Name="TxtScore" Text="0%" FontSize="34" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center"/>
@@ -2754,10 +2746,10 @@ $Xaml = @'
             <Button x:Name="BtnRecInput" Tag="Input" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
           <Border Style="{StaticResource Card}" Margin="0,12,0,10" Padding="22,18"><Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <Border Width="56" Height="56" CornerRadius="14" Background="#1E1E22" Margin="0,0,18,0" Effect="{StaticResource Glow}"><TextBlock Text="&#xE916;" FontFamily="{StaticResource Icons}" FontSize="24" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+            <Border Width="56" Height="56" CornerRadius="14" Background="#1E1E22" Margin="0,0,18,0"><TextBlock Text="&#xE916;" FontFamily="{StaticResource Icons}" FontSize="24" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
             <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,16,0">
               <TextBlock Text="TIMER RESOLUTION" Style="{StaticResource Label}"/>
-              <TextBlock x:Name="TxtTimerRes" FontSize="26" FontWeight="SemiBold" Foreground="White" Effect="{StaticResource GlowText}"/>
+              <TextBlock x:Name="TxtTimerRes" FontSize="26" FontWeight="SemiBold" Foreground="White"/>
               <TextBlock x:Name="TxtTimerSub" Style="{StaticResource Small}" Margin="0,2,0,0"/>
             </StackPanel>
             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
@@ -2805,7 +2797,7 @@ $Xaml = @'
           </StackPanel></Border>
           <Border Style="{StaticResource Card}" Margin="0,12,0,10" Padding="22,18"><Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <Border Width="56" Height="56" CornerRadius="14" Background="#1E1E22" Margin="0,0,18,0" VerticalAlignment="Top" Effect="{StaticResource Glow}"><TextBlock Text="&#xE962;" FontFamily="{StaticResource Icons}" FontSize="24" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+            <Border Width="56" Height="56" CornerRadius="14" Background="#1E1E22" Margin="0,0,18,0" VerticalAlignment="Top"><TextBlock Text="&#xE962;" FontFamily="{StaticResource Icons}" FontSize="24" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
             <StackPanel Grid.Column="1" Margin="0,0,16,0">
               <TextBlock Text="ACCELERATION" Style="{StaticResource Label}"/>
               <TextBlock x:Name="TxtAccel" FontSize="22" FontWeight="SemiBold" Foreground="White"/>
@@ -2925,9 +2917,9 @@ $Xaml = @'
               <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
               <Grid Width="230" Height="150">
                 <Path Data="M 15,125 A 100,100 0 1 1 215,125" Stroke="#232327" StrokeThickness="14" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                <Path x:Name="SpdArc" Stroke="{StaticResource AccentBrush}" StrokeThickness="14" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Effect="{StaticResource Glow}"/>
+                <Path x:Name="SpdArc" Stroke="{StaticResource AccentBrush}" StrokeThickness="14" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                 <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,10,0,0">
-                  <TextBlock x:Name="TxtSpdLive" Text="--" FontSize="38" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center" Effect="{StaticResource GlowText}"/>
+                  <TextBlock x:Name="TxtSpdLive" Text="--" FontSize="38" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center"/>
                   <TextBlock x:Name="TxtSpdPhase" Text="Mbps" Style="{StaticResource Small}" HorizontalAlignment="Center"/></StackPanel>
                 <TextBlock Text="0" Style="{StaticResource Small}" FontSize="10" VerticalAlignment="Bottom" Margin="10,0,0,0"/>
                 <TextBlock Text="1 Gbps" Style="{StaticResource Small}" FontSize="10" VerticalAlignment="Bottom" HorizontalAlignment="Right"/>
@@ -3054,7 +3046,7 @@ $Xaml = @'
         <StackPanel Margin="32,6,32,28">
           <TextBlock Text="Color &amp; Quality" Style="{StaticResource H1}"/>
           <TextBlock Text="Change your screen's colors and resolution and see it live. Every change goes back by itself after 15 seconds unless you click Keep, so you can never get stuck with a bad picture." Style="{StaticResource Sub}" Margin="0,4,0,14"/>
-          <Border x:Name="KeepBar" Visibility="Collapsed" CornerRadius="12" Padding="18,12" Margin="0,0,0,12" Background="#24161A" BorderBrush="#FF2E4A" BorderThickness="1" Effect="{StaticResource Glow}"><Grid>
+          <Border x:Name="KeepBar" Visibility="Collapsed" CornerRadius="12" Padding="18,12" Margin="0,0,0,12" Background="#24161A" BorderBrush="#FF2E4A" BorderThickness="1"><Grid>
             <TextBlock x:Name="TxtKeep" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="White" Margin="0,0,200,0" TextWrapping="Wrap"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"><Button x:Name="BtnKeep" Content="Keep" Style="{StaticResource Btn}"/><Button x:Name="BtnRevert" Content="Revert" Style="{StaticResource Ghost}" Margin="0"/></StackPanel>
           </Grid></Border>
@@ -3112,7 +3104,7 @@ $Xaml = @'
             <ListBox x:Name="ModeList" Style="{StaticResource Rows}" Height="200"/>
             <StackPanel Grid.Column="1" Margin="20,0,0,0">
               <TextBlock Text="CURRENT" Style="{StaticResource Label}"/>
-              <TextBlock x:Name="TxtModeCur" FontSize="22" FontWeight="SemiBold" Effect="{StaticResource GlowText}"/>
+              <TextBlock x:Name="TxtModeCur" FontSize="22" FontWeight="SemiBold"/>
               <TextBlock Style="{StaticResource Small}" Margin="0,6,0,12" Text="Pick a mode on the left and click Apply. Lower resolution = more FPS but a softer picture; the highest refresh rate is smoothest. If the screen goes black, just wait: it comes back in 15 seconds."/>
               <WrapPanel>
                 <Button x:Name="BtnModeApply" Content="Apply mode" Style="{StaticResource Btn}" Margin="0,0,8,8"/>
@@ -3229,7 +3221,7 @@ $Xaml = @'
             <Button x:Name="BtnRecAudio" Tag="Audio" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
           <Border Style="{StaticResource Card}" Margin="0,12,0,10" Padding="22,18"><Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
-            <Border Width="56" Height="56" CornerRadius="14" Background="#1E1E22" Margin="0,0,18,0" VerticalAlignment="Top" Effect="{StaticResource Glow}"><TextBlock Text="&#xE767;" FontFamily="{StaticResource Icons}" FontSize="24" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+            <Border Width="56" Height="56" CornerRadius="14" Background="#1E1E22" Margin="0,0,18,0" VerticalAlignment="Top"><TextBlock Text="&#xE767;" FontFamily="{StaticResource Icons}" FontSize="24" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
             <StackPanel Grid.Column="1">
               <TextBlock Text="OUTPUT DEVICE" Style="{StaticResource Label}"/>
               <TextBlock x:Name="TxtAudioDev" FontSize="20" FontWeight="SemiBold" Foreground="White" TextTrimming="CharacterEllipsis"/>
@@ -3333,7 +3325,7 @@ $Xaml = @'
           <TextBlock Text="Control Spotify without leaving Hype Tweaks or your game: see what is playing, play, skip, shuffle, repeat, seek and set its volume." Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,4,0,14"/>
           <Border Style="{StaticResource Card}" Padding="22"><Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
-            <Border Width="190" Height="190" CornerRadius="14" Background="#1C1C1F" Margin="0,0,26,0" VerticalAlignment="Top" Effect="{StaticResource Glow}"><Grid>
+            <Border Width="190" Height="190" CornerRadius="14" Background="#1C1C1F" Margin="0,0,26,0" VerticalAlignment="Top"><Grid>
               <TextBlock Text="&#xE8D6;" FontFamily="{StaticResource Icons}" FontSize="56" Foreground="#3A3A40" HorizontalAlignment="Center" VerticalAlignment="Center"/>
               <Border x:Name="SpArt" CornerRadius="14"/></Grid></Border>
             <StackPanel Grid.Column="1" VerticalAlignment="Center">
@@ -3375,13 +3367,43 @@ $Xaml = @'
 
       <ScrollViewer x:Name="PageAbout" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
         <StackPanel Margin="32,6,32,28">
-          <TextBlock Text="About Hype Tweaks" Style="{StaticResource H1}"/>
-          <TextBlock x:Name="TxtAboutSub" Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,4,0,14"/>
-          <Border Style="{StaticResource Card}" Padding="22,18" Margin="0,0,0,8"><StackPanel>
-            <TextBlock Text="START HERE" Style="{StaticResource Label}"/>
-            <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,6,0,0" FontSize="13.5" Foreground="#D6D6DC" Text="1. Dashboard: press Optimize Now for the safe, recommended tweaks.  2. Game Profiles and the pages under Optimize: fine-tune for how you play.  3. Benchmark before and after to see what changed.  4. Every change is backed up: undo anything from its own Undo button or from History."/>
-          </StackPanel></Border>
+          <Border CornerRadius="14" Padding="28,24" Margin="0,0,0,12" BorderBrush="#1F1F23" BorderThickness="1">
+            <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#1A0B0E" Offset="0"/><GradientStop Color="#111113" Offset="0.5"/></LinearGradientBrush></Border.Background>
+            <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <Border Width="76" Height="76" CornerRadius="18" Background="#0E0E10" BorderBrush="#FF2E4A" BorderThickness="1.5" VerticalAlignment="Center"><Viewbox Margin="14"><Canvas Width='24' Height='24'><Rectangle Canvas.Left='1' Canvas.Top='8.6' Width='4.4' Height='11.4' RadiusX='1.2' RadiusY='1.2' Fill='White'/><Rectangle Canvas.Left='5' Canvas.Top='12.4' Width='5' Height='3.6' Fill='White'/><Rectangle Canvas.Left='9.6' Canvas.Top='8.6' Width='4.4' Height='11.4' RadiusX='1.2' RadiusY='1.2' Fill='White'/><Rectangle Canvas.Left='8.4' Canvas.Top='4' Width='14.6' Height='3.6' RadiusX='1.2' RadiusY='1.2' Fill='#FF2E4A'/><Rectangle Canvas.Left='15.6' Canvas.Top='4' Width='4.4' Height='16' RadiusX='1.2' RadiusY='1.2' Fill='#FF2E4A'/></Canvas></Viewbox></Border>
+              <StackPanel Grid.Column="1" Margin="22,0,16,0" VerticalAlignment="Center">
+                <TextBlock FontSize="28" FontWeight="Bold"><Run Text="HYPE" Foreground="White"/><Run Text=" TWEAKS" Foreground="#FF2E4A"/></TextBlock>
+                <TextBlock x:Name="TxtAboutSub" Style="{StaticResource Sub}" Margin="0,2,0,0"/>
+                <StackPanel Orientation="Horizontal" Margin="0,10,0,0"><TextBlock x:Name="IcoAboutUpd" Text="&#xE73E;" FontFamily="{StaticResource Icons}" Foreground="#3DDC97" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock x:Name="TxtAboutUpd" Foreground="#C9C9CF" FontSize="12.5" VerticalAlignment="Center"/></StackPanel>
+              </StackPanel>
+              <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                <Button x:Name="BtnAboutUpd" Style="{StaticResource Btn}" Margin="0,0,0,8"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE895;" FontFamily="{StaticResource Icons}" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock Text="Check for updates"/></StackPanel></Button>
+                <StackPanel Orientation="Horizontal">
+                  <Button x:Name="BtnAboutNews" Content="What's new" Style="{StaticResource Ghost}"/>
+                  <Button x:Name="BtnAboutBug" Content="Report a problem" Style="{StaticResource Ghost}" Margin="0"/></StackPanel>
+              </StackPanel>
+            </Grid>
+          </Border>
+          <UniformGrid x:Name="AboutStats" Columns="4" Margin="-5,0,-5,2"/>
+          <UniformGrid Columns="2" Margin="-5,0,-5,0">
+            <Border Style="{StaticResource Card}" Margin="5"><StackPanel>
+              <TextBlock Text="START HERE" Style="{StaticResource Label}"/>
+              <TextBlock Style="{StaticResource Small}" Margin="0,8,0,0" FontSize="13" Foreground="#D6D6DC" LineHeight="21" Text="1.  Dashboard: press Optimize Now for the safe, recommended tweaks.&#10;2.  Game Profiles and the Performance pages: fine-tune for how you play.&#10;3.  Benchmark before and after to see what changed.&#10;4.  Every change is backed up: undo anything from its own Undo button or from History."/>
+            </StackPanel></Border>
+            <Border Style="{StaticResource Card}" Margin="5"><StackPanel>
+              <TextBlock Text="SHORTCUTS" Style="{StaticResource Label}"/>
+              <Grid Margin="0,8,0,0" TextElement.FontSize="13"><Grid.ColumnDefinitions><ColumnDefinition Width="140"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="21"/><RowDefinition Height="21"/><RowDefinition Height="21"/><RowDefinition Height="21"/><RowDefinition Height="21"/></Grid.RowDefinitions>
+                <TextBlock Text="Ctrl + F" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas"/><TextBlock Grid.Column="1" Text="Search every tweak and page" Foreground="#D6D6DC"/>
+                <TextBlock Grid.Row="1" Text="Ctrl + Tab" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas"/><TextBlock Grid.Row="1" Grid.Column="1" Text="Next page (Shift: previous)" Foreground="#D6D6DC"/>
+                <TextBlock Grid.Row="2" Text="Ctrl + 1 to 9" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas"/><TextBlock Grid.Row="2" Grid.Column="1" Text="Jump to a page in the sidebar" Foreground="#D6D6DC"/>
+                <TextBlock Grid.Row="3" Text="Right-click" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas"/><TextBlock Grid.Row="3" Grid.Column="1" Text="More on any page, card, game or tab" Foreground="#D6D6DC"/>
+                <TextBlock Grid.Row="4" Text="Group name" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas"/><TextBlock Grid.Row="4" Grid.Column="1" Text="Click to fold a sidebar group" Foreground="#D6D6DC"/>
+              </Grid>
+            </StackPanel></Border>
+          </UniformGrid>
           <StackPanel x:Name="AboutList"/>
+          <TextBlock Style="{StaticResource Small}" HorizontalAlignment="Center" Margin="0,22,0,0" Foreground="#5E5E66" Text="Made by Hype. Everything Hype Tweaks changes is backed up first and can be put back."/>
         </StackPanel>
       </ScrollViewer>
 
@@ -3697,7 +3719,7 @@ $Xaml = @'
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <Grid Width="130" Height="130">
               <Ellipse Stroke="#232327" StrokeThickness="12" Margin="6"/>
-              <Path x:Name="DiskArc" Stroke="{StaticResource AccentBrush}" StrokeThickness="12" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Effect="{StaticResource Glow}"/>
+              <Path x:Name="DiskArc" Stroke="{StaticResource AccentBrush}" StrokeThickness="12" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
               <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
                 <TextBlock x:Name="TxtDiskPct" FontSize="24" FontWeight="Bold" HorizontalAlignment="Center"/>
                 <TextBlock Text="USED" Style="{StaticResource Label}" HorizontalAlignment="Center"/></StackPanel>
@@ -3705,7 +3727,7 @@ $Xaml = @'
             <StackPanel Grid.Column="1" Margin="26,0,20,0" VerticalAlignment="Center">
               <TextBlock x:Name="TxtDiskInfo" Style="{StaticResource Small}" FontSize="13"/>
               <TextBlock x:Name="TxtCleanHead" Text="READY TO FREE" Style="{StaticResource Label}" Margin="0,14,0,0"/>
-              <TextBlock x:Name="TxtCleanTotal" Text="Click Analyze" FontSize="34" FontWeight="Bold" Foreground="White" Effect="{StaticResource GlowText}"/>
+              <TextBlock x:Name="TxtCleanTotal" Text="Click Analyze" FontSize="34" FontWeight="Bold" Foreground="White"/>
               <TextBlock x:Name="TxtCleanSub" Style="{StaticResource Small}" Text="Pick what to clean below. Nothing is deleted until you click Clean."/>
             </StackPanel>
             <StackPanel Grid.Column="2" VerticalAlignment="Center" Width="170">
@@ -3789,7 +3811,7 @@ $Xaml = @'
               <Border Width="132" Height="132" CornerRadius="66" Background="#0C0C0E" BorderBrush="#2E2E33" BorderThickness="1"><Canvas Width="130" Height="130">
                 <Line X1="65" Y1="8" X2="65" Y2="122" Stroke="#1E1E22"/><Line X1="8" Y1="65" X2="122" Y2="65" Stroke="#1E1E22"/>
                 <Ellipse x:Name="DzL" Stroke="#FF4A62" StrokeThickness="1.5" StrokeDashArray="3 2" Fill="#22FF2E4A"/>
-                <Ellipse x:Name="DotL" Width="8" Height="8" Canvas.Left="61" Canvas.Top="61" Fill="#FF2E4A"><Ellipse.Effect><DropShadowEffect Color="#FF2E4A" BlurRadius="12" ShadowDepth="0"/></Ellipse.Effect></Ellipse>
+                <Ellipse x:Name="DotL" Width="8" Height="8" Canvas.Left="61" Canvas.Top="61" Fill="#FF2E4A"></Ellipse>
               </Canvas></Border>
               <TextBlock x:Name="TxtDriftL" Style="{StaticResource Small}" HorizontalAlignment="Center" Margin="0,8,0,0"/>
             </StackPanel>
@@ -3798,7 +3820,7 @@ $Xaml = @'
               <Border Width="132" Height="132" CornerRadius="66" Background="#0C0C0E" BorderBrush="#2E2E33" BorderThickness="1"><Canvas Width="130" Height="130">
                 <Line X1="65" Y1="8" X2="65" Y2="122" Stroke="#1E1E22"/><Line X1="8" Y1="65" X2="122" Y2="65" Stroke="#1E1E22"/>
                 <Ellipse x:Name="DzR" Stroke="#FF4A62" StrokeThickness="1.5" StrokeDashArray="3 2" Fill="#22FF2E4A"/>
-                <Ellipse x:Name="DotR" Width="8" Height="8" Canvas.Left="61" Canvas.Top="61" Fill="#FF2E4A"><Ellipse.Effect><DropShadowEffect Color="#FF2E4A" BlurRadius="12" ShadowDepth="0"/></Ellipse.Effect></Ellipse>
+                <Ellipse x:Name="DotR" Width="8" Height="8" Canvas.Left="61" Canvas.Top="61" Fill="#FF2E4A"></Ellipse>
               </Canvas></Border>
               <TextBlock x:Name="TxtDriftR" Style="{StaticResource Small}" HorizontalAlignment="Center" Margin="0,8,0,0"/>
             </StackPanel>
@@ -3816,7 +3838,7 @@ $Xaml = @'
             <Grid><TextBlock Text="POLLING RATE" Style="{StaticResource Label}" VerticalAlignment="Center"/>
               <TextBlock x:Name="TxtPollLink" Style="{StaticResource Small}" HorizontalAlignment="Right"/></Grid>
             <Grid Margin="0,6,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="170"/><ColumnDefinition/></Grid.ColumnDefinitions>
-              <StackPanel><TextBlock x:Name="TxtPollHz" Text="-- Hz" FontSize="34" FontWeight="Bold" Foreground="White" Effect="{StaticResource GlowText}"/>
+              <StackPanel><TextBlock x:Name="TxtPollHz" Text="-- Hz" FontSize="34" FontWeight="Bold" Foreground="White"/>
                 <TextBlock x:Name="TxtPollMs" Style="{StaticResource Small}" Text="move the sticks to measure"/></StackPanel>
               <StackPanel Grid.Column="1" VerticalAlignment="Center">
                 <ProgressBar x:Name="BarPoll" Style="{StaticResource Bar}" Maximum="3" Height="10"/>
@@ -3948,11 +3970,11 @@ $Xaml = @'
           <TextBlock x:Name="TxtFanPc" Style="{StaticResource Sub}" Margin="0,4,0,16"/>
           <UniformGrid Columns="3" Margin="-5,0,-5,6">
             <Border Style="{StaticResource Card}" Margin="5,0,5,10"><StackPanel><TextBlock Text="CPU TEMPERATURE" Style="{StaticResource Label}"/>
-              <TextBlock x:Name="TxtFanCpuT" Text="--" FontSize="30" FontWeight="Bold" Effect="{StaticResource GlowText}"/><TextBlock Text="ACPI thermal zone (approximate)" Style="{StaticResource Small}"/></StackPanel></Border>
+              <TextBlock x:Name="TxtFanCpuT" Text="--" FontSize="30" FontWeight="Bold"/><TextBlock Text="ACPI thermal zone (approximate)" Style="{StaticResource Small}"/></StackPanel></Border>
             <Border Style="{StaticResource Card}" Margin="5,0,5,10"><StackPanel><TextBlock Text="GPU TEMPERATURE" Style="{StaticResource Label}"/>
-              <TextBlock x:Name="TxtFanGpuT" Text="--" FontSize="30" FontWeight="Bold" Effect="{StaticResource GlowText}"/><TextBlock Text="NVIDIA sensor" Style="{StaticResource Small}"/></StackPanel></Border>
+              <TextBlock x:Name="TxtFanGpuT" Text="--" FontSize="30" FontWeight="Bold"/><TextBlock Text="NVIDIA sensor" Style="{StaticResource Small}"/></StackPanel></Border>
             <Border Style="{StaticResource Card}" Margin="5,0,5,10"><StackPanel><TextBlock Text="GPU FAN" Style="{StaticResource Label}"/>
-              <TextBlock x:Name="TxtFanGpu" Text="--" FontSize="30" FontWeight="Bold" Effect="{StaticResource GlowText}"/><TextBlock x:Name="TxtFanGpuSub" Text="speed set by the GPU driver" Style="{StaticResource Small}"/></StackPanel></Border>
+              <TextBlock x:Name="TxtFanGpu" Text="--" FontSize="30" FontWeight="Bold"/><TextBlock x:Name="TxtFanGpuSub" Text="speed set by the GPU driver" Style="{StaticResource Small}"/></StackPanel></Border>
           </UniformGrid>
           <TextBlock Text="COOLING PROFILE" Style="{StaticResource H2}" Margin="0,4,0,10"/>
           <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Margin="2,0,0,10" Text="Works on every PC: changes how hard Windows lets the CPU boost, which decides most of the heat and fan noise. Applies to your current power plan, plugged in and on battery."/>
@@ -4109,7 +4131,7 @@ $Xaml = @'
               <TextBlock Text="App size" FontWeight="SemiBold"/><TextBlock Text="Makes everything bigger or smaller. Applies right away." Style="{StaticResource Small}"/>
               <WrapPanel x:Name="ScaleRow" Margin="0,10,0,0"/></StackPanel></Border>
             <Border Style="{StaticResource Card}" Margin="5,0,5,10"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-              <StackPanel Margin="0,0,12,0"><TextBlock Text="Background effects" FontWeight="SemiBold"/><TextBlock Text="The glow and grid behind the pages. Turn off for a plain black background." Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
+              <StackPanel Margin="0,0,12,0"><TextBlock Text="Effects and animations" FontWeight="SemiBold"/><TextBlock x:Name="TxtFx" Text="Page transitions and the red light behind the pages. Turn off for the fastest, plainest look." Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
               <ToggleButton x:Name="SwFx" Grid.Column="1" Style="{StaticResource Switch}" VerticalAlignment="Center"/></Grid></Border>
             <Border Style="{StaticResource Card}" Margin="5,0,5,10"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
               <StackPanel Margin="0,0,12,0"><TextBlock Text="Intro animation" FontWeight="SemiBold"/><TextBlock Text="The logo animation when Hype Tweaks opens. Click it to skip." Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
@@ -4198,15 +4220,15 @@ $Xaml = @'
       <Border x:Name="UpdCard" Width="470" HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="22" BorderBrush="#FF2E4A" BorderThickness="1" Padding="32,28" RenderTransformOrigin="0.5,0.5" Opacity="0">
         <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#1C0C10" Offset="0"/><GradientStop Color="#101012" Offset="0.55"/></LinearGradientBrush></Border.Background>
         <Border.RenderTransform><TransformGroup><ScaleTransform x:Name="UpdScale" ScaleX="0.8" ScaleY="0.8"/><TranslateTransform x:Name="UpdShift" Y="30"/></TransformGroup></Border.RenderTransform>
-        <Border.Effect><DropShadowEffect Color="#FF1F3D" BlurRadius="70" ShadowDepth="0" Opacity="0.5"/></Border.Effect>
+        
         <StackPanel>
           <Grid Width="104" Height="104" HorizontalAlignment="Center">
             <Ellipse Stroke="#FF2E4A" StrokeThickness="2.5" StrokeDashArray="3 4" RenderTransformOrigin="0.5,0.5" Opacity="0.8"><Ellipse.RenderTransform><RotateTransform x:Name="UpdRot"/></Ellipse.RenderTransform></Ellipse>
-            <Border x:Name="UpdIcon" Width="74" Height="74" CornerRadius="37" Background="{StaticResource AccentBrush}" Effect="{StaticResource Glow}" RenderTransformOrigin="0.5,0.5">
+            <Border x:Name="UpdIcon" Width="74" Height="74" CornerRadius="37" Background="{StaticResource AccentBrush}" RenderTransformOrigin="0.5,0.5">
               <Border.RenderTransform><ScaleTransform x:Name="UpdIconSc" ScaleX="0" ScaleY="0"/></Border.RenderTransform>
               <TextBlock Text="&#xE896;" FontFamily="{StaticResource Icons}" FontSize="32" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
           </Grid>
-          <TextBlock Text="UPDATE AVAILABLE" HorizontalAlignment="Center" Margin="0,18,0,0" FontSize="11.5" FontWeight="Bold" Foreground="#FF4A62" Effect="{StaticResource GlowText}"/>
+          <TextBlock Text="UPDATE AVAILABLE" HorizontalAlignment="Center" Margin="0,18,0,0" FontSize="11.5" FontWeight="Bold" Foreground="#FF4A62"/>
           <TextBlock x:Name="UpdTitle" HorizontalAlignment="Center" FontSize="28" FontWeight="Bold" Foreground="White" Margin="0,4,0,0"/>
           <TextBlock x:Name="UpdFrom" HorizontalAlignment="Center" Style="{StaticResource Small}" Margin="0,2,0,0"/>
           <Border Background="#0A0A0B" BorderBrush="#232327" BorderThickness="1" CornerRadius="12" Padding="16,12" Margin="0,18,0,0">
@@ -4220,6 +4242,7 @@ $Xaml = @'
           <Button x:Name="BtnUpdNow" Style="{StaticResource BtnBig}" Margin="0,22,0,0">
             <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE896;" FontFamily="{StaticResource Icons}" VerticalAlignment="Center" Margin="0,0,10,0"/><TextBlock x:Name="TxtUpdNow" Text="Update now"/></StackPanel></Button>
           <Button x:Name="BtnUpdLater" Content="Later" Style="{StaticResource Ghost}" Margin="0,10,0,0" Padding="16,10"/>
+          <Button x:Name="BtnUpdManual" Content="Download it from GitHub instead" Style="{StaticResource Ghost}" Margin="0,10,0,0" Padding="16,10" Visibility="Collapsed"/>
         </StackPanel>
       </Border>
     </Grid>
@@ -4230,13 +4253,13 @@ $Xaml = @'
       <StackPanel x:Name="IntroBody" VerticalAlignment="Center" HorizontalAlignment="Center" RenderTransformOrigin="0.5,0.5">
         <StackPanel.RenderTransform><ScaleTransform/></StackPanel.RenderTransform>
 
-        <Border x:Name="IntroLogo" Width="104" Height="104" CornerRadius="28" Background="{StaticResource AccentBrush}" RenderTransformOrigin="0.5,0.5" Opacity="0" HorizontalAlignment="Center">
+        <Border x:Name="IntroLogo" Width="104" Height="104" CornerRadius="26" Background="#0E0E10" BorderBrush="#FF2E4A" BorderThickness="1.5" RenderTransformOrigin="0.5,0.5" Opacity="0" HorizontalAlignment="Center">
 
           <Border.RenderTransform><TransformGroup><ScaleTransform ScaleX="0.3" ScaleY="0.3"/><RotateTransform Angle="-25"/></TransformGroup></Border.RenderTransform>
 
           <Border.Effect><DropShadowEffect x:Name="IntroShadow" Color="#FF1F3D" BlurRadius="40" ShadowDepth="0" Opacity="0.95"/></Border.Effect>
 
-          <Viewbox Margin='20'><Canvas Width='24' Height='24'><Rectangle Canvas.Left='2' Canvas.Top='4' Width='4.6' Height='17' RadiusX='1.4' RadiusY='1.4' Fill='White'/><Rectangle Canvas.Left='6' Canvas.Top='10.6' Width='8' Height='3.8' Fill='White'/><Rectangle Canvas.Left='13.4' Canvas.Top='4' Width='4.6' Height='17' RadiusX='1.4' RadiusY='1.4' Fill='White'/><Rectangle Canvas.Left='9.6' Canvas.Top='3' Width='12.4' Height='4.2' RadiusX='1.4' RadiusY='1.4' Fill='White'/></Canvas></Viewbox></Border>
+          <Viewbox Margin='20'><Canvas Width='24' Height='24'><Rectangle Canvas.Left='1' Canvas.Top='8.6' Width='4.4' Height='11.4' RadiusX='1.2' RadiusY='1.2' Fill='White'/><Rectangle Canvas.Left='5' Canvas.Top='12.4' Width='5' Height='3.6' Fill='White'/><Rectangle Canvas.Left='9.6' Canvas.Top='8.6' Width='4.4' Height='11.4' RadiusX='1.2' RadiusY='1.2' Fill='White'/><Rectangle Canvas.Left='8.4' Canvas.Top='4' Width='14.6' Height='3.6' RadiusX='1.2' RadiusY='1.2' Fill='#FF2E4A'/><Rectangle Canvas.Left='15.6' Canvas.Top='4' Width='4.4' Height='16' RadiusX='1.2' RadiusY='1.2' Fill='#FF2E4A'/></Canvas></Viewbox></Border>
 
         <TextBlock x:Name="IntroName" FontSize="46" FontWeight="Black" Foreground="White" Margin="0,30,0,0" HorizontalAlignment="Center" Opacity="0">
 
@@ -4244,7 +4267,7 @@ $Xaml = @'
 
           <Run Text="HYPE"/><Run Text=" TWEAKS" Foreground="#FF2E4A"/>
 
-          <TextBlock.Effect><DropShadowEffect Color="#FF1F3D" BlurRadius="24" ShadowDepth="0" Opacity="0.7"/></TextBlock.Effect></TextBlock>
+          </TextBlock>
 
         <Border x:Name="IntroLine" Height="3" Width="300" Margin="0,18,0,0" CornerRadius="2" RenderTransformOrigin="0.5,0.5">
 
@@ -4303,7 +4326,7 @@ function Show-Dialog([string]$Title, [string]$Text, [string[]]$Buttons = @('OK')
         $main = $i -eq 0; $bg = if ($main) { if ($Kind -eq 'danger') { '#E0223D' } else { '#FF2E4A' } } else { '#1C1C20' }
         "<Button x:Name='B$i' Content='$(& $esc $Buttons[$i])' Margin='8,0,0,0' Padding='18,9' Foreground='$(if ($main) { 'White' } else { '#DDE1EA' })' Cursor='Hand' FontWeight='SemiBold' Tag='$bg'>
           <Button.Template><ControlTemplate TargetType='Button'><Border x:Name='Bd' Background='$bg' CornerRadius='9' Padding='{TemplateBinding Padding}' BorderBrush='$(if ($main) { 'Transparent' } else { '#2E2E33' })' BorderThickness='1'><ContentPresenter HorizontalAlignment='Center'/></Border>
-          <ControlTemplate.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter TargetName='Bd' Property='Effect'><Setter.Value><DropShadowEffect Color='$(if ($main) { $bg } else { '#000000' })' BlurRadius='18' ShadowDepth='0' Opacity='0.7'/></Setter.Value></Setter></Trigger>
+          <ControlTemplate.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter TargetName='Bd' Property='Opacity' Value='0.88'/></Trigger>
           <Trigger Property='IsPressed' Value='True'><Setter TargetName='Bd' Property='Opacity' Value='0.8'/></Trigger></ControlTemplate.Triggers></ControlTemplate></Button.Template></Button>" }
     $box = if ($null -ne $InputText) { "<Border Background='#0B0B0D' BorderBrush='#2E2E33' BorderThickness='1' CornerRadius='9' Margin='0,16,0,0' Padding='10,0'>$(if ($Secret) { "<PasswordBox x:Name='Inp' Height='38' Background='Transparent' BorderThickness='0' Foreground='White' CaretBrush='White' VerticalContentAlignment='Center'/>" } else { "<TextBox x:Name='Inp' Height='38' Background='Transparent' BorderThickness='0' Foreground='White' CaretBrush='White' VerticalContentAlignment='Center' Text='$(& $esc $InputText)'/>" })</Border>" } else { '' }
     $x = @"
@@ -4311,7 +4334,7 @@ function Show-Dialog([string]$Title, [string]$Text, [string[]]$Buttons = @('OK')
   WindowStyle='None' AllowsTransparency='True' Background='#99000000' ShowInTaskbar='False' ResizeMode='NoResize' FontFamily='Segoe UI Variable Text, Segoe UI' FontSize='13.5'>
  <Border x:Name='Card' Width='470' HorizontalAlignment='Center' VerticalAlignment='Center' Background='#121214' CornerRadius='16' BorderBrush='$($k[1])' BorderThickness='1' Padding='26,24' Opacity='0' RenderTransformOrigin='0.5,0.5'>
   <Border.RenderTransform><ScaleTransform x:Name='Sc' ScaleX='0.86' ScaleY='0.86'/></Border.RenderTransform>
-  <Border.Effect><DropShadowEffect Color='$($k[1])' BlurRadius='40' ShadowDepth='0' Opacity='0.35'/></Border.Effect>
+  
   <StackPanel>
    <StackPanel Orientation='Horizontal'>
     <Border x:Name='Ico' Width='40' Height='40' CornerRadius='20' Background='#22$($k[1].Substring(1))' RenderTransformOrigin='0.5,0.5'><Border.RenderTransform><ScaleTransform x:Name='IcoSc' ScaleX='0' ScaleY='0'/></Border.RenderTransform>
@@ -4383,11 +4406,10 @@ function New-Card([string]$Title, [string]$Desc, [string[]]$Tags, $Control) {
         "<Border Background='$($c[0])' CornerRadius='6' Padding='7,1' Margin='8,0,0,0' VerticalAlignment='Center'><TextBlock Text='$(ConvertTo-XmlText $_)' FontSize='10.5' FontWeight='SemiBold' Foreground='$($c[1])'/></Border>"
     }) -join ''
     $x = @"
-<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' CornerRadius='14' Padding='20,15' Margin='0,0,0,10' BorderThickness='1'>
- <Border.Background><LinearGradientBrush StartPoint='0,0' EndPoint='0,1'><GradientStop Color='#131315' Offset='0'/><GradientStop Color='#09090B' Offset='1'/></LinearGradientBrush></Border.Background>
- <Border.Style><Style TargetType='Border'><Setter Property='BorderBrush'><Setter.Value><LinearGradientBrush StartPoint='0,0' EndPoint='0,1'><GradientStop Color='#2C2C31' Offset='0'/><GradientStop Color='#141416' Offset='1'/></LinearGradientBrush></Setter.Value></Setter><Style.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter Property='BorderBrush' Value='#FF2E4A'/><Setter Property='Effect'><Setter.Value><DropShadowEffect Color='#FF1F3D' BlurRadius='22' ShadowDepth='0' Opacity='0.7'/></Setter.Value></Setter></Trigger></Style.Triggers></Style></Border.Style>
+<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' CornerRadius='12' Padding='20,15' Margin='0,0,0,10' BorderThickness='1'>
+ <Border.Style><Style TargetType='Border'><Setter Property='Background' Value='#111113'/><Setter Property='BorderBrush' Value='#1F1F23'/><Style.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter Property='BorderBrush' Value='#34343A'/><Setter Property='Background' Value='#141416'/></Trigger></Style.Triggers></Style></Border.Style>
  <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width='Auto'/></Grid.ColumnDefinitions>
-  <Border x:Name='Strip' Grid.ColumnSpan='2' Width='3' CornerRadius='2' HorizontalAlignment='Left' Margin='-20,0,0,0' Background='#FF2E4A' Visibility='Hidden'><Border.Effect><DropShadowEffect Color='#FF1F3D' BlurRadius='12' ShadowDepth='0'/></Border.Effect></Border>
+  <Border x:Name='Strip' Grid.ColumnSpan='2' Width='3' CornerRadius='2' HorizontalAlignment='Left' Margin='-20,0,0,0' Background='#FF2E4A' Visibility='Hidden'/>
   <StackPanel Margin='0,0,20,0' VerticalAlignment='Center'>
    <WrapPanel><TextBlock Text='$(ConvertTo-XmlText $Title)' FontSize='14.5' FontWeight='SemiBold' Foreground='#F2F4F8'/>$tagXml</WrapPanel>
    <TextBlock Text='$(ConvertTo-XmlText $Desc)' TextWrapping='Wrap' Foreground='#9A9AA2' FontSize='12.5' Margin='0,5,0,0'/>
@@ -5965,13 +5987,13 @@ $KeyXaml = @'
         Background="Transparent" ResizeMode="NoResize" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13.5" Foreground="#E8EAF0" UseLayoutRounding="True">
  <Border x:Name="Frame" Margin="28" CornerRadius="20" BorderBrush="#2A2A2F" BorderThickness="1" Padding="32,26,32,28">
   <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#1C1C1F" Offset="0"/><GradientStop Color="#111113" Offset="0.5"/><GradientStop Color="#0B0B0C" Offset="1"/></LinearGradientBrush></Border.Background>
-  <Border.Effect><DropShadowEffect Color="#FF1F3D" BlurRadius="36" ShadowDepth="0" Opacity="0.35"/></Border.Effect>
+  
   <StackPanel>
    <StackPanel Orientation="Horizontal">
-    <Border Width="28" Height="28" CornerRadius="8" Background="{DynamicResource AccentBrush}">
-     <Viewbox Margin='5.5'><Canvas Width='24' Height='24'><Rectangle Canvas.Left='2' Canvas.Top='4' Width='4.6' Height='17' RadiusX='1.4' RadiusY='1.4' Fill='White'/><Rectangle Canvas.Left='6' Canvas.Top='10.6' Width='8' Height='3.8' Fill='White'/><Rectangle Canvas.Left='13.4' Canvas.Top='4' Width='4.6' Height='17' RadiusX='1.4' RadiusY='1.4' Fill='White'/><Rectangle Canvas.Left='9.6' Canvas.Top='3' Width='12.4' Height='4.2' RadiusX='1.4' RadiusY='1.4' Fill='White'/></Canvas></Viewbox>
+    <Border Width="30" Height="30" CornerRadius="8" Background="#0E0E10" BorderBrush="#3A0D14" BorderThickness="1">
+     <Viewbox Margin='5.5'><Canvas Width='24' Height='24'><Rectangle Canvas.Left='1' Canvas.Top='8.6' Width='4.4' Height='11.4' RadiusX='1.2' RadiusY='1.2' Fill='White'/><Rectangle Canvas.Left='5' Canvas.Top='12.4' Width='5' Height='3.6' Fill='White'/><Rectangle Canvas.Left='9.6' Canvas.Top='8.6' Width='4.4' Height='11.4' RadiusX='1.2' RadiusY='1.2' Fill='White'/><Rectangle Canvas.Left='8.4' Canvas.Top='4' Width='14.6' Height='3.6' RadiusX='1.2' RadiusY='1.2' Fill='#FF2E4A'/><Rectangle Canvas.Left='15.6' Canvas.Top='4' Width='4.4' Height='16' RadiusX='1.2' RadiusY='1.2' Fill='#FF2E4A'/></Canvas></Viewbox>
     </Border>
-    <TextBlock FontSize="17" FontWeight="Black" Margin="10,0,0,0" VerticalAlignment="Center"><Run Text="HYPE"/><Run Text=" TWEAKS" Foreground="#FF2E4A"/><TextBlock.Effect><DropShadowEffect Color="#FF1F3D" BlurRadius="14" ShadowDepth="0" Opacity="0.8"/></TextBlock.Effect></TextBlock>
+    <TextBlock FontSize="17" FontWeight="Black" Margin="10,0,0,0" VerticalAlignment="Center"><Run Text="HYPE"/><Run Text=" TWEAKS" Foreground="#FF2E4A"/></TextBlock>
    </StackPanel>
    <TextBlock Text="Log in" FontSize="28" FontWeight="SemiBold" Foreground="White" Margin="0,26,0,0"/>
    <TextBlock x:Name="TxtNote" FontSize="13.5" Foreground="#9A9AA2" TextWrapping="Wrap" Margin="0,4,0,0"/>
@@ -6045,7 +6067,6 @@ function Update-KeyWindow {
         $tile.Opacity     = if ($l -and -not $on) { 0.35 } else { 1 }
         $tile.BorderBrush = if ($on) { $c } else { '#26262A' }
         $tile.Background  = if ($on) { '#2E' + $c.Substring(1) } else { '#121214' }
-        $tile.Effect      = if ($on) { New-Object Windows.Media.Effects.DropShadowEffect -Property @{ Color = [Windows.Media.ColorConverter]::ConvertFromString($c); BlurRadius = 26; ShadowDepth = 0; Opacity = 0.75 } }
     }
     $ok = $l -and $l.Expires -gt [DateTime]::UtcNow
     $s = if ($name.Length -lt 2) { 'E77B', '#8A8A92', 'Enter your Discord username, then paste your key.' }
@@ -7192,7 +7213,7 @@ function New-GameTile($G) {
     $init = -join @(("$($G.Name)" -split '[^\p{L}\p{N}]+' | Where-Object { $_ } | Select-Object -First 2) | ForEach-Object { $_.Substring(0, 1).ToUpper() })
     $x = @"
 <Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Width='$($ts[0])' Margin='6' CornerRadius='14' BorderThickness='1' Background='#0C0C0E' Cursor='Hand'>
- <Border.Style><Style TargetType='Border'><Setter Property='BorderBrush' Value='#1F1F23'/><Style.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter Property='BorderBrush' Value='#FF2E4A'/><Setter Property='Effect'><Setter.Value><DropShadowEffect Color='#FF1F3D' BlurRadius='22' ShadowDepth='0' Opacity='0.7'/></Setter.Value></Setter></Trigger></Style.Triggers></Style></Border.Style>
+ <Border.Style><Style TargetType='Border'><Setter Property='BorderBrush' Value='#1F1F23'/><Style.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter Property='BorderBrush' Value='#FF2E4A'/></Trigger></Style.Triggers></Style></Border.Style>
  <Grid><Grid.RowDefinitions><RowDefinition Height='$($ts[1])'/><RowDefinition Height='Auto'/></Grid.RowDefinitions>
   <Border CornerRadius='13,13,0,0'><Border.Background><LinearGradientBrush StartPoint='0,0' EndPoint='1,1'><GradientStop Color='#3A0D14' Offset='0'/><GradientStop Color='#0A0A0B' Offset='1'/></LinearGradientBrush></Border.Background>
    <TextBlock Text='$(ConvertTo-XmlText $init)' FontSize='40' FontWeight='Black' Foreground='#30FFFFFF' HorizontalAlignment='Center' VerticalAlignment='Center'/></Border>
@@ -7770,7 +7791,21 @@ function Show-AccentRow {
 $Scales = [ordered]@{ '90%' = 0.9; '100%' = 1.0; '110%' = 1.1; '125%' = 1.25 }
 function Set-AppScale([double]$S) { $ui.Root.LayoutTransform = New-Object Windows.Media.ScaleTransform $S, $S }
 function Set-Fx([bool]$On) { foreach ($n in 'FxGlow1', 'FxGlow2', 'FxGrid') { $ui[$n].Visibility = if ($On) { 'Visible' } else { 'Collapsed' } } }
-function Update-NavHidden { $h = @($AppSettings.HiddenPages); foreach ($n in $Pages.Keys) { $ui[$n].Visibility = if ($n -in $h) { 'Collapsed' } else { 'Visible' } } }
+# graphics without full hardware drawing (old or basic GPUs, remote desktop): effects start off unless turned on
+$LowGfx = ([Windows.Media.RenderCapability]::Tier -shr 16) -lt 2
+function Test-Fx { if ($null -ne $AppSettings.Fx) { [bool]$AppSettings.Fx } else { -not $LowGfx } }
+function Update-NavHidden {   # hidden pages, and pages in a folded group (the open page always shows)
+    $h = @($AppSettings.HiddenPages); $fold = @($AppSettings.NavFolded); $bar = $script:Dock -in 'Top', 'Bottom'; $sec = $null
+    foreach ($c in $NavPanel.Children) {
+        if ($c -is [Windows.Controls.TextBlock]) { $sec = "$($c.Tag)"; Set-NavHeading $c ($sec -in $fold); continue }
+        $c.Visibility = if ($c.Name -in $h -or (-not $bar -and $sec -in $fold -and -not $c.IsChecked)) { 'Collapsed' } else { 'Visible' }
+    }
+}
+function Set-NavHeading($T, [bool]$Folded) {   # "v GROUP" or "> GROUP"; the group name stays in Tag, which the saved order uses
+    $T.Inlines.Clear()
+    $T.Inlines.Add((New-Object Windows.Documents.Run -Property @{ Text = [string][char]$(if ($Folded) { 0xE76C } else { 0xE70D }); FontFamily = $Window.FindResource('Icons'); FontSize = 8 }))
+    $T.Inlines.Add((New-Object Windows.Documents.Run -Property @{ Text = "   $($T.Tag)" }))
+}
 function Show-PillRow($Row, $Keys, [string]$Cur, [scriptblock]$Click) {
     $Row.Children.Clear(); foreach ($k in $Keys) { $b = New-Pill $k ($k -eq $Cur) $k $Click; $b.Margin = '0,0,8,0'; [void]$Row.Children.Add($b) }
 }
@@ -7779,7 +7814,7 @@ function Show-Customize {
     Show-DockPills
     Show-PillRow $ui.ScaleRow $Scales.Keys $(if ($Scales.Contains("$($AppSettings.Scale)")) { "$($AppSettings.Scale)" } else { '100%' }) { Set-AppSetting 'Scale' $this.Tag; Set-AppScale $Scales[$this.Tag]; Show-Customize }
     Show-PillRow $ui.TileRow $TileSizes.Keys $(if ($TileSizes.Contains("$($AppSettings.TileSize)")) { "$($AppSettings.TileSize)" } else { 'Medium' }) { Set-AppSetting 'TileSize' $this.Tag; Show-Customize; if ($null -ne $script:LibGames) { Show-Lib } }
-    $ui.SwFx.IsChecked = $AppSettings.Fx -ne $false
+    $ui.SwFx.IsChecked = Test-Fx
     $ui.TxtHex.Text = if (Get-AccentFamily "$($AppSettings.Accent)") { "$($AppSettings.Accent)" } elseif ($Accents["$($AppSettings.Accent)"]) { "#$($Accents["$($AppSettings.Accent)"][0])" } else { '#FF2E4A' }
     $sp = "$($AppSettings.StartPage)"; $spName = if ($sp -and $ui[$sp]) { "$($ui[$sp].Content)" } else { 'Dashboard' }
     $ui.TxtStartPage.Text = "Hype Tweaks opens on $spName. To change it, right-click any page in the sidebar > Open this page at start."
@@ -8172,13 +8207,16 @@ $PageWords = @{ NavUninst = 'uninstall uninstaller remove delete program leftove
 foreach ($n in $Pages.Keys) {
     $ui[$n].Add_Checked({
         if ($ui.TxtSearch.Text) { $ui.TxtSearch.Text = '' }   # leaving search puts the cards back
+        if ($AppSettings.NavFolded) { Update-NavHidden }   # a page opened from search or a link shows in its folded group
         foreach ($p in @($Pages.Values) + 'PageSys') { $ui[$p].Visibility = 'Collapsed' }
         $page = $ui[$Pages[$this.Name]]
         $page.Visibility = 'Visible'
-        $page.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Object Windows.Media.Animation.DoubleAnimation(0.0, 1.0, (New-Object Windows.Duration([TimeSpan]::FromMilliseconds(200))))))
-        if ($page.RenderTransform -isnot [Windows.Media.TranslateTransform]) { $page.RenderTransform = New-Object Windows.Media.TranslateTransform }
-        $slide = New-Object Windows.Media.Animation.DoubleAnimation 14, 0, ([TimeSpan]::FromMilliseconds(260)); $slide.EasingFunction = New-Object Windows.Media.Animation.CubicEase -Property @{ EasingMode = 'EaseOut' }
-        $page.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, $slide)
+        if (Test-Fx) {   # fade and rise in; skipped with effects off, so slow PCs switch pages instantly
+            $page.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Object Windows.Media.Animation.DoubleAnimation(0.0, 1.0, (New-Object Windows.Duration([TimeSpan]::FromMilliseconds(180))))))
+            if ($page.RenderTransform -isnot [Windows.Media.TranslateTransform]) { $page.RenderTransform = New-Object Windows.Media.TranslateTransform }
+            $slide = New-Object Windows.Media.Animation.DoubleAnimation 10, 0, ([TimeSpan]::FromMilliseconds(240)); $slide.EasingFunction = New-Object Windows.Media.Animation.CubicEase -Property @{ EasingMode = 'EaseOut' }
+            $page.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, $slide)
+        }
         switch ($this.Name) {
             'NavStart' { Show-Startup; Show-Boot } 'NavBoost' { Show-Boost } 'NavNet' { Show-Dns; Show-Mac } 'NavDebloat' { Show-Debloat }
             'NavClean' { Show-AutoClean; Show-Disk; if (-not $script:CleanScanned) { $script:CleanScanned = $true; Start-Clean $true } } 'NavBench' { Show-Bench (Read-Bench) } 'NavTools' { Update-DlInstalled } 'NavRecApps' { Show-RecApps; Update-DlInstalled } 'NavUninst' { Show-Uninst } 'NavFans' { Show-Fans; Update-DlInstalled } 'NavSettings' { Show-Settings; Show-Customize } 'NavDisplay' { Show-Display } 'NavPad' { $PadTimer.Start() } 'NavApps' { Show-Apps } 'NavInput' { Show-Timer }
@@ -8192,9 +8230,15 @@ foreach ($n in $Pages.Keys) {
 }
 # sidebar order: right-click > Move to top / up / down; saved as the list of sidebar items (pages by name, headings as "label:TEXT")
 $NavPanel = $ui.NavDash.Parent; $NavOrig = @($NavPanel.Children)
-function Get-NavKey($C) { if ($C.Name) { $C.Name } else { "label:$($C.Text)" } }
+function Get-NavKey($C) { if ($C.Name) { $C.Name } else { "label:$($C.Tag)" } }
+foreach ($c in $NavOrig) {   # click a group heading to fold it
+    if ($c -isnot [Windows.Controls.TextBlock]) { continue }
+    $c.Add_MouseLeftButtonUp({ $f = @(@($AppSettings.NavFolded) | Where-Object { $_ }); $g = "$($this.Tag)"
+        Set-AppSetting 'NavFolded' @(if ($g -in $f) { $f | Where-Object { $_ -ne $g } } else { $f + $g }); Update-NavHidden })
+}
 function Set-NavOrder {   # items missing from the saved list (new pages in an update) keep their normal place
     $saved = @(@($AppSettings.NavOrder) | Where-Object { $_ }); $list = New-Object System.Collections.ArrayList
+    if ('label:OPTIMIZE' -in $saved -or 'label:TOOLS' -in $saved) { $saved = @() }   # an order saved with the old two groups: start from the new groups
     foreach ($k in $saved) { $c = @($NavOrig | Where-Object { (Get-NavKey $_) -eq $k })[0]; if ($c -and -not $list.Contains($c)) { [void]$list.Add($c) } }
     for ($i = 0; $i -lt $NavOrig.Count; $i++) { if (-not $list.Contains($NavOrig[$i])) { $list.Insert([math]::Min($i, $list.Count), $NavOrig[$i]) } }
     $NavPanel.Children.Clear(); foreach ($c in $list) { [void]$NavPanel.Children.Add($c) }
@@ -8251,6 +8295,7 @@ function Set-Dock([string]$Side) {
         if ($c -is [Windows.Controls.TextBlock]) { $c.Visibility = if ($bar) { 'Collapsed' } else { 'Visible' } }
         elseif ($bar) { $c.Margin = '2,0' } else { $c.ClearValue([Windows.FrameworkElement]::MarginProperty) }
     }
+    Update-NavHidden   # a top or bottom bar shows every page; folded groups apply on the sides
 }
 function Save-Dock { if (-not $SelfTest) { Set-AppSetting 'Dock' $script:Dock }; Set-Status "Sidebar moved to the $($script:Dock.ToLower())." }
 $ui.NavScroll.Add_PreviewMouseWheel({ if ($script:Dock -in 'Top', 'Bottom') { $this.ScrollToHorizontalOffset($this.HorizontalOffset - $_.Delta); $_.Handled = $true } })   # the wheel scrolls a top or bottom bar sideways
@@ -8284,7 +8329,7 @@ foreach ($n in $Pages.Keys) {
             Update-NavHidden; Show-Customize; Set-Status "$($ui[$this.Tag].Content) hidden. Settings > Customize > Show all brings it back." } })
 }
 if ($Scales.Contains("$($AppSettings.Scale)")) { Set-AppScale $Scales["$($AppSettings.Scale)"] }
-Set-Fx ($AppSettings.Fx -ne $false); Update-NavHidden; Set-NavOrder; Set-Dock "$($AppSettings.Dock)"
+Set-Fx (Test-Fx); Set-NavOrder; Set-Dock "$($AppSettings.Dock)"; Update-NavHidden
 $ui.BtnCheckUpd.Add_Click({ Start-UpdateCheck })
 $ui.BtnOpenWU.Add_Click({ Start-Process 'ms-settings:windowsupdate' })
 $ui.BtnDevMgr.Add_Click({ Start-Process 'devmgmt.msc' })
@@ -8301,7 +8346,8 @@ $Window.Add_SourceInitialized({
     # Windows 11: rounded corners and a red window border (ignored on Windows 10)
     $h = (New-Object Windows.Interop.WindowInteropHelper $Window).Handle
     $round = 2; [void][HT.Native]::DwmSetWindowAttribute($h, 33, [ref]$round, 4)
-    $border = 0x004A2EFF; [void][HT.Native]::DwmSetWindowAttribute($h, 34, [ref]$border, 4)
+    $hex = if ([HT.Theme]::Map.ContainsKey('FF2E4A')) { [HT.Theme]::Map['FF2E4A'] } else { 'FF2E4A' }   # the accent color, as Windows wants it: 0x00BBGGRR
+    $border = [Convert]::ToInt32($hex.Substring(4, 2) + $hex.Substring(2, 2) + $hex.Substring(0, 2), 16); [void][HT.Native]::DwmSetWindowAttribute($h, 34, [ref]$border, 4)
 })
 $ui.BtnMin.Add_Click({ $Window.WindowState = 'Minimized' })
 $ui.BtnClose.Add_Click({   # X hides to the tray icon by the clock; quit from its right-click menu (or Alt+F4)
@@ -8586,7 +8632,7 @@ function New-ReportCard {
  <Grid>
   <Border><Border.Background><RadialGradientBrush Center='1,0' GradientOrigin='1,0' RadiusX='0.9' RadiusY='1.2'><GradientStop Color='#40FF1F3D' Offset='0'/><GradientStop Color='#00FF1F3D' Offset='1'/></RadialGradientBrush></Border.Background></Border>
   <StackPanel Margin='48,40'>
-   <Grid><StackPanel Orientation='Horizontal'><Border Width='44' Height='44' CornerRadius='12' Background='#FF2E4A'><Viewbox Margin='8'><Canvas Width='24' Height='24'><Rectangle Canvas.Left='2' Canvas.Top='4' Width='4.6' Height='17' RadiusX='1.4' RadiusY='1.4' Fill='White'/><Rectangle Canvas.Left='6' Canvas.Top='10.6' Width='8' Height='3.8' Fill='White'/><Rectangle Canvas.Left='13.4' Canvas.Top='4' Width='4.6' Height='17' RadiusX='1.4' RadiusY='1.4' Fill='White'/><Rectangle Canvas.Left='9.6' Canvas.Top='3' Width='12.4' Height='4.2' RadiusX='1.4' RadiusY='1.4' Fill='White'/></Canvas></Viewbox></Border>
+   <Grid><StackPanel Orientation='Horizontal'><Border Width='44' Height='44' CornerRadius='12' Background='#0E0E10' BorderBrush='#3A0D14' BorderThickness='1'><Viewbox Margin='8'><Canvas Width='24' Height='24'><Rectangle Canvas.Left='1' Canvas.Top='8.6' Width='4.4' Height='11.4' RadiusX='1.2' RadiusY='1.2' Fill='White'/><Rectangle Canvas.Left='5' Canvas.Top='12.4' Width='5' Height='3.6' Fill='White'/><Rectangle Canvas.Left='9.6' Canvas.Top='8.6' Width='4.4' Height='11.4' RadiusX='1.2' RadiusY='1.2' Fill='White'/><Rectangle Canvas.Left='8.4' Canvas.Top='4' Width='14.6' Height='3.6' RadiusX='1.2' RadiusY='1.2' Fill='#FF2E4A'/><Rectangle Canvas.Left='15.6' Canvas.Top='4' Width='4.4' Height='16' RadiusX='1.2' RadiusY='1.2' Fill='#FF2E4A'/></Canvas></Viewbox></Border>
      <TextBlock Text='HYPE TWEAKS' FontSize='30' FontWeight='Black' Foreground='White' VerticalAlignment='Center' Margin='14,0,0,0'/><TextBlock Text='  PC REPORT' FontSize='30' FontWeight='Black' Foreground='#FF4A62' VerticalAlignment='Center'/></StackPanel>
     <TextBlock Text='$((Get-Date).ToString('MMMM d, yyyy'))' FontSize='16' Foreground='#7E7E86' HorizontalAlignment='Right' VerticalAlignment='Center'/></Grid>
    <TextBlock Text='$(ConvertTo-XmlText "$CpuName  ·  $GpuName")' FontSize='17' Foreground='#C9C9CF' Margin='0,14,0,18' TextTrimming='CharacterEllipsis'/>
@@ -9269,18 +9315,29 @@ function New-Widget([string]$Type, [double]$X, [double]$Y) {
     })
     $w
 }
+function Test-WidgetHit([double]$X, [double]$Y, [double]$W, [double]$H, [double]$Gap = 10) {   # does this spot overlap a widget on the board?
+    foreach ($c in $ui.WidgetBoard.Children) { $cx = [Windows.Controls.Canvas]::GetLeft($c); $cy = [Windows.Controls.Canvas]::GetTop($c); if ($X -lt $cx + $c.Width + $Gap -and $X + $W + $Gap -gt $cx -and $Y -lt $cy + $c.Height + $Gap -and $Y + $H + $Gap -gt $cy) { return $true } }
+    $false
+}
 function Get-FreeSpot([double]$W, [double]$H) {   # first place, left to right and top to bottom, that does not overlap a widget
     $bw = [math]::Max($W, $ui.WidgetBoard.ActualWidth); if ($bw -lt 300) { $bw = 900 }
-    for ($y = 0; ; $y += 10) { for ($x = 0; $x + $W -le $bw; $x += 10) {
-        $hit = $false; foreach ($c in $ui.WidgetBoard.Children) { $cx = [Windows.Controls.Canvas]::GetLeft($c); $cy = [Windows.Controls.Canvas]::GetTop($c); if ($x -lt $cx + $c.Width + 10 -and $x + $W + 10 -gt $cx -and $y -lt $cy + $c.Height + 10 -and $y + $H + 10 -gt $cy) { $hit = $true; break } }
-        if (-not $hit) { return @($x, $y) } } }
+    for ($y = 0; ; $y += 10) { for ($x = 0; $x + $W -le $bw; $x += 10) { if (-not (Test-WidgetHit $x $y $W $H)) { return @($x, $y) } } }
 }
 function Add-Widget([string]$Type) {
     if (@($ui.WidgetBoard.Children | Where-Object { $_.Tag -eq $Type }).Count) { return }
     $t = $WidgetTypes[$Type]; $at = Get-FreeSpot $t[1] $t[2]
     [void]$ui.WidgetBoard.Children.Add((New-Widget $Type $at[0] $at[1])); Update-BoardSize; Save-Widgets; Update-Widgets
 }
-function Show-Widgets { $ui.WidgetBoard.Children.Clear(); foreach ($w in @(Get-Widgets)) { if (-not @($ui.WidgetBoard.Children | Where-Object { $_.Tag -eq $w.Type }).Count) { [void]$ui.WidgetBoard.Children.Add((New-Widget $w.Type $w.X $w.Y)) } }; Update-BoardSize; Update-Widgets }
+function Show-Widgets {
+    $ui.WidgetBoard.Children.Clear()
+    foreach ($w in @(Get-Widgets)) {
+        if (@($ui.WidgetBoard.Children | Where-Object { $_.Tag -eq $w.Type }).Count) { continue }
+        $t = $WidgetTypes[$w.Type]; $at = @($w.X, $w.Y)
+        if (Test-WidgetHit $w.X $w.Y $t[1] $t[2] 0) { $at = Get-FreeSpot $t[1] $t[2] }   # saved before a widget grew (Spotify got wider): never stack them
+        [void]$ui.WidgetBoard.Children.Add((New-Widget $w.Type $at[0] $at[1]))
+    }
+    Update-BoardSize; Update-Widgets
+}
 function Update-Widgets {
     foreach ($c in $ui.WidgetBoard.Children) {
         $v = $c.FindName('V'); $s = $c.FindName('S')
@@ -9358,11 +9415,19 @@ $AboutInfo = [ordered]@{
     NavSettings = 'Your key, updates, hotkeys, Discord status, cloud backup, accent color, app size, intro animation and sidebar layout.'
 }
 function Show-About {
-    $ui.TxtAboutSub.Text = "Hype Tweaks v$($AppVersion): everything in the app and what it does. Click a tool to open it. Every change can be undone."
+    $ui.TxtAboutSub.Text = "Version $AppVersion  $([char]0xB7)  Windows performance, latency and network tuning"
+    $u = $script:UpdInfo
+    $ui.TxtAboutUpd.Text = if ($u) { "Version $($u.Tag.TrimStart('v')) is ready to install." } elseif ($script:AppUpdChecked) { $ui.TxtAppUpd.Text } else { 'Updates are checked when the app opens.' }
+    $ui.IcoAboutUpd.Text = [string][char]$(if ($u) { 0xE896 } else { 0xE73E }); $ui.IcoAboutUpd.Foreground = if ($u) { '#FF4A62' } else { '#3DDC97' }
+    $on = @($Cards | Where-Object { $_.Sw.IsChecked }).Count; $ui.AboutStats.Children.Clear()
+    foreach ($st in @(@("$($Cards.Count)", 'tweaks, each with Undo'), @("$on", 'turned on for this PC'), @("$($Pages.Count)", 'pages and tools'), @("$(@(Read-History).Count)", 'changes in History'))) {
+        $c = [HT.Theme]::Parse("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' CornerRadius='12' Margin='5' Padding='18,14' Background='#111113' BorderBrush='#1F1F23' BorderThickness='1'><StackPanel><TextBlock Text='$($st[0])' FontSize='26' FontWeight='SemiBold' Foreground='White'/><TextBlock Text='$($st[1])' FontSize='12' Foreground='#8E8E96'/></StackPanel></Border>")
+        [void]$ui.AboutStats.Children.Add($c)
+    }
     if ($ui.AboutList.Children.Count) { return }
     $sec = $null
     foreach ($c in $NavOrig) {
-        if ($c -is [Windows.Controls.TextBlock]) { $sec = $c.Text; continue }
+        if ($c -is [Windows.Controls.TextBlock]) { $sec = "$($c.Tag)"; continue }
         if ($c -isnot [Windows.Controls.RadioButton] -or -not $AboutInfo.Contains($c.Name)) { continue }
         if ($sec) { [void]$ui.AboutList.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = $sec; Style = $Window.FindResource('H2') })); $grid = New-Object Windows.Controls.Primitives.UniformGrid -Property @{ Columns = 2; Margin = '-5,0' }; [void]$ui.AboutList.Children.Add($grid); $sec = $null }
         $card = [HT.Theme]::Parse(@"
@@ -9608,8 +9673,44 @@ $ui.BtnDebloatAll.Add_Click({
 $ui.BtnBloatRec.Add_Click({ foreach ($cb in $script:BloatBoxes) { $cb.IsChecked = -not $BloatCareful[$cb.Tag.Name] } })
 $ui.BtnBloatNone.Add_Click({ foreach ($cb in $script:BloatBoxes) { $cb.IsChecked = $false } })
 $ui.TxtBloatFind.Add_TextChanged({ Find-Bloat })
-$ui.TxtSearch.Add_TextChanged({ Update-Search $ui.TxtSearch.Text })
-$ui.TxtSearch.Add_KeyDown({ if ($_.Key -eq 'Escape') { $ui.TxtSearch.Text = '' } })
+# search waits for a pause in typing (it rebuilds every list); clearing it puts the cards back at once
+$SearchTimer = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromMilliseconds(160) }
+$SearchTimer.Add_Tick({ $this.Stop(); Update-Search $ui.TxtSearch.Text })
+$ui.TxtSearch.Add_TextChanged({ $SearchTimer.Stop(); if ($ui.TxtSearch.Text) { $ui.TxtSearchHint.Visibility = 'Collapsed'; $SearchTimer.Start() } else { Update-Search '' } })
+$ui.TxtSearch.Add_KeyDown({ if ($_.Key -eq 'Escape') { $ui.TxtSearch.Text = '' } elseif ($_.Key -eq 'Return') { $SearchTimer.Stop(); Update-Search $ui.TxtSearch.Text } })
+$ui.TxtSearchHint.Text = 'Search all tweaks and pages   (Ctrl+F)'
+
+# ---------------------------------------------------------------- keyboard: Ctrl+F search, Ctrl+Tab next page, Ctrl+Shift+Tab previous, Ctrl+1-9 the first pages
+function Get-NavVisible { @($NavPanel.Children | Where-Object { $_ -is [Windows.Controls.RadioButton] -and $_.Visibility -eq 'Visible' }) }
+function Step-Page([int]$Dir) {
+    $v = @($NavPanel.Children | Where-Object { $_ -is [Windows.Controls.RadioButton] -and ($_.Visibility -eq 'Visible' -or $_.IsChecked) })
+    $i = [array]::IndexOf($v, @($v | Where-Object IsChecked)[0]); if ($v.Count) { $n = $v[($i + $Dir + $v.Count) % $v.Count]; $n.IsChecked = $true; $n.BringIntoView() }
+}
+$Window.Add_PreviewKeyDown({
+    if ([Windows.Input.Keyboard]::Modifiers -band [Windows.Input.ModifierKeys]::Alt) { return }
+    $ctrl = [Windows.Input.Keyboard]::Modifiers -band [Windows.Input.ModifierKeys]::Control; if (-not $ctrl) { return }
+    $shift = [Windows.Input.Keyboard]::Modifiers -band [Windows.Input.ModifierKeys]::Shift
+    switch -Regex ("$($_.Key)") {
+        '^F$' { [void]$ui.TxtSearch.Focus(); $ui.TxtSearch.SelectAll(); $_.Handled = $true }
+        '^Tab$' { Step-Page $(if ($shift) { -1 } else { 1 }); $_.Handled = $true }
+        '^D([1-9])$' { $v = Get-NavVisible; $i = [int]$Matches[1] - 1; if ($i -lt $v.Count) { $v[$i].IsChecked = $true }; $_.Handled = $true }
+    }
+})
+
+# ---------------------------------------------------------------- right-click anywhere on a page (cards, games and lists keep their own menus)
+foreach ($n in $Pages.Keys) {
+    $ui[$Pages[$n]].ContextMenu = New-Menu $n ([ordered]@{
+        'Back to top' = { $ui[$Pages[$this.Tag]].ScrollToTop() }
+        'Search all tweaks   (Ctrl+F)' = { [void]$ui.TxtSearch.Focus() }
+        'Next page   (Ctrl+Tab)' = { Step-Page 1 }
+        '-0' = $null
+        'Move this page to the top of the sidebar' = { Move-Nav $this.Tag -100; Set-Status "$($ui[$this.Tag].Content) is now at the top of the sidebar." }
+        'Open this page when Hype Tweaks starts' = { Set-AppSetting 'StartPage' $this.Tag; Set-Status "Hype Tweaks now opens on $($ui[$this.Tag].Content)." }
+        '-1' = $null
+        'Dashboard' = { $ui.NavDash.IsChecked = $true }
+        'Settings' = { $ui.NavSettings.IsChecked = $true }
+        'Open the Hype Tweaks data folder' = { Start-Process explorer.exe "`"$DataDir`"" } })
+}
 
 $ui.BtnExport.Add_Click({
     $dlg = New-Object Microsoft.Win32.SaveFileDialog
@@ -9679,6 +9780,7 @@ $Window.Add_ContentRendered({
     if (-not $ScreenshotDir) { $GameTimer.Start(); if ($null -eq $script:LibGames) { Start-LibScan }; Set-Hotkeys ($AppSettings.Hotkeys -ne $false); $DiscordTimer.Start(); Update-Discord; if ($AppSettings.EqOn) { $why = Start-EqEngine; if ($why) { Set-Status "EQ: $why" $true } } }
     if (-not $ScreenshotDir -and $AppSettings.StartPage -and $ui["$($AppSettings.StartPage)"] -and "$($AppSettings.StartPage)" -ne 'NavDash') { $ui["$($AppSettings.StartPage)"].IsChecked = $true }
     if ("$(Get-Content $UpdTriedFile -ErrorAction SilentlyContinue)".Trim() -eq "v$AppVersion") { Remove-Item $UpdTriedFile -ErrorAction SilentlyContinue; Set-Status "Updated to v$AppVersion. See what's new under Settings > All releases." }
+    if (-not $ScreenshotDir) { Show-UpdateResult }
     if (-not $ScreenshotDir -and $AppSettings.AutoUpdate) { Start-AppUpdCheck }
     if (-not $ScreenshotDir -and -not (Test-ColorDefault $script:ColorKept)) { Set-ScreenColor $script:ColorKept }
     }
@@ -9689,12 +9791,25 @@ $Window.Add_Closed({ $LiveTimer.Stop(); $Sensors.Run = $false; if ($script:Keep)
 $ui.TxtVersion.Text = "v$AppVersion  $([char]0xB7)  every change can be undone"
 $UpdTriedFile = Join-Path $DataDir 'update-tried.txt'   # the release tag the last auto-install went for
 $UpdateCheckWork = {
-    param($repo)
+    param($repo, [switch]$NoApi)   # -NoApi: self-test of the fallback
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    if (-not $NoApi) {
+        try {
+            $r = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -TimeoutSec 15 -Headers @{ 'User-Agent' = 'HypeTweaks-Updater' }
+            $a = @($r.assets | Where-Object { $_.name -like '*.exe' })[0]
+            if ($a) { return (@{ Tag = $r.tag_name; Url = $a.browser_download_url; Digest = $a.digest; Page = $r.html_url; Size = [long]$a.size; Notes = "$($r.body)" } | ConvertTo-Json -Compress) }
+        } catch { }
+    }
+    # the API allows 60 calls an hour per internet address (shared on many networks); the plain release links have no such limit
     try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $r = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -TimeoutSec 8 -Headers @{ 'User-Agent' = 'HypeTweaks-Updater' }
-        $a = @($r.assets | Where-Object { $_.name -like '*.exe' })[0]
-        @{ Tag = $r.tag_name; Url = $a.browser_download_url; Digest = $a.digest; Page = $r.html_url; Size = [long]$a.size; Notes = "$($r.body)" } | ConvertTo-Json -Compress
+        $req = [Net.HttpWebRequest]::Create("https://github.com/$repo/releases/latest"); $req.Method = 'HEAD'; $req.AllowAutoRedirect = $false; $req.Timeout = 15000; $req.UserAgent = 'HypeTweaks-Updater'
+        $res = $req.GetResponse(); $loc = "$($res.Headers['Location'])"; $res.Close()
+        $tag = [regex]::Match($loc, '/releases/tag/([\w.-]+)$').Groups[1].Value
+        if (-not $tag) { return '' }
+        $base = "https://github.com/$repo/releases/download/$tag"
+        $sum = try { [regex]::Match((New-Object Net.WebClient).DownloadString("$base/Hype.Tweaks.exe.sha256"), '\b[0-9a-fA-F]{64}\b').Value } catch { '' }   # published by release.yml
+        $dg = $null; if ($sum) { $dg = "sha256:$sum" }
+        @{ Tag = $tag; Url = "$base/Hype.Tweaks.exe"; Digest = $dg; Page = "https://github.com/$repo/releases/tag/$tag"; Size = 0; Notes = '' } | ConvertTo-Json -Compress
     } catch { '' }   # offline or no release yet: stay quiet
 }
 # downloads next to the running exe (same drive, so the swap is one move) and checks the sha256 GitHub publishes for the file
@@ -9706,7 +9821,10 @@ $UpdateDownloadWork = {
         $want = [regex]::Match("$($o.Digest)", '^sha256:([0-9a-fA-F]{64})$')
         if (-not $want.Success) { throw 'the release has no checksum, so it cannot be verified' }   # never install an unverified file
         if ($o.Url -notmatch '^https://github\.com/') { throw 'the download is not on GitHub' }
-        Invoke-WebRequest $o.Url -OutFile $o.Dest -UseBasicParsing -TimeoutSec 300 -ErrorAction Stop
+        for ($i = 1; $i -le 3; $i++) {   # a dropped connection should not cost the update
+            try { Invoke-WebRequest $o.Url -OutFile $o.Dest -UseBasicParsing -TimeoutSec 300 -ErrorAction Stop; break }
+            catch { if ($i -eq 3) { throw "download failed ($($_.Exception.Message))" }; Start-Sleep -Seconds (2 * $i) }
+        }
         if ((Get-FileHash $o.Dest -Algorithm SHA256).Hash -ne $want.Groups[1].Value) { throw 'download is damaged (checksum mismatch)' }
         $fs = [IO.File]::OpenRead($o.Dest); $mz = $fs.ReadByte() -eq 0x4D -and $fs.ReadByte() -eq 0x5A; $fs.Close()
         if (-not $mz) { throw 'download is not a Windows program' }
@@ -9716,11 +9834,18 @@ $UpdateDownloadWork = {
 function Test-NewerVersion([string]$Tag, [string]$Current) {
     $v = $null; [version]::TryParse($Tag.TrimStart('v', 'V'), [ref]$v) -and $v -gt [version]$Current
 }
-# the running exe is locked: a hidden helper waits for process $WaitPid to exit, swaps in the new file and starts it.
-# Retries the swap for up to 20 s, because antivirus often holds a just-closed exe for a moment.
-function Start-SwapHelper([int]$WaitPid, [string]$New, [string]$Exe) {
+# the running exe is locked: a hidden helper waits for process $WaitPid to exit (15 s at most, then ends it), swaps in the new
+# file and starts it. If the old exe is still held (a second copy, antivirus), it is renamed aside, which Windows allows for a
+# running exe, and the new one takes its place. The result goes to $Log, which the next start reports.
+function Start-SwapHelper([int]$WaitPid, [string]$New, [string]$Exe, [string]$Log = (Join-Path $DataDir 'update-log.txt'), [switch]$NoStart) {
     $q = { param($p) "'" + $p.Replace("'", "''") + "'" }
-    $cmd = "Wait-Process -Id $WaitPid -ErrorAction SilentlyContinue; for (`$i = 0; `$i -lt 40; `$i++) { try { Move-Item -LiteralPath $(& $q $New) -Destination $(& $q $Exe) -Force -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 500 } }; Start-Process -FilePath $(& $q $Exe)"
+    $old = "$Exe.$([guid]::NewGuid().ToString('n').Substring(0, 6)).old"   # unique: an older .old may still be running
+    $cmd = "`$p = Get-Process -Id $WaitPid -ErrorAction SilentlyContinue; if (`$p -and -not `$p.WaitForExit(15000)) { Stop-Process -Id $WaitPid -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500 }
+`$ok = `$false; `$err = ''
+for (`$i = 0; `$i -lt 10 -and -not `$ok; `$i++) { try { Move-Item -LiteralPath $(& $q $New) -Destination $(& $q $Exe) -Force -ErrorAction Stop; `$ok = `$true } catch { `$err = `$_.Exception.Message; Start-Sleep -Milliseconds 500 } }
+if (-not `$ok) { try { Move-Item -LiteralPath $(& $q $Exe) -Destination $(& $q $old) -ErrorAction Stop; Move-Item -LiteralPath $(& $q $New) -Destination $(& $q $Exe) -ErrorAction Stop; `$ok = `$true } catch { `$err = `$_.Exception.Message; if (-not (Test-Path -LiteralPath $(& $q $Exe))) { Move-Item -LiteralPath $(& $q $old) -Destination $(& $q $Exe) -ErrorAction SilentlyContinue } } }
+Set-Content -LiteralPath $(& $q $Log) -Value `$(if (`$ok) { 'OK' } else { `"FAIL `$err`" }) -ErrorAction SilentlyContinue
+$(if (-not $NoStart) { "Start-Process -FilePath $(& $q $Exe)" })"
     $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))   # computed first: inline in -ArgumentList it would not parse
     Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-EncodedCommand', $enc
 }
@@ -9732,7 +9857,7 @@ function Format-ReleaseNotes([string]$Body) {
 }
 function Start-AppUpdCheck([switch]$Manual) {
     $ui.TxtAppUpd.Text = 'Checking...'; $ui.BtnAppUpdCheck.IsEnabled = $false
-    Invoke-Bg $UpdateCheckWork $UpdateRepo { param($out) $ui.BtnAppUpdCheck.IsEnabled = $true; Show-UpdateOffer $out -Manual:$script:UpdManual }
+    Invoke-Bg $UpdateCheckWork $UpdateRepo { param($out) $ui.BtnAppUpdCheck.IsEnabled = $true; Show-UpdateOffer $out -Manual:$script:UpdManual; if ($ui.PageAbout.IsVisible) { Show-About } }
     $script:UpdManual = [bool]$Manual
 }
 function Show-UpdateOffer([string]$Out, [switch]$Manual) {
@@ -9764,7 +9889,7 @@ function Show-UpdatePopup {
     $r = $script:UpdInfo; if (-not $r) { return }
     $ui.UpdTitle.Text = "$AppName $($r.Tag)"; $ui.UpdFrom.Text = "You have v$AppVersion$(if ($r.Size) { "  $([char]0xB7)  $([math]::Round($r.Size / 1KB)) KB download" })"
     $ui.UpdNotes.Text = Format-ReleaseNotes $r.Notes
-    $ui.UpdProgBox.Visibility = 'Collapsed'; $ui.BtnUpdNow.IsEnabled = $true; $ui.BtnUpdLater.IsEnabled = $true; $ui.TxtUpdNow.Text = 'Update now'
+    $ui.UpdProgBox.Visibility = 'Collapsed'; $ui.BtnUpdNow.IsEnabled = $true; $ui.BtnUpdLater.IsEnabled = $true; $ui.TxtUpdNow.Text = 'Update now'; $ui.BtnUpdManual.Visibility = 'Collapsed'; $ui.UpdProgTxt.ClearValue([Windows.Controls.TextBlock]::ForegroundProperty)
     $ui.UpdOverlay.Visibility = 'Visible'; $ui.UpdOverlay.Opacity = 0
     $back = New-Object Windows.Media.Animation.BackEase -Property @{ EasingMode = 'EaseOut'; Amplitude = 0.5 }
     Start-Anim $ui.UpdOverlay ([Windows.UIElement]::OpacityProperty) 1 200
@@ -9781,8 +9906,24 @@ function Hide-UpdatePopup {
     foreach ($p in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) { Start-Anim $ui.UpdScale $p 0.9 160 }
     Start-Anim $ui.UpdShift ([Windows.Media.TranslateTransform]::YProperty) 20 160
     $t = New-Object Windows.Threading.DispatcherTimer; $t.Interval = [TimeSpan]::FromMilliseconds(170)
-    $t.Add_Tick({ $this.Stop(); $ui.UpdOverlay.Visibility = 'Collapsed'; $ui.UpdCard.Opacity = 0; $ui.UpdScale.ScaleX = 0.8; $ui.UpdScale.ScaleY = 0.8; $ui.UpdShift.Y = 30; $ui.UpdIconSc.ScaleX = 0; $ui.UpdIconSc.ScaleY = 0 })
+    $t.Add_Tick({ $this.Stop(); $ui.UpdRot.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, $null); $ui.UpdOverlay.Visibility = 'Collapsed'; $ui.UpdCard.Opacity = 0; $ui.UpdScale.ScaleX = 0.8; $ui.UpdScale.ScaleY = 0.8; $ui.UpdShift.Y = 30; $ui.UpdIconSc.ScaleX = 0; $ui.UpdIconSc.ScaleY = 0 })
     $t.Start()
+}
+function Show-UpdateFailed([string]$Why) {   # every failure offers the release page, so nobody is stuck on an old version
+    $ui.UpdProgBox.Visibility = 'Visible'; $ui.UpdProgTxt.Text = "Update failed: $Why"; $ui.UpdProgTxt.Foreground = '#FF7A8C'
+    $ui.TxtUpdNow.Text = 'Try again'; $ui.BtnUpdNow.IsEnabled = $true; $ui.BtnUpdLater.IsEnabled = $true; $ui.BtnUpdManual.Visibility = 'Visible'
+}
+$ui.BtnUpdManual.Add_Click({ Start-Process explorer.exe $(if ($script:UpdInfo.Page) { $script:UpdInfo.Page } else { "https://github.com/$UpdateRepo/releases/latest" }) })
+# after an update: say it worked, or why it did not, and clear the old exe the swap left behind
+function Show-UpdateResult {
+    if (-not (Test-RunningExe)) { return }
+    $exe = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    Get-ChildItem -LiteralPath (Split-Path $exe) -Filter "$(Split-Path $exe -Leaf).*.old" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath "$exe.new" -Force -ErrorAction SilentlyContinue
+    $log = Join-Path $DataDir 'update-log.txt'; $res = "$(Get-Content $log -ErrorAction SilentlyContinue)".Trim(); Remove-Item $log -ErrorAction SilentlyContinue
+    if ($res -like 'FAIL*') { Set-Status "The last update could not be installed ($($res.Substring(4).Trim())). Settings > Check for updates tries again." $true }
+    elseif ($AppSettings.SeenVersion -and "$($AppSettings.SeenVersion)" -ne $AppVersion) { Set-Status "Updated to v$AppVersion. See what's new in Settings > Updates." }
+    if ("$($AppSettings.SeenVersion)" -ne $AppVersion) { Set-AppSetting 'SeenVersion' $AppVersion }
 }
 $ui.BtnUpdLater.Add_Click({ Hide-UpdatePopup; Set-Status "Update saved for later: click ""Update to $($script:UpdInfo.Tag)"" in the sidebar any time." })
 $ui.BtnUpdPill.Add_Click({ Show-UpdatePopup })
@@ -9803,9 +9944,10 @@ $ui.BtnUpdNow.Add_Click({
     Invoke-Bg $UpdateDownloadWork @{ Url = $r.Url; Digest = $r.Digest; Dest = $script:UpdNew } {
         param($out)
         $script:UpdProgTimer.Stop()
-        if ($out -ne 'OK') { $ui.UpdProgTxt.Text = "Update failed: $($out -replace '^ERR:\s*')"; $ui.UpdProgTxt.Foreground = '#FF7A8F'; $ui.TxtUpdNow.Text = 'Try again'; $ui.BtnUpdNow.IsEnabled = $true; $ui.BtnUpdLater.IsEnabled = $true; return }
+        if ($out -ne 'OK') { Show-UpdateFailed ($out -replace '^ERR:\s*'); return }
         $ui.UpdProg.Value = 100; $ui.UpdProgTxt.Text = 'Verified. Installing and restarting...'; $ui.TxtUpdNow.Text = 'Restarting...'
-        try { [void](Start-SwapHelper $PID $script:UpdNew $script:UpdExe) } catch { $ui.UpdProgTxt.Text = "Update failed: $($_.Exception.Message)"; $ui.BtnUpdLater.IsEnabled = $true; return }
+        try { [void](Start-SwapHelper $PID $script:UpdNew $script:UpdExe) } catch { Show-UpdateFailed $_.Exception.Message; return }
+        $script:UpdExit = $true   # end the process for sure (see the last line): the helper cannot swap the exe while it runs
         $t = New-Object Windows.Threading.DispatcherTimer; $t.Interval = [TimeSpan]::FromMilliseconds(700); $t.Add_Tick({ $this.Stop(); $Window.Close() }); $t.Start()
     }
 })
@@ -9901,6 +10043,9 @@ $ui.BtnResetApp.Add_Click({
     Show-Settings; Set-Status 'App settings reset.'
 })
 $ui.BtnGitHub.Add_Click({ Start-Process explorer.exe "https://github.com/$UpdateRepo" })
+$ui.BtnAboutUpd.Add_Click({ Start-AppUpdCheck -Manual; $ui.TxtAboutUpd.Text = 'Checking...' })
+$ui.BtnAboutNews.Add_Click({ Start-Process explorer.exe "https://github.com/$UpdateRepo/releases" })
+$ui.BtnAboutBug.Add_Click({ Start-Process explorer.exe "https://github.com/$UpdateRepo/issues/new" })
 $ui.BtnReport.Add_Click({ Start-Process explorer.exe "https://github.com/$UpdateRepo/issues/new" })
 
 # ---------------------------------------------------------------- self-test (no admin needed): .\Hype Tweaks.ps1 -SelfTest
@@ -9924,7 +10069,7 @@ if ($SelfTest) {
     $ids = $Tweaks | ForEach-Object Id; if (($ids | Select-Object -Unique).Count -ne $ids.Count) { throw 'duplicate tweak id' }
     # search moves cards and puts every one back
     $placed = { @($ui.SearchList.Children | Where-Object { $_ -isnot [Windows.Controls.WrapPanel] }).Count + (('Perf', 'Display', 'Input', 'Mouse', 'Keys', 'Net', 'Tcp', 'Pad', 'Audio', 'Disk', 'Svc', 'Priv', 'Win', 'Fan' | ForEach-Object { $ui["List$_"].Children.Count }) | Measure-Object -Sum).Sum }
-    $ui.TxtSearch.Text = 'mouse'
+    $ui.TxtSearch.Text = 'mouse'; if (-not $SearchTimer.IsEnabled) { throw 'search wait not started' }; $SearchTimer.Stop(); Update-Search $ui.TxtSearch.Text   # as if typing paused
     if ($ui.SearchList.Children.Count -lt 2 -or (& $placed) -ne $Cards.Count) { throw 'search failed' }
     $ui.TxtSearch.Text = ''
     if ($ui.SearchList.Children.Count -ne 0 -or (& $placed) -ne $Cards.Count -or $ui.PageDash.Visibility -ne 'Visible') { throw 'search restore failed' }
@@ -10072,9 +10217,20 @@ if ($SelfTest) {
     $ud = Join-Path $env:TEMP "hype upd'test"; Remove-Item $ud -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $ud | Out-Null
     $ux = Join-Path $ud 'Hype Tweaks.exe'; Copy-Item "$env:windir\System32\whoami.exe" $ux; Copy-Item "$env:windir\System32\hostname.exe" "$ux.new"
     $sleeper = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 2'
-    $hp = Start-SwapHelper $sleeper.Id "$ux.new" $ux; [void]$hp.WaitForExit(40000)
-    if ((Get-FileHash $ux).Hash -ne (Get-FileHash "$env:windir\System32\hostname.exe").Hash -or (Test-Path "$ux.new")) { throw 'update swap failed' }
+    $ul = Join-Path $ud 'log.txt'
+    $hp = Start-SwapHelper $sleeper.Id "$ux.new" $ux $ul -NoStart; [void]$hp.WaitForExit(40000)
+    if ((Get-FileHash $ux).Hash -ne (Get-FileHash "$env:windir\System32\hostname.exe").Hash -or (Test-Path "$ux.new") -or "$(Get-Content $ul)" -ne 'OK') { throw 'update swap failed' }
+    # the old exe still running (a second copy): it is renamed aside and the new one still goes in
+    Copy-Item "$env:windir\System32\PING.EXE" $ux -Force; Copy-Item "$env:windir\System32\hostname.exe" "$ux.new"
+    $busy = Start-Process $ux -ArgumentList '-n', '30', '127.0.0.1' -WindowStyle Hidden -PassThru; Start-Sleep -Milliseconds 300
+    $sleeper = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 1'
+    $hp = Start-SwapHelper $sleeper.Id "$ux.new" $ux $ul -NoStart; [void]$hp.WaitForExit(40000); $busy | Stop-Process -Force -ErrorAction SilentlyContinue
+    if ((Get-FileHash $ux).Hash -ne (Get-FileHash "$env:windir\System32\hostname.exe").Hash -or "$(Get-Content $ul)" -ne 'OK' -or -not (Get-ChildItem $ud -Filter '*.old')) { throw "locked update swap failed: $(Get-Content $ul)" }
     Remove-Item $ud -Recurse -Force -ErrorAction SilentlyContinue
+    # update check without the GitHub API (rate limit): the plain release link finds the same version
+    $nf = (& $UpdateCheckWork $UpdateRepo -NoApi) | ConvertFrom-Json
+    if ($nf.Tag -ne $rel.Tag -or $nf.Url -notmatch "/releases/download/$([regex]::Escape($rel.Tag))/Hype\.Tweaks\.exe$") { throw "update fallback: $($nf | ConvertTo-Json -Compress)" }
+    "update fallback: $($nf.Tag), checksum file $(if ($nf.Digest) { 'found' } else { 'not in this release yet' })"
     # dns box, fixer wiring, timer resolution, speed test
     if ((Get-DnsList '1.1.1.1, 8.8.8.8;2606:4700::1111 1 999.1.1.1 abc').Count -ne 3) { throw "dns list: $(Get-DnsList '1.1.1.1, 8.8.8.8;2606:4700::1111 1 999.1.1.1 abc')" }
     if ($ui.FixList.Children.Count -ne $Fixes.Count) { throw 'fixer cards missing' }
@@ -10174,7 +10330,7 @@ if ($SelfTest) {
     Remove-ItemProperty -LiteralPath $LayersKey -Name $fx; Set-FsoOff $fx $true; Set-FsoOff $fx $false; if (Get-RegValue $LayersKey $fx) { throw 'fso flag left behind' }
     Set-GpuPref $fx $true; if (-not (Test-GpuPref $fx)) { throw 'gpu pref' }; Set-GpuPref $fx $false; if (Get-RegValue $GpuPrefKey $fx) { throw 'gpu pref left behind' }
     foreach ($t in @($Tweaks | Where-Object Cat -eq 'Svc')) { if ($t.Svcs -and @($t.Regs).Count -ne @($t.Svcs).Count) { throw "service tweak $($t.Id)" } }
-    $ui.TxtSearch.Text = 'storage'; if ($ui.SearchList.Children[0] -isnot [Windows.Controls.WrapPanel]) { throw 'page search' }; $ui.TxtSearch.Text = ''
+    $ui.TxtSearch.Text = 'storage'; $SearchTimer.Stop(); Update-Search $ui.TxtSearch.Text; if ($ui.SearchList.Children[0] -isnot [Windows.Controls.WrapPanel]) { throw 'page search' }; $ui.TxtSearch.Text = ''
     Show-Audio; if (-not $ui.TxtAudioDev.Text) { throw 'audio page' }
     Show-StorageResult (& $DiskWork); if ($ui.DiskList.Children.Count -lt 2 -or -not $ui.TxtPage.Text) { throw 'storage page' }
     Show-SecResult (& $SecWork); if ($ui.SecList.Children.Count -lt 5) { throw 'security page' }
@@ -10259,6 +10415,14 @@ if ($SelfTest) {
     $keys = @($NavPanel.Children | ForEach-Object { Get-NavKey $_ }); $AppSettings.NavOrder = @($keys[0], 'NavSpotify') + @($keys | Select-Object -Skip 1 | Where-Object { $_ -ne 'NavSpotify' }); Set-NavOrder
     if ($NavPanel.Children[1].Name -ne 'NavSpotify' -or $NavPanel.Children.Count -ne $NavOrig.Count) { throw "nav order: $($NavPanel.Children[1].Name)" }
     $AppSettings.NavOrder = $null; Set-NavOrder; if ($NavPanel.Children[1] -ne $NavOrig[1]) { throw 'nav order reset' }
+    $AppSettings.NavOrder = @('label:OPTIMIZE', 'NavSpotify'); Set-NavOrder; if ($NavPanel.Children[1] -ne $NavOrig[1]) { throw 'old nav order not reset' }; $AppSettings.NavOrder = $null
+    # sidebar groups fold; the open page stays visible; a top bar shows everything
+    $AppSettings.NavFolded = @('OVERVIEW'); $ui.NavDash.IsChecked = $true; Update-NavHidden
+    if ($ui.NavRec.Visibility -ne 'Collapsed' -or $ui.NavDash.Visibility -ne 'Visible' -or $ui.NavPerf.Visibility -ne 'Visible' -or $NavOrig[0].Inlines.Count -ne 2) { throw "nav fold: rec $($ui.NavRec.Visibility) dash $($ui.NavDash.Visibility) perf $($ui.NavPerf.Visibility) dock $script:Dock inlines $($NavOrig[0].Inlines.Count)" }
+    $AppSettings.NavFolded = $null; Update-NavHidden; if ($ui.NavRec.Visibility -ne 'Visible') { throw 'nav unfold' }
+    Step-Page 1; if (-not $ui.NavRec.IsChecked) { throw 'ctrl+tab' }; Step-Page -1; if (-not $ui.NavDash.IsChecked) { throw 'ctrl+shift+tab' }
+    if (@($Pages.Values | Where-Object { -not $ui[$_].ContextMenu }).Count) { throw 'page menus' }
+    Show-About; if ($ui.AboutStats.Children.Count -ne 4) { throw 'about stats' }
     Update-Spotify; if (-not $ui.TxtSpState.Text) { throw 'spotify' }; "spotify: $($ui.TxtSpState.Text) $($ui.TxtSpTitle.Text) - $($ui.TxtSpArtist.Text) [$($ui.TxtSpPos.Text)/$($ui.TxtSpLen.Text)] art $([bool]$ui.SpArt.Background)$(if (-not $ui.SpArt.Background -and $ui.TxtSpState.Text -match 'PLAY|PAUSE') { throw 'spotify album art' }) shuffle $($ui.BtnSpShuffle.Visibility) seek $($ui.SlSpPos.IsEnabled) vol $($ui.SpVolRow.Visibility)"
     if ([HT.Input]::Size -ne $(if ([IntPtr]::Size -eq 8) { 40 } else { 28 })) { throw "input size $([HT.Input]::Size)" }
     [HT.Input]::Clear(); foreach ($e in @(@('k,17,29,0', 1), @('k,65,30,0', 0), @('k,65,30,0', 0), @('k,65,30,0', 1), @('m,1', 0), @('m,1', 1), @('m,0', 0), @('m,0', 1))) { [HT.Input]::Test($e[0], [bool]$e[1]) }
@@ -10280,6 +10444,9 @@ if ($SelfTest) {
     "game of the day: $($g1.Name), recommend $($r.Name)"; $script:LibGames = $lg; $script:Reco = $null; Show-Lib
     $ww = $AppSettings.Widgets; $AppSettings.Widgets = @('Clock|0|0', 'Cpu|210|0', 'Nope|0|0', 'Notes|0|120'); Show-Widgets
     if ($ui.WidgetBoard.Children.Count -ne 3 -or $ui.WidgetBoard.Height -ne 276 -or -not $ui.WidgetBoard.Children[0].FindName('V').Text) { throw "widgets: $($ui.WidgetBoard.Children.Count) h $($ui.WidgetBoard.Height)" }
+    $AppSettings.Widgets = @('Song|0|0', 'Gotd|240|0'); Show-Widgets   # a layout saved when Spotify was narrower
+    $wa = @($ui.WidgetBoard.Children); if ([Windows.Controls.Canvas]::GetLeft($wa[1]) -lt $wa[0].Width -and [Windows.Controls.Canvas]::GetTop($wa[1]) -lt $wa[0].Height) { throw 'old widget layout overlaps' }
+    $AppSettings.Widgets = @('Clock|0|0', 'Cpu|210|0', 'Nope|0|0', 'Notes|0|120'); Show-Widgets
     Add-Widget 'Song'; Add-Widget 'Song'; $sw = @($ui.WidgetBoard.Children | Where-Object Tag -eq 'Song')
     if ($sw.Count -ne 1 -or @($AppSettings.Widgets).Count -ne 4 -or [Windows.Controls.Canvas]::GetTop($sw[0]) -lt 0) { throw 'add widget' }
     $at = Get-FreeSpot 200 104; foreach ($c in $ui.WidgetBoard.Children) { $cx = [Windows.Controls.Canvas]::GetLeft($c); $cy = [Windows.Controls.Canvas]::GetTop($c); if ($at[0] -lt $cx + $c.Width -and $at[0] + 200 -gt $cx -and $at[1] -lt $cy + $c.Height -and $at[1] + 104 -gt $cy) { throw "free spot overlaps $($c.Tag)" } }
@@ -10292,7 +10459,7 @@ if ($SelfTest) {
         if ($g::GetColumn($ui.NavScroll) -ne $want[0] -or $g::GetRow($ui.NavScroll) -ne $want[1] -or $g::GetColumn($ui.PageDash.Parent) -ne $want[2] -or $g::GetRow($ui.PageDash.Parent) -ne 2) { throw "dock $d" }
         if (($d -in 'Top', 'Bottom') -ne ($NavPanel.Orientation -eq 'Horizontal')) { throw "dock $d orientation" }
     }
-    if ($ui.SideBg.BorderThickness.Right -ne 1 -or $ui.TxtVersion.Visibility -ne 'Visible' -or $ui.NavDash.Margin.Left -ne 12) { throw 'dock back to left' }
+    if ($ui.SideBg.BorderThickness.Right -ne 1 -or $ui.TxtVersion.Visibility -ne 'Visible' -or $ui.NavDash.Margin.Left -ne 10) { throw 'dock back to left' }
     $tr = Join-Path $env:TEMP "ht-uninst-test-$PID"; Remove-Item $tr -Recurse -Force -ErrorAction SilentlyContinue
     foreach ($d in 'PF\Contoso Widget Pro\bin', 'AD\HTTestContoso\Contoso Widget Pro', 'AD\Contoso Widget Pro Shared', 'LD\ContosoWidgetPro', 'PF\Other App\Contoso Widget Pro', 'PD\Contoso Widget Pro', 'DK') { New-Item (Join-Path $tr $d) -ItemType Directory -Force | Out-Null }
     Set-Content (Join-Path $tr 'PF\Contoso Widget Pro\bin\a.dll') ('x' * 2048); Set-Content (Join-Path $tr 'DK\Contoso Widget Pro.lnk') 'x'; Set-Content (Join-Path $tr 'DK\Notepad.lnk') 'x'
@@ -10406,7 +10573,7 @@ if ($ScreenshotDir) {
     $ke = New-Object Windows.Media.Imaging.PngBitmapEncoder; $ke.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($kb))
     $kf = [IO.File]::Create((Join-Path $ScreenshotDir 'KeyWindow.png')); $ke.Save($kf); $kf.Close(); $kw.Close()
     $Window.WindowStartupLocation = 'Manual'; $Window.Left = -5000; $Window.Top = 0
-    $script:Shots = @('NavDash', 'NavPerf', 'NavMon', 'NavClean', 'NavSettings', 'NavDisplay', 'NavNet', 'NavPad', 'NavApps', 'NavTools', 'NavFixer', 'NavInput', 'NavProfiles', 'NavColor', 'NavTasks', 'NavBench', 'NavDebloat', 'NavFans', 'NavRec', 'NavMouse', 'NavKeys', 'NavBoost', 'NavGpu', 'NavAudio', 'NavSvc', 'NavStorage', 'NavSec', 'NavLib', 'NavFpsTool', 'NavHist', 'NavHwid', 'NavSpecs', 'NavStretch', 'NavOc', 'Tcp', 'GamePing', 'LibCfg', 'SetGen', 'Curves', 'Health', 'MonMore', 'CleanMore', 'Speed', 'Sys', 'Upd', 'Mac'); $script:ShotIdx = -1
+    $script:Shots = @('NavDash', 'NavAbout', 'NavPerf', 'NavMon', 'NavClean', 'NavSettings', 'NavDisplay', 'NavNet', 'NavPad', 'NavApps', 'NavTools', 'NavFixer', 'NavInput', 'NavProfiles', 'NavColor', 'NavTasks', 'NavBench', 'NavDebloat', 'NavFans', 'NavRec', 'NavMouse', 'NavKeys', 'NavBoost', 'NavGpu', 'NavAudio', 'NavSvc', 'NavStorage', 'NavSec', 'NavLib', 'NavFpsTool', 'NavHist', 'NavHwid', 'NavSpecs', 'NavStretch', 'NavOc', 'Tcp', 'GamePing', 'LibCfg', 'SetGen', 'Curves', 'Health', 'MonMore', 'CleanMore', 'Speed', 'Sys', 'Upd', 'Mac'); $script:ShotIdx = -1
     $ShotScroll = @{ Mac = 'NavNet', 'MacList'; SetGen = 'NavSettings', 'ThemeRow'; GamePing = 'NavNet', 'GamePingList'; LibCfg = 'NavLib', 'GameCfgList'; Tcp = 'NavNet', 'ListTcp'; Curves = 'NavPad', 'CurveLine'; Health = 'NavDash', 'HealthList'; MonMore = 'NavMon', 'BtnDrvFind'; CleanMore = 'NavClean', 'BtnCleanAll' }   # page, element scrolled into view
     $st = New-Object Windows.Threading.DispatcherTimer; $st.Interval = [TimeSpan]::FromSeconds(4)
     $st.Add_Tick({
@@ -10430,3 +10597,4 @@ if ($ScreenshotDir) {
 # Show + Dispatcher.Run, not ShowDialog: hiding a dialog window (X = to the tray) would end ShowDialog and strand the process
 $Window.Add_Closed({ $Window.Dispatcher.InvokeShutdown() })
 $Window.Show(); [Windows.Threading.Dispatcher]::Run()
+if ($script:UpdExit) { [Environment]::Exit(0) }   # a leftover background job must not keep the old exe running (and locked) during an update
