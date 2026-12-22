@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.42'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.43'                          # bump for each release; the GitHub release tag must be v<this>
 $WinBuild   = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber   # not OSVersion: Windows tells the .exe it is an old version (no Windows 10/11 entry in its manifest)
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
@@ -3085,7 +3085,11 @@ $Xaml = @'
       <TextBlock x:Name="TxtSearchHint" Text="Search all tweaks..." Foreground="#8E8E96" Margin="35,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
     </Grid>
     <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
+      <Button x:Name="BtnBell" Style="{StaticResource Cap}" ToolTip="Notifications"><Grid Width="28" Height="26">
+        <TextBlock x:Name="BellIcon" Text="&#xEA8F;" FontFamily="{StaticResource Icons}" FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.1"><TextBlock.RenderTransform><RotateTransform/></TextBlock.RenderTransform></TextBlock>
+        <Border x:Name="BellBadge" Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Top" MinWidth="15" Height="15" CornerRadius="7.5" Padding="4,0" Background="#C81E3A" RenderTransformOrigin="0.5,0.5"><Border.RenderTransform><ScaleTransform/></Border.RenderTransform><TextBlock x:Name="TxtBell" FontFamily="Segoe UI" FontSize="9.5" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border></Grid></Button>
       <Button x:Name="BtnMin" Style="{StaticResource Cap}" Content="&#xE921;"/>
+      <Button x:Name="BtnFull" Style="{StaticResource Cap}" Content="&#xE740;" ToolTip="Fullscreen (F11)"/>
       <Button x:Name="BtnClose" Style="{StaticResource CapClose}" Content="&#xE8BB;"/>
     </StackPanel>
 
@@ -4912,7 +4916,7 @@ $Xaml = @'
               <StackPanel Margin="0,0,12,0"><TextBlock Text="Dashboard layout" FontWeight="SemiBold"/><TextBlock Text="Pick which tiles the dashboard shows." Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
               <Button x:Name="BtnSetDash" Grid.Column="1" Content="Customize" Style="{StaticResource Ghost}" VerticalAlignment="Center" Margin="0"/></Grid></Border>
             <Border Style="{StaticResource Card}" Margin="5,0,5,10"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-              <StackPanel Margin="0,0,12,0"><TextBlock Text="Alerts" FontWeight="SemiBold"/><TextBlock Text="An icon by the clock warns you when the graphics card or CPU gets very hot, the Windows drive is almost full, or your key runs out." Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
+              <StackPanel Margin="0,0,12,0"><TextBlock Text="Alerts" FontWeight="SemiBold"/><TextBlock Text="Pops up in the app, and by the clock when the app is in the background, before your key runs out and when something is wrong: heat, a full or failing drive, full memory, no internet, an old driver, or a restart that is due." Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
               <ToggleButton x:Name="SwAlerts" Grid.Column="1" Style="{StaticResource Switch}" VerticalAlignment="Center"/></Grid></Border>
           </UniformGrid>
 
@@ -5053,6 +5057,12 @@ $Xaml = @'
         <Button x:Name="BtnModeSimple" Content="Simple" Style="{StaticResource Ghost}" Padding="11,3" FontSize="12" Margin="0,0,4,0" ToolTip="A home screen with five big buttons"/>
         <Button x:Name="BtnModeFull" Content="All pages" Style="{StaticResource Picked}" Padding="11,3" FontSize="12" Margin="0" ToolTip="The full menu with every page and setting"/></StackPanel></Grid>
     </Border>
+
+    <StackPanel x:Name="Popups" Grid.ColumnSpan="2" Grid.RowSpan="3" HorizontalAlignment="Right" VerticalAlignment="Bottom" Width="380" Margin="0,0,20,46"/>
+    <Border x:Name="NotePanel" Grid.ColumnSpan="2" Grid.RowSpan="3" Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Top" Width="420" MaxHeight="540" Margin="0,50,20,46" CornerRadius="10" Background="#111113" BorderBrush="#3A3A40" BorderThickness="1" Padding="16,14" RenderTransformOrigin="0.85,0">
+      <Border.RenderTransform><ScaleTransform/></Border.RenderTransform>
+      <DockPanel><Grid DockPanel.Dock="Top" Margin="0,0,0,4"><TextBlock Text="Notifications" FontSize="16" FontWeight="SemiBold" Foreground="White" VerticalAlignment="Center"/><Button x:Name="BtnNoteClear" Content="Clear all" Style="{StaticResource Ghost}" FontSize="12" Padding="10,4" Margin="0" HorizontalAlignment="Right"/></Grid>
+        <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="NoteList"/></ScrollViewer></DockPanel></Border>
 
     <Grid x:Name="UpdOverlay" Grid.ColumnSpan="2" Grid.RowSpan="3" Visibility="Collapsed" Background="#C0000000">
       <Border x:Name="UpdCard" Width="470" HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="22" BorderBrush="#FF2E4A" BorderThickness="1" Padding="32,28" RenderTransformOrigin="0.5,0.5" Opacity="0">
@@ -5260,7 +5270,7 @@ foreach ($node in $xml.SelectNodes('//*[@*[local-name()="Name"]]')) {
 }
 
 # names for screen readers: controls that show only an icon, a switch or a slider
-$AxNames = @{ BtnMin = 'Minimize'; BtnClose = 'Close to tray'; TxtSearch = 'Search all tweaks and pages'; BtnOptimize = 'Optimize Now'; BtnDashCustom = 'Customize dashboard'
+$AxNames = @{ BtnMin = 'Minimize'; BtnFull = 'Fullscreen'; BtnBell = 'Notifications'; BtnClose = 'Close to tray'; TxtSearch = 'Search all tweaks and pages'; BtnOptimize = 'Optimize Now'; BtnDashCustom = 'Customize dashboard'
     BtnSpShuffle = 'Shuffle'; BtnSpPrev = 'Previous song'; BtnSpPlay = 'Play or pause'; BtnSpNext = 'Next song'; BtnSpRepeat = 'Repeat'; SlSpPos = 'Song position'; SlSpVol = 'Spotify volume'
     SwFpsUp = 'Upscaling'; SwClicker = 'Auto clicker'; SwAfk = 'Anti-AFK'; SwDarkMode = 'Dark mode everywhere'; SwEq = 'Equalizer'; SwGm = 'Auto Game Mode'; SwOverlay = 'Show the overlay'; SwStretchKeep = 'Keep resolution after a restart'
     SwDeprov = 'Stop Windows reinstalling them'; SwAutoClean = 'Weekly auto-clean'; SwAutoUpd = 'Install updates automatically'; SwStartWin = 'Start with Windows'; SwRestore = 'Daily restore point'; SwConfirm = 'Ask before applying a whole section'
@@ -5622,7 +5632,7 @@ function Show-Drift([bool]$Updated) {
     $l = @(Get-LostTweaks); $ui.DriftBar.Visibility = if ($l) { 'Visible' } else { 'Collapsed' }; if (-not $l) { return }
     $names = (@($l | Select-Object -First 3 | ForEach-Object Title) -join ', ') + $(if ($l.Count -gt 3) { " and $($l.Count - 3) more" })
     $ui.TxtDrift.Text = "$(if ($Updated) { 'Windows was updated, and' } else { 'Something outside Hype Tweaks, often a Windows or driver update,' }) switched off $($l.Count) of your tweaks: $names."
-    if ($Updated) { Send-Alert 'drift' 'A Windows update undid some tweaks' "$($l.Count) of your tweaks are off. Open Hype Tweaks to put them back." }
+    if ($Updated) { Send-Alert 'drift' 'A Windows update undid some tweaks' "$($l.Count) of your tweaks are off. You can put them back on the Dashboard." 'NavDash' 'Open Dashboard' }
 }
 function Test-WinUpdated {   # true once, on the first start after Windows changed its build
     $v = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'; $now = "$($v.CurrentBuildNumber).$($v.UBR)"; $was = "$($AppSettings.WinBuild)"
@@ -5810,7 +5820,7 @@ function Show-SystemInfo {
     } $null {
         param($out)
         $disks = @(try { $out | ConvertFrom-Json } catch { }) | Where-Object { $_ }
-        foreach ($d in $disks) { if ($d.Health -and $d.Health -ne 'Healthy') { Add-HealthRow $false "Drive problem: $($d.Name)" "Windows reports this drive as $($d.Health). Back up your files." } }
+        foreach ($d in $disks) { if ($d.Health -and $d.Health -ne 'Healthy') { Send-Alert 'drive' "Drive problem: $($d.Name)" "Windows reports this drive as $($d.Health). Back up your files now." 'NavStorage' 'Open Storage' 1; Add-HealthRow $false "Drive problem: $($d.Name)" "Windows reports this drive as $($d.Health). Back up your files." } }
         $sd = $disks | Where-Object Sys | Select-Object -First 1
         if ($sd) { Add-HealthRow ($sd.Media -ne 'HDD') "Windows drive: $(if ($sd.Media -eq 'HDD') { 'hard disk' } elseif ($sd.Media -eq 'SSD') { 'SSD' } else { $sd.Name })" $(if ($sd.Media -eq 'HDD') { 'Windows on a spinning hard disk makes everything slow. An SSD is the best upgrade you can buy.' } else { 'Good.' }) }
         Update-HealthSum
@@ -5987,6 +5997,7 @@ $LiveTimer.Add_Tick({
         Test-Alerts
 
         if ($script:PingTask -and $script:PingTask.IsCompleted) {
+            Test-NetAlert (-not $script:PingTask.IsFaulted -and $script:PingTask.Result.Status -eq 'Success')
             if (-not $script:PingTask.IsFaulted -and $script:PingTask.Result.Status -eq 'Success') {
                 $ms = [int]$script:PingTask.Result.RoundtripTime
                 $PingHist.Add($ms); if ($PingHist.Count -gt 20) { $PingHist.RemoveAt(0) }
@@ -9261,31 +9272,148 @@ function Set-Tray([bool]$On) {
         $t = New-Object System.Windows.Forms.NotifyIcon
         $t.Icon = try { [Drawing.Icon]::ExtractAssociatedIcon((Get-Process -Id $PID).Path) } catch { [Drawing.SystemIcons]::Application }
         $t.Text = $AppName; $t.Visible = $true
-        $t.Add_MouseClick({ if ($_.Button -eq 'Left') { $Window.Show(); $Window.WindowState = 'Normal'; [void]$Window.Activate() } })
+        $t.Add_MouseClick({ if ($_.Button -eq 'Left') { Show-Window } })
+        $t.Add_BalloonTipClicked({ Show-Window })
         $t.ContextMenuStrip = New-Object System.Windows.Forms.ContextMenuStrip; $t.ContextMenuStrip.Add_Opening({ Update-TrayMenu $this; $_.Cancel = $false })   # an empty menu starts out cancelled: the first right-click did nothing
         $script:Tray = $t
     } elseif (-not $On -and $script:Tray -and $Window.IsVisible) { $script:Tray.Visible = $false; $script:Tray.Dispose(); $script:Tray = $null }   # never take the icon away while the window is hidden in it
 }
-function Send-Alert([string]$Key, [string]$Title, [string]$Text) {
-    if (-not $script:Tray) { return }
+# Popups slide in at the bottom right and leave by themselves; the bell in the title bar keeps the last 20 until the app closes.
+$script:Notes = New-Object System.Collections.ArrayList   # newest first: @{ Key; Title; Text; Page; Label; At; New }
+function Show-Bell {
+    $n = @($Notes | Where-Object New).Count
+    $ui.BellBadge.Visibility = if ($n) { 'Visible' } else { 'Collapsed' }; $ui.TxtBell.Text = "$n"
+    [Windows.Automation.AutomationProperties]::SetName($ui.BtnBell, "Notifications$(if ($n) { ", $n new" })")
+}
+function Close-Popup([string]$Key, [switch]$Read) {
+    if ($Read) { foreach ($n in $Notes) { if ($n.Key -eq $Key) { $n.New = $false } }; Show-Bell }
+    foreach ($c in @($ui.Popups.Children)) {
+        if ($c.Tag -ne $Key) { continue }
+        $c.Resources['Timer'].Stop(); $c.Tag = $null   # already on its way out
+        if (-not (Test-Fx)) { $ui.Popups.Children.Remove($c); continue }
+        $c.IsHitTestVisible = $false
+        $in = New-Object Windows.Media.Animation.CubicEase -Property @{ EasingMode = 'EaseIn' }
+        Start-Anim $c.RenderTransform.Children[1] ([Windows.Media.TranslateTransform]::XProperty) 420 240 $in; Start-Anim $c ([Windows.UIElement]::OpacityProperty) 0 240
+        Start-Anim $c.LayoutTransform ([Windows.Media.ScaleTransform]::ScaleYProperty) 0 160 $null 200   # then the others close the gap
+        $t = New-Object Windows.Threading.DispatcherTimer; $t.Interval = [TimeSpan]::FromMilliseconds(380); $t.Tag = $c; $t.Add_Tick({ $this.Stop(); $ui.Popups.Children.Remove($this.Tag) }); $t.Start()
+    }
+}
+function New-NoteCard($N, [switch]$InList) {
+    $c = [HT.Theme]::Parse("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' CornerRadius='10' Margin='0,8,0,0' Background='#17171A' BorderBrush='#3A3A40' BorderThickness='1'><Grid><Grid Margin='16,12'><Grid.ColumnDefinitions><ColumnDefinition Width='28'/><ColumnDefinition/><ColumnDefinition Width='Auto'/></Grid.ColumnDefinitions>" +
+        "<TextBlock Text='&#xE7BA;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' Foreground='#FFB648' FontSize='15' Margin='0,2,0,0' HorizontalAlignment='Left' VerticalAlignment='Top' RenderTransformOrigin='0.5,0.5'><TextBlock.RenderTransform><ScaleTransform/></TextBlock.RenderTransform></TextBlock>" +
+        "<StackPanel Grid.Column='1'><TextBlock Text='$(ConvertTo-XmlText $N.Title)' FontWeight='SemiBold' Foreground='White' TextWrapping='Wrap'/><TextBlock Text='$(ConvertTo-XmlText $N.Text)' Foreground='#B4B4BC' FontSize='12.5' TextWrapping='Wrap' Margin='0,3,0,0'/>$(if ($InList) { "<TextBlock Text='$(ConvertTo-XmlText $N.At.ToString('g'))' Foreground='#8E8E96' FontSize='11.5' Margin='0,5,0,0'/>" })</StackPanel></Grid>" +
+        "$(if (-not $InList) { "<Border Height='2' Margin='10,0' VerticalAlignment='Bottom' Background='#FF2E4A' RenderTransformOrigin='0,0.5'><Border.RenderTransform><ScaleTransform/></Border.RenderTransform></Border>" })</Grid></Border>")
+    $grid = $c.Child.Children[0]; $body = $grid.Children[1]
+    $x = New-Object Windows.Controls.Button -Property @{ Style = $Window.FindResource('Ghost'); Content = [string][char]0xE711; FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'; FontSize = 10; Padding = '7'; Margin = '10,0,0,0'; VerticalAlignment = 'Top'; Tag = $N; ToolTip = 'Dismiss' }
+    [Windows.Automation.AutomationProperties]::SetName($x, "Dismiss: $($N.Title)"); [Windows.Controls.Grid]::SetColumn($x, 2); [void]$grid.Children.Add($x)
+    if ($InList) { $x.Add_Click({ $Notes.Remove($this.Tag); Show-Notes }) } else { $x.Add_Click({ Close-Popup $this.Tag.Key -Read }) }
+    if ($N.Page) {
+        $b = New-Object Windows.Controls.Button -Property @{ Style = $Window.FindResource('Ghost'); Content = $N.Label; FontSize = 12.5; Padding = '12,5'; Margin = '0,10,0,0'; HorizontalAlignment = 'Left'; Tag = $N }
+        $b.Add_Click({ $ui[$this.Tag.Page].IsChecked = $true; Close-Popup $this.Tag.Key -Read; Hide-Notes }); [void]$body.Children.Add($b)
+    }
+    $c
+}
+$PopupSecs = 12
+function Start-PopupTime($C) {   # the line along the bottom runs out, then the popup leaves
+    $C.Resources['Timer'].Stop(); $C.Resources['Timer'].Start()
+    $s = $C.Child.Children[1].RenderTransform
+    if (Test-Fx) { $s.BeginAnimation([Windows.Media.ScaleTransform]::ScaleXProperty, (New-Object Windows.Media.Animation.DoubleAnimation 1, 0, ([TimeSpan]::FromSeconds($PopupSecs)))) } else { $s.ScaleX = 0 }
+}
+function Add-Popup([string]$Key, [string]$Title, [string]$Text, [string]$Page, [string]$Label) {
+    foreach ($o in @($Notes | Where-Object Key -eq $Key)) { $Notes.Remove($o) }   # only the newest about the same thing
+    $n = @{ Key = $Key; Title = $Title; Text = $Text; Page = $Page; Label = $Label; At = Get-Date; New = $true }
+    $Notes.Insert(0, $n); if ($Notes.Count -gt 20) { $Notes.RemoveAt(20) }
+    if ($ui.NotePanel.Visibility -eq 'Visible') { Show-Notes; return }
+    Show-Bell; Close-Popup $Key
+    $c = New-NoteCard $n; $c.Tag = $Key
+    $t = New-Object Windows.Threading.DispatcherTimer; $t.Interval = [TimeSpan]::FromSeconds($PopupSecs); $t.Tag = $c; $c.Resources['Timer'] = $t
+    $t.Add_Tick({ $c = $this.Tag; if (-not $Window.IsActive -or $c.IsMouseOver -or $c.IsKeyboardFocusWithin) { Start-PopupTime $c } else { Close-Popup $c.Tag } })   # waits while you are away or pointing at it
+    if (Test-Fx) {
+        $sc = New-Object Windows.Media.ScaleTransform 0.85, 0.85; $tr = New-Object Windows.Media.TranslateTransform 420, 0
+        $g = New-Object Windows.Media.TransformGroup; $g.Children.Add($sc); $g.Children.Add($tr); $c.RenderTransform = $g; $c.RenderTransformOrigin = '1,0.5'
+        $c.LayoutTransform = New-Object Windows.Media.ScaleTransform 1, 0; $c.Opacity = 0
+        $back = New-Object Windows.Media.Animation.BackEase -Property @{ EasingMode = 'EaseOut'; Amplitude = 0.45 }; $out = New-Object Windows.Media.Animation.CubicEase -Property @{ EasingMode = 'EaseOut' }
+        $pop = New-Object Windows.Media.Animation.ElasticEase -Property @{ EasingMode = 'EaseOut'; Oscillations = 2; Springiness = 4 }
+        $sx = [Windows.Media.ScaleTransform]::ScaleXProperty; $sy = [Windows.Media.ScaleTransform]::ScaleYProperty
+        Start-Anim $c.LayoutTransform $sy 1 220 $out; Start-Anim $c ([Windows.UIElement]::OpacityProperty) 1 220 $null 60   # the others move up first
+        Start-Anim $tr ([Windows.Media.TranslateTransform]::XProperty) 0 520 $back 60; Start-Anim $sc $sx 1 520 $back 60; Start-Anim $sc $sy 1 520 $back 60
+        $ic = $c.Child.Children[0].Children[0].RenderTransform; $ic.ScaleX = 0; $ic.ScaleY = 0; Start-Anim $ic $sx 1 900 $pop 320; Start-Anim $ic $sy 1 900 $pop 320
+        $ring = New-Object Windows.Media.Animation.DoubleAnimationUsingKeyFrames; $i = 0
+        foreach ($a in 0, 18, -16, 12, -8, 4, 0) { [void]$ring.KeyFrames.Add((New-Object Windows.Media.Animation.EasingDoubleKeyFrame $a, ([Windows.Media.Animation.KeyTime]::FromTimeSpan([TimeSpan]::FromMilliseconds(110 * $i++))))) }
+        $ui.BellIcon.RenderTransform.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, $ring)
+        foreach ($p in $sx, $sy) { $ui.BellBadge.RenderTransform.BeginAnimation($p, (New-Object Windows.Media.Animation.DoubleAnimation 0, 1, ([TimeSpan]::FromMilliseconds(420)) -Property @{ EasingFunction = $back })) }
+    }
+    [void]$ui.Popups.Children.Add($c); Start-PopupTime $c
+    try {   # read out by screen readers; needs .NET 4.7.1
+        $t = $c.Child.Children[0].Children[1].Children[0]; [Windows.Automation.AutomationProperties]::SetName($t, "$Title. $Text"); [Windows.Automation.AutomationProperties]::SetLiveSetting($t, 'Polite')
+        [Windows.Automation.Peers.UIElementAutomationPeer]::CreatePeerForElement($t).RaiseAutomationEvent('LiveRegionChanged')
+    } catch { }
+}
+function Show-Notes {
+    foreach ($c in @($ui.Popups.Children)) { if ($c.Tag) { Close-Popup $c.Tag } }
+    foreach ($n in $Notes) { $n.New = $false }; Show-Bell
+    $ui.NoteList.Children.Clear(); foreach ($n in $Notes) { [void]$ui.NoteList.Children.Add((New-NoteCard $n -InList)) }
+    $ui.BtnNoteClear.Visibility = if ($Notes.Count) { 'Visible' } else { 'Collapsed' }
+    if (-not $Notes.Count) { [void]$ui.NoteList.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Style = $Window.FindResource('Small'); TextWrapping = 'Wrap'; Margin = '0,10,0,6'; Text = $(if ($AppSettings.Alerts) { 'Nothing new. Key reminders and problems with your PC show up here.' } else { 'Alerts are off. You can turn them on in Settings.' }) })) }
+    if ($ui.NotePanel.Visibility -eq 'Visible') { return }
+    $ui.NotePanel.Visibility = 'Visible'; if (-not (Test-Fx)) { return }
+    $back = New-Object Windows.Media.Animation.BackEase -Property @{ EasingMode = 'EaseOut'; Amplitude = 0.3 }
+    foreach ($p in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) { $ui.NotePanel.RenderTransform.BeginAnimation($p, (New-Object Windows.Media.Animation.DoubleAnimation 0.85, 1, ([TimeSpan]::FromMilliseconds(260)) -Property @{ EasingFunction = $back })) }
+    $ui.NotePanel.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Object Windows.Media.Animation.DoubleAnimation 0, 1, ([TimeSpan]::FromMilliseconds(160))))
+}
+function Hide-Notes { $ui.NotePanel.Visibility = 'Collapsed' }
+$ui.BtnBell.Add_Click({ if ($ui.NotePanel.Visibility -eq 'Visible') { Hide-Notes } else { Show-Notes } })
+$ui.BtnNoteClear.Add_Click({ $Notes.Clear(); Show-Notes })
+$Window.Add_PreviewMouseDown({ if ($ui.NotePanel.Visibility -eq 'Visible' -and -not $ui.NotePanel.IsMouseOver -and -not $ui.BtnBell.IsMouseOver) { Hide-Notes } })
+# A popup in the app, plus a Windows notification while the app is not in front. $Page and $Label: a button that opens that page. $Days: not again for this many days, also after a restart.
+function Send-Alert([string]$Key, [string]$Title, [string]$Text, [string]$Page, [string]$Label, [int]$Days) {
+    if (-not $AppSettings.Alerts -or $SelfTest -or $ScreenshotDir) { return }
     if ($script:AlertLast[$Key] -and ((Get-Date) - $script:AlertLast[$Key]).TotalMinutes -lt 30) { return }   # at most once per half hour each
+    if ($Days) {
+        $was = "$($AppSettings["Told_$Key"])" -as [datetime]; if ($was -and ((Get-Date) - $was).TotalDays -lt $Days) { return }
+        Set-AppSetting "Told_$Key" (Get-Date).ToString('yyyy-MM-dd')
+    }
     $script:AlertLast[$Key] = Get-Date
-    $script:Tray.ShowBalloonTip(8000, $Title, $Text, [System.Windows.Forms.ToolTipIcon]::Warning)
+    Add-Popup $Key $Title $Text $Page $Label
+    if ($script:Tray -and -not $Window.IsActive) { $script:Tray.ShowBalloonTip(8000, $Title, $Text, [System.Windows.Forms.ToolTipIcon]::Warning) }
+}
+# Once each at 7 days, 3 days, 24 hours and 1 hour before the key or trial ends. Steps as long as the key itself are skipped: a new week key does not start with a warning.
+function Test-KeyAlert {
+    if (-not $License -or $License.Type -eq 'Lifetime' -or $License.Waiting -or -not $License.Expires) { return }
+    $left = ($License.Expires - [DateTime]::UtcNow).Add([TimeSpan]::FromSeconds(-[double]$script:ClockBehind)); if ($left.TotalHours -le 0) { return }
+    $trial = $License.Type -eq 'Trial'; $full = if ($trial) { 24 } else { $Tiers[$License.Type][3].TotalHours }; $id = if ($trial) { 'trial' } else { $License.Id }
+    $step = @(1, 24, 72, 168 | Where-Object { $_ -lt $full -and $left.TotalHours -le $_ }) + 9999 | Select-Object -First 1
+    $was = "$($AppSettings.KeyTold)" -split '\|'; $told = if ($was[0] -eq $id) { [int]$was[1] } else { 9999 }
+    if ($step -eq $told) { return }
+    Set-AppSetting 'KeyTold' "$id|$step"
+    if ($step -gt $told) { Close-Popup 'lic' -Read; foreach ($o in @($Notes | Where-Object Key -eq 'lic')) { $Notes.Remove($o) }; return }   # time was added
+    $script:AlertLast.Remove('lic')
+    $in = @{ 1 = 'in less than 1 hour'; 24 = 'in less than 24 hours'; 72 = 'in less than 3 days'; 168 = 'in less than a week' }[[int]$step]
+    Send-Alert 'lic' "Your $(if ($trial) { 'free trial' } else { 'key' }) runs out $in" "$(Format-TimeLeft $left) left, until $($License.Expires.ToLocalTime().ToString('f')). Get a $(if (-not $trial) { 'new ' })key from the seller before then to keep using $AppName." 'NavSettings' 'Open Settings'
 }
 function Test-Alerts {
-    if (-not $script:Tray) { return }
-    if ($Sensors.GpuTemp -ge 87) { Send-Alert 'gpu' 'Graphics card is very hot' "$([int]$Sensors.GpuTemp)°C. Clean the dust filters or raise the fan curve." }
-    if ($Sensors.CpuTemp -ge 95) { Send-Alert 'cpu' 'CPU is very hot' "$([int]$Sensors.CpuTemp)°C. Check the cooler and the case fans." }
+    if (-not $AppSettings.Alerts) { return }
+    if ($Sensors.GpuTemp -ge 87) { Send-Alert 'gpu' 'Graphics card is very hot' "$([int]$Sensors.GpuTemp)°C. Clean the dust filters or raise the fan curve." 'NavMon' 'Open Monitor' }
+    if ($Sensors.CpuTemp -ge 95) { Send-Alert 'cpu' 'CPU is very hot' "$([int]$Sensors.CpuTemp)°C. Check the cooler and the case fans." 'NavMon' 'Open Monitor' }
     if (($script:AlertTick++ % 40) -ne 0) { return }   # the rest about once a minute
+    Test-KeyAlert
     if ($null -eq $script:DrvAge) { $v = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object Name -eq $GpuName | Select-Object -First 1; $script:DrvAge = if ($v.DriverDate) { [int]((Get-Date) - $v.DriverDate).TotalDays } else { 0 } }
-    $today = (Get-Date).ToString('yyyy-MM-dd')
-    if (-not $script:GpuDrv -and $script:DrvAge -gt 120 -and $AppSettings.DrvWarned -ne $today) { Set-AppSetting 'DrvWarned' $today; Send-Alert 'drv' 'Graphics driver is out of date' "Your $GpuName driver is $([int]($script:DrvAge / 30)) months old. New drivers often add FPS: update it in the NVIDIA app or AMD Software." }
+    if (-not $script:GpuDrv -and $script:DrvAge -gt 120) { Send-Alert 'drv' 'Graphics driver is out of date' "Your $GpuName driver is $([int]($script:DrvAge / 30)) months old. New drivers often add FPS: update it in the NVIDIA app or AMD Software." 'NavMon' 'Open Monitor' 7 }
     $d = Get-PSDrive $env:SystemDrive[0] -ErrorAction SilentlyContinue
-    if ($d -and $d.Free -lt [math]::Max(5GB, 0.05 * ($d.Free + $d.Used))) { Send-Alert 'disk' 'Windows drive almost full' "$(Format-Size $d.Free) free. Open Hype Tweaks > Cleaner." }
-    if ($License -and $License.Type -notin 'Lifetime', 'Trial' -and $License.Expires) {
-        $left = $License.Expires - [DateTime]::UtcNow
-        if ($left.TotalHours -gt 0 -and $left.TotalHours -lt 24) { Send-Alert 'lic' 'Your Hype Tweaks key runs out soon' "About $([int][math]::Ceiling($left.TotalHours)) hour(s) left." }
+    if ($d -and $d.Free -lt [math]::Max(5GB, 0.05 * ($d.Free + $d.Used))) { Send-Alert 'disk' 'Windows drive almost full' "Only $(Format-Size $d.Free) free. Windows and games slow down on a full drive." 'NavClean' 'Open Cleaner' 1 }
+    if ($ui.BarRam.Value -ge 92) { Send-Alert 'ram' 'Memory is almost full' "$([int]$ui.BarRam.Value)% in use. Games can stutter: close programs you do not need." 'NavTasks' 'Open Task Manager' 1 }
+    $up = [int][math]::Floor([Diagnostics.Stopwatch]::GetTimestamp() / [Diagnostics.Stopwatch]::Frequency / 86400)   # days since Windows started
+    if ((Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')) { Send-Alert 'restart' 'Windows needs a restart' 'Updates are waiting for it. Restart before you play, so they do not install during a game.' '' '' 1 }
+    elseif ($up -ge 7) { Send-Alert 'restart' 'Time for a restart' "Windows has been running for $up days. Pick Restart, not Shut down: it often clears up stutter and memory leaks." '' '' 7 }
+    if ($LockOn -and $License.Canon -and $script:AlertTick -gt 200) {   # not in the first 5 minutes: the check at startup may still be running
+        $t = try { [long](Get-Content $LockFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).t } catch { 0 }; $age = [int][math]::Floor(([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $t) / 86400)
+        if ($t -and $age -ge 10) { Send-Alert 'lock' 'Your key could not be checked' "The last online check was $age days ago. After 14 days $AppName does not open without the internet, so connect this PC soon." '' '' 1 }
     }
+}
+$script:NetOk = $false; $script:NetBad = 0
+function Test-NetAlert([bool]$Reply) {   # only after a ping has worked: some networks block pings
+    if ($Reply) { $script:NetOk = $true; $script:NetBad = 0; Close-Popup 'net'; return }
+    if ($script:NetOk -and ++$script:NetBad -eq 10) { Send-Alert 'net' 'Internet connection lost' 'Nothing has answered for about 15 seconds. Check your cable, Wi-Fi or router. This closes when the connection is back.' 'NavFixer' 'Open Fixer' }
 }
 if ($null -eq $AppSettings.Alerts) { $AppSettings.Alerts = $true }
 $ui.SwAlerts.Add_Click({ Set-AppSetting 'Alerts' ([bool]$ui.SwAlerts.IsChecked); Set-Tray ([bool]$ui.SwAlerts.IsChecked) })
@@ -9519,18 +9647,11 @@ $ui.BtnLookPaste.Add_Click({
 })
 $ui.BtnLookReset.Add_Click({ $AppSettings.LookDim = $null; Set-Look (Get-Look $null); Set-Status 'Look back to normal. Your saved looks are kept.' })
 
-# ---------------------------------------------------------------- startup extras: tray alerts, announcement, key-expiry reminder
+# ---------------------------------------------------------------- startup extras: tray alerts, announcement
 $Window.Add_ContentRendered({ Invoke-AfterIntro {
     if ($SelfTest -or $ScreenshotDir) { return }
     if ($AppSettings.Alerts) { Set-Tray $true }
     Invoke-Bg $AnnWork "https://raw.githubusercontent.com/$UpdateRepo/main/announcement.txt" { param($out) Show-Announcement $out }
-    if ($License -and $License.Type -notin 'Lifetime', 'Trial' -and $License.Expires) {
-        $left = $License.Expires - [DateTime]::UtcNow; $today = (Get-Date).ToString('yyyy-MM-dd')
-        if ($left.TotalDays -gt 0 -and $left.TotalDays -lt 2 -and $AppSettings.ExpiryWarned -ne $today) {
-            Set-AppSetting 'ExpiryWarned' $today
-            [void](Show-Dialog 'Your key runs out soon' "About $(if ($left.TotalHours -ge 24) { '1 day' } else { "$([int][math]::Ceiling($left.TotalHours)) hour(s)" }) left. Get a new key from the seller before then so the app keeps working." @('OK') 'warn')
-        }
-    }
 } })
 $Window.Add_Closed({ Stop-Overlay; if ($script:Tray) { $script:Tray.Visible = $false; $script:Tray.Dispose(); $script:Tray = $null } })   # also when quit from the tray while hidden: no ghost icon
 
@@ -10530,7 +10651,7 @@ function Set-Dock([string]$Side) {   # Tabs: section rail on the left, that sect
     $ui.TxtUpdPill.Visibility = if ($icons -and -not $horiz) { 'Collapsed' } else { 'Visible' }
     $ui.TxtVersion.Visibility = if ($horiz -or $wide -lt 236) { 'Collapsed' } else { 'Visible' }
     $ui.BrandText.Visibility = if ($tabs -or (-not $bar -and $wide -lt 236)) { 'Collapsed' } else { 'Visible' }; $ui.TxtGroup.Visibility = $TabLine.Visibility = if ($tabs) { 'Visible' } else { 'Collapsed' }; if ($sim) { $TabLine.Visibility = 'Collapsed' }
-    $ui.SearchBox.HorizontalAlignment = if ($tabs) { 'Right' } else { 'Left' }; $ui.SearchBox.Margin = if ($tabs) { '0,0,104,0' } else { '32,0,0,0' }; $ui.SearchBox.Width = [HT.Theme]::Text * $(if ($tabs) { 280 } else { 320 })
+    $ui.SearchBox.HorizontalAlignment = if ($tabs) { 'Right' } else { 'Left' }; $ui.SearchBox.Margin = if ($tabs) { '0,0,196,0' } else { '32,0,0,0' }; $ui.SearchBox.Width = [HT.Theme]::Text * $(if ($tabs) { 280 } else { 320 })
     $ui.SideBg.BorderThickness = switch ($Side) { 'Tabs' { '0,0,1,0' } 'Left' { '0,0,1,0' } 'Right' { '1,0,0,0' } 'Top' { '0,0,0,1' } 'Bottom' { '0,1,0,0' } }
     $NavPanel.Orientation = if ($horiz) { 'Horizontal' } else { 'Vertical' }
     $ui.NavScroll.VerticalScrollBarVisibility = if ($horiz) { 'Disabled' } else { 'Auto' }; $ui.NavScroll.HorizontalScrollBarVisibility = if ($horiz) { 'Hidden' } else { 'Disabled' }
@@ -10636,7 +10757,7 @@ function Start-GpuDrvCheck {
         if ($AppSettings.GpuDrv -ne $d.Cur) { if ($AppSettings.GpuDrv) { Set-AppSetting 'GpuDrvPrev' $AppSettings.GpuDrv }; Set-AppSetting 'GpuDrv' $d.Cur }
         $script:GpuDrv = $d; $script:GpuPick = Get-DrvPick $d "$($AppSettings.GpuDrvPrev)"; Show-GpuDrv
         $n = $script:GpuPick.New
-        if ($n -and $AppSettings.GpuDrvTold -ne $n.V -and $script:Tray) { Set-AppSetting 'GpuDrvTold' $n.V; Send-Alert 'drv' 'New graphics driver' "NVIDIA driver $($n.V) is out (you have $($d.Cur)). Get it on the Monitor page." }   # once per driver
+        if ($n -and $AppSettings.GpuDrvTold -ne $n.V -and $AppSettings.Alerts) { Set-AppSetting 'GpuDrvTold' $n.V; Send-Alert 'drv' 'New graphics driver' "NVIDIA driver $($n.V) is out (you have $($d.Cur)). Get it on the Monitor page." 'NavMon' 'Open Monitor' }   # once per driver
     }
 }
 $ui.BtnGpuBack.Add_Click({
@@ -10663,13 +10784,26 @@ $Window.Add_SourceInitialized({
     $border = [Convert]::ToInt32($hex.Substring(4, 2) + $hex.Substring(2, 2) + $hex.Substring(0, 2), 16); [void][HT.Native]::DwmSetWindowAttribute($h, 34, [ref]$border, 4)
 })
 $ui.BtnMin.Add_Click({ $Window.WindowState = 'Minimized' })
+function Switch-Full {   # without a frame, a maximized window also covers the taskbar
+    if ($Window.WindowStyle -eq 'None') { $Window.WindowState = 'Normal'; return }   # StateChanged puts the frame back
+    $Window.WindowState = 'Normal'; $Window.WindowStyle = 'None'; $Window.WindowState = 'Maximized'
+    $ui.BtnFull.Content = [string][char]0xE73F; $ui.BtnFull.ToolTip = 'Leave fullscreen (F11)'
+}
+function Show-Window {
+    $Window.Show(); if ($Window.WindowState -eq 'Minimized') { $Window.WindowState = if ($Window.WindowStyle -eq 'None') { 'Maximized' } else { 'Normal' } }
+    [void]$Window.Activate()
+}
+$ui.BtnFull.Add_Click({ Switch-Full })
 $ui.BtnClose.Add_Click({   # X hides to the tray icon by the clock; quit from its right-click menu (or Alt+F4)
     Set-Tray $true; $Window.Hide()
     if (-not $AppSettings.TrayTold) { Set-AppSetting 'TrayTold' $true; if ($script:Tray) { $script:Tray.ShowBalloonTip(4000, $AppName, 'Still running here. Click the icon to open it, right-click > Quit to close it.', [System.Windows.Forms.ToolTipIcon]::None) } }
 })
 $ui.BtnClose.ToolTip = 'Hide to the tray (to quit: right-click the Hype Tweaks icon by the clock > Quit)'
 if ($Minimized) { $Window.WindowState = 'Minimized' }
-$Window.Add_StateChanged({ $ui.Root.Margin = New-Object Windows.Thickness($(if ($Window.WindowState -eq 'Maximized') { 7 } else { 0 })) })
+$Window.Add_StateChanged({
+    if ($Window.WindowState -eq 'Normal' -and $Window.WindowStyle -eq 'None') { $Window.WindowStyle = 'SingleBorderWindow'; $ui.BtnFull.Content = [string][char]0xE740; $ui.BtnFull.ToolTip = 'Fullscreen (F11)' }   # also when the title bar is double-clicked
+    $ui.Root.Margin = New-Object Windows.Thickness($(if ($Window.WindowState -eq 'Maximized') { 7 } else { 0 }))
+})
 
 foreach ($b in 'BtnRecPerf', 'BtnRecDisplay', 'BtnRecInput', 'BtnRecMouse', 'BtnRecKeys', 'BtnRecNet', 'BtnRecTcp', 'BtnRecPad', 'BtnRecAudio', 'BtnRecDisk', 'BtnRecSvc', 'BtnRecPriv', 'BtnRecWin') {
     $ui[$b].Add_Click({
@@ -11191,7 +11325,7 @@ $ui.SwHotkeys.Add_Click({ Set-AppSetting 'Hotkeys' ([bool]$ui.SwHotkeys.IsChecke
 function Update-TrayMenu($M) {
     $M.Items.Clear()
     $add = { param($text, $tag, $click) $i = New-Object System.Windows.Forms.ToolStripMenuItem $text; $i.Tag = $tag; $i.Add_Click($click); [void]$M.Items.Add($i) }
-    & $add "Open $AppName" $null { $Window.Show(); $Window.WindowState = 'Normal'; [void]$Window.Activate() }
+    & $add "Open $AppName" $null { Show-Window }
     $games = @(@(@($script:LibGames) + @(Get-CustomGames)) | Where-Object { $_ -and ($_.Launch -or $_.Exe) } | Sort-Object { if ($Play[$_.Name]) { [datetime]$Play[$_.Name].Last } else { [datetime]::MinValue } } -Descending | Select-Object -First 5)
     if ($games) { [void]$M.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)); foreach ($g in $games) { & $add "Play $($g.Name)" $g { Start-Game $this.Tag } } }
     [void]$M.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
@@ -11667,7 +11801,7 @@ function Get-Pick($Map, $Val, [string]$Def) { $k = @($Map.Keys | Where-Object { 
 function Get-HkText([int]$Id) { $h = Get-Hotkey $Id; Format-Hotkey $h[0] $h[1] }
 function Get-Macros { foreach ($m in @($AppSettings.Macros)) { if ("$m" -match '^([^|]+)\|(.+)$') { [pscustomobject]@{ Name = $Matches[1]; Data = $Matches[2] } } } }
 function Get-MacroInfo([string]$Data) { $st = @($Data -split ';'); "$(@($st | Where-Object { $_ -match ',0,\d+$' }).Count) presses, $('{0:0.#}' -f ((($st | ForEach-Object { [int](($_ -split ',')[-1]) }) | Measure-Object -Sum).Sum / 1000)) s" }
-function Switch-Window { if ($Window.IsVisible -and $Window.WindowState -ne 'Minimized' -and $Window.IsActive) { Set-Tray $true; $Window.Hide() } else { $Window.Show(); $Window.WindowState = 'Normal'; [void]$Window.Activate() } }
+function Switch-Window { if ($Window.IsVisible -and $Window.WindowState -ne 'Minimized' -and $Window.IsActive) { Set-Tray $true; $Window.Hide() } else { Show-Window } }
 function Switch-Clicker([bool]$On, [int]$Wait) {
     $cps = if ([int]$AppSettings.ClickCps -gt 0) { [int]$AppSettings.ClickCps } else { 10 }
     if ($On) { [HT.Input]::StartClicker([int]$AppSettings.ClickBtn, $cps, $Wait) } else { [HT.Input]::StopClicker() }
@@ -12188,6 +12322,8 @@ function Step-Page([int]$Dir) {
 }
 $Window.Add_PreviewKeyDown({
     if ([Windows.Input.Keyboard]::Modifiers -band [Windows.Input.ModifierKeys]::Alt) { return }
+    if ($_.Key -eq 'Escape' -and $ui.NotePanel.Visibility -eq 'Visible') { $_.Handled = $true; Hide-Notes; [void]$ui.BtnBell.Focus(); return }
+    if ($_.Key -eq 'F11') { $_.Handled = $true; if (-not $_.IsRepeat) { Switch-Full }; return }
     $ctrl = [Windows.Input.Keyboard]::Modifiers -band [Windows.Input.ModifierKeys]::Control; if (-not $ctrl) { return }
     $shift = [Windows.Input.Keyboard]::Modifiers -band [Windows.Input.ModifierKeys]::Shift
     $e = $_   # inside switch, $_ is the key name
@@ -12517,7 +12653,7 @@ $Window.Add_ContentRendered({
     if ("$(Get-Content $UpdTriedFile -ErrorAction SilentlyContinue)".Trim() -eq "v$AppVersion") { Remove-Item $UpdTriedFile -ErrorAction SilentlyContinue; Set-Status "Updated to v$AppVersion. See what's new under Settings > All releases." }
     if (-not $ScreenshotDir) { Show-UpdateResult }
     if (-not $SelfTest) { Start-GpuDrvCheck }
-    if (-not $ScreenshotDir -and $AppSettings.AutoUpdate) { Start-AppUpdCheck }
+    if (-not $ScreenshotDir) { Start-AppUpdCheck }   # with automatic installs off it only offers the update
     if (-not $ScreenshotDir -and -not (Test-ColorDefault $script:ColorKept)) {
         Set-ScreenColor $script:ColorKept
         if ("$(Get-Content $ColorKeeperFile -Raw -ErrorAction SilentlyContinue)".Trim() -ne (Get-ColorKeeperScript).Trim()) { Update-ColorKeeper }   # replace the helper an older version set up
@@ -12672,7 +12808,7 @@ function Show-UpdateResult {
     Get-ChildItem -LiteralPath (Split-Path $exe) -Filter "$(Split-Path $exe -Leaf).*.old" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath "$exe.new" -Force -ErrorAction SilentlyContinue
     $log = Join-Path $DataDir 'update-log.txt'; $res = "$(Get-Content $log -ErrorAction SilentlyContinue)".Trim(); Remove-Item $log -ErrorAction SilentlyContinue
-    if ($res -like 'FAIL*') { Set-Status "The last update could not be installed ($($res.Substring(4).Trim())). Settings > Check for updates tries again." $true }
+    if ($res -like 'FAIL*') { Set-Status "The last update could not be installed ($($res.Substring(4).Trim())). Settings > Check for updates tries again." $true; Send-Alert 'upd' 'The last update was not installed' "$($res.Substring(4).Trim()) Press Check for updates in Settings to try again." 'NavSettings' 'Open Settings' }
     elseif ($AppSettings.SeenVersion -and "$($AppSettings.SeenVersion)" -ne $AppVersion) { Set-Status "Updated to v$AppVersion. See what's new in Settings > Updates." }
     if ("$($AppSettings.SeenVersion)" -ne $AppVersion) { Set-AppSetting 'SeenVersion' $AppVersion }
 }
@@ -13135,6 +13271,34 @@ if ($SelfTest) {
     & { function Request-License { $script:MoveSeen = "$([bool]$script:License)|$(@($LicenseFile, $BonusFile, $LockFile | Where-Object { Test-Path $_ }).Count)|$($LiveTimer.IsEnabled)"; $true }; function Show-Settings { }; Complete-Move }
     $LiveTimer.Stop(); if ($script:MoveSeen -ne 'False|0|False') { throw "key move: $($script:MoveSeen)" }
     $LicenseFile = $lf2; $BonusFile = $bf2; $License = $null
+    # notifications: each step before a key ends is told once, added time takes the popup away, a new week key stays quiet
+    & {
+        $SelfTest = $false; $SettingsFile = Join-Path $env:TEMP "ht-alerts-$PID.json"; $AppSettings = @{ Alerts = $true; Fx = $false }; $script:AlertLast = @{}; $script:ClockBehind = 0
+        $say = { param($h, $type = 'Month', $id = 'a') $License = @{ Type = $type; Id = $id; Expires = [DateTime]::UtcNow.AddHours($h) }; $ui.Popups.Children.Clear(); Test-KeyAlert; "$(@($ui.Popups.Children | ForEach-Object { $_.Child.Children[0].Children[1].Children[0].Text -replace '^.* in less than ' }))" }
+        $got = @((& $say 400), (& $say 160), (& $say 150), (& $say 71), (& $say 23), (& $say 22), (& $say 0.9), (& $say 400), (& $say 160), (& $say 167 'Week' 'b'), (& $say 71 'Week' 'b'), (& $say 23.9 'Day' 'c'), (& $say 0.5 'Day' 'c'), (& $say 23 'Trial'), (& $say 0.5 'Trial'), (& $say 5 'Lifetime' 'd')) -join ','
+        if ($got -ne ',a week,,3 days,24 hours,,1 hour,,a week,,3 days,,1 hour,,1 hour,') { throw "key notifications: $got" }
+        $ui.Popups.Children.Clear(); Send-Alert 'x' 'A & <b>' 'text' 'NavMon' 'Open Monitor' 7; Send-Alert 'x' 'again' 'text'; $script:AlertLast = @{}; Send-Alert 'x' 'after a restart' 'text' '' '' 7
+        if ($ui.Popups.Children.Count -ne 1 -or $ui.Popups.Children[0].Child.Children[0].Children[1].Children[0].Text -ne 'A & <b>') { throw 'a notification repeats' }
+        $ui.Popups.Children[0].Child.Children[0].Children[1].Children[2].RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))); if (-not $ui.NavMon.IsChecked -or $ui.Popups.Children.Count) { throw 'notification button' }
+        Send-Alert 'y' 'y' 'y'; $ui.Popups.Children[0].Child.Children[0].Children[2].RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))); if ($ui.Popups.Children.Count) { throw 'notification does not close' }
+        foreach ($i in 1..12) { Test-NetAlert $false }; if ($ui.Popups.Children.Count) { throw 'internet alert where pings never work' }
+        Test-NetAlert $true; foreach ($i in 1..9) { Test-NetAlert $false }; if ($ui.Popups.Children.Count) { throw 'internet alert too early' }; Test-NetAlert $false; if ($ui.Popups.Children.Count -ne 1) { throw 'no internet alert' }; Test-NetAlert $true; if ($ui.Popups.Children.Count) { throw 'internet alert stays' }
+        # the bell: counts what is new, keeps the newest of each kind and at most 20, and its list can be cleared
+        $click = { param($b) $b.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }
+        $Notes.Clear(); foreach ($i in 1..22) { Add-Popup "n$i" "n$i" 'text' }; Add-Popup 'n22' 'newest' 'text' 'NavMon' 'Open'; if ($Notes.Count -ne 20 -or $Notes[0].Title -ne 'newest' -or $ui.TxtBell.Text -ne '20') { throw "bell: $($Notes.Count), $($ui.TxtBell.Text) new" }
+        & $click $ui.BtnBell; if ($ui.NotePanel.Visibility -ne 'Visible' -or $ui.NoteList.Children.Count -ne 20 -or $ui.Popups.Children.Count -or $ui.BellBadge.Visibility -ne 'Collapsed') { throw 'bell list' }
+        & $click $ui.NoteList.Children[1].Child.Children[0].Children[2]; if ($Notes.Count -ne 19 -or $ui.NoteList.Children.Count -ne 19) { throw 'bell list: remove one' }
+        Add-Popup 'late' 'late' 'text'; if ($ui.Popups.Children.Count -or $ui.NoteList.Children.Count -ne 20) { throw 'bell list: new one while open' }
+        & $click $ui.BtnNoteClear; if ($Notes.Count -or $ui.NoteList.Children.Count -ne 1) { throw 'bell list: clear' }; & $click $ui.BtnBell; if ($ui.NotePanel.Visibility -ne 'Collapsed') { throw 'bell list does not close' }
+        # every other check, with this PC reported as hot, full and long offline; errors would be swallowed by the timer
+        $seen = New-Object Collections.ArrayList; function Send-Alert($Key, $Title, $Text, $Page) { [void]$seen.Add($Key); if ($Page -and -not $ui[$Page]) { throw "notification page $Page" } }
+        function Get-PSDrive { [pscustomobject]@{ Free = 1GB; Used = 99GB } }; function Test-Path { $true }
+        $Sensors = @{ GpuTemp = 90; CpuTemp = 99 }; $LockOn = $true; $License = @{ Type = 'Lifetime'; Canon = 'x' }; $LockFile = "$SettingsFile.lock"; Set-Content $LockFile "{""t"":$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 11 * 86400)}"
+        $script:GpuDrv = $null; $script:DrvAge = 200; $script:AlertTick = 240; $ram = $ui.BarRam.Value; $ui.BarRam.Value = 95; Test-Alerts; $ui.BarRam.Value = $ram
+        if (($seen -join ' ') -ne 'gpu cpu drv disk ram restart lock') { throw "notifications: $seen" }
+        $AppSettings.Alerts = $false; $seen.Clear(); $script:AlertTick = 240; Test-Alerts; if ($seen.Count) { throw 'notifications while off' }
+        Remove-Item $SettingsFile, $LockFile -ErrorAction SilentlyContinue; $script:AlertLast = @{}; $script:AlertTick = 0; $script:DrvAge = $null; $script:NetOk = $false; $ui.Popups.Children.Clear(); $ui.NavDash.IsChecked = $true
+    }
     # leaderboard
     if ((Get-BoardGpu 'NVIDIA GeForce RTX 4070 Ti') -ne 'RTX 4070 Ti' -or (Get-BoardGpu 'AMD Radeon(TM) RX 7800 XT') -ne 'Radeon RX 7800 XT' -or (Get-BoardGpu 'Intel(R) Arc(TM) A770 Graphics') -ne 'Arc A770' -or (Get-BoardGpu 'Intel(R) Graphics') -ne 'Integrated graphics') { throw "board gpu: $(Get-BoardGpu 'Intel(R) Arc(TM) A770 Graphics')" }
     $full = [pscustomobject]@{ LatAvg = 1.1; Cpu = 80; CpuN = 500; Mem = 60; DiskR = 5000; DiskW = 4000; Ping = 15; Jitter = 2 }; if ((Get-BoardRun $full).Count -ne 8 -or (Get-BoardRun ([pscustomobject]@{ Cpu = 80 })) -or (Get-BenchTotal $full) -ne 1000) { throw 'board run' }
@@ -13709,7 +13873,7 @@ if ($ShowEvent) {
     $ShowTimer = New-Object Windows.Threading.DispatcherTimer; $ShowTimer.Interval = [TimeSpan]::FromMilliseconds(400)
     $ShowTimer.Add_Tick({
         if (-not $ShowEvent.WaitOne(0)) { return }
-        $Window.Show(); if ($Window.WindowState -eq 'Minimized') { $Window.WindowState = 'Normal' }
+        Show-Window
         $top = $Window.Topmost; $Window.Topmost = $true; [void]$Window.Activate(); $Window.Topmost = $top   # the brief topmost lifts it over whatever is in front
     })
     $ShowTimer.Start()
