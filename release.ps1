@@ -15,6 +15,7 @@ if ([version]$v -le [version]$latest) {
 Write-Host "Testing v$v (about a minute)..."
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File .\HypeTweaks.ps1 -SelfTest
 if ($LASTEXITCODE -ne 0) { Write-Host 'Self-test failed; nothing was published.' -ForegroundColor Red; exit 1 }
+$ErrorActionPreference = 'Continue'   # git writes harmless warnings (line endings) to stderr, which Stop would treat as a failure
 git add -A
 git commit -q -m "v$v - $Notes"
 git push -q

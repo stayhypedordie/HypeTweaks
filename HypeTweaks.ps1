@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.36'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.37'                          # bump for each release; the GitHub release tag must be v<this>
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
 $BackupFile = Join-Path $DataDir 'backup.json'
@@ -16,6 +16,16 @@ if (-not $SelfTest -and -not $ScreenshotDir) {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     if (-not ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File `"$PSCommandPath`""
+        exit
+    }
+    # one copy at a time: opening Hype Tweaks again brings the open window forward instead of starting a second app
+    $created = $false; $AppMutex = New-Object Threading.Mutex($true, 'Local\HypeTweaksApp', [ref]$created)
+    $ShowEvent = New-Object Threading.EventWaitHandle($false, 'AutoReset', 'Local\HypeTweaksShow')
+    if (-not $created) {
+        if (-not $Minimized) {   # started with Windows while already open: stay quiet
+            try { Add-Type -Namespace HT -Name Fg -MemberDefinition '[DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int pid);'; [void][HT.Fg]::AllowSetForegroundWindow(-1) } catch { }   # lets the open window come to the front
+            [void]$ShowEvent.Set()
+        }
         exit
     }
 }
@@ -2326,9 +2336,9 @@ $Xaml = @'
     <Style x:Key="Rail" TargetType="RadioButton">
       <Setter Property="Foreground" Value="#76767E"/><Setter Property="Cursor" Value="Hand"/><Setter Property="GroupName" Value="Rail"/><Setter Property="Margin" Value="10,2"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
-        <Grid Height="60">
+        <Grid Height="56">
           <Border x:Name="Bd" CornerRadius="10" Background="Transparent"/>
-          <Border x:Name="Bar" Width="3" CornerRadius="2" HorizontalAlignment="Left" Margin="-10,17,0,17" Background="{StaticResource AccentBrush}" RenderTransformOrigin="0.5,0.5"><Border.RenderTransform><ScaleTransform ScaleY="0"/></Border.RenderTransform></Border>
+          <Border x:Name="Bar" Width="3" CornerRadius="2" HorizontalAlignment="Left" Margin="-10,15,0,15" Background="{StaticResource AccentBrush}" RenderTransformOrigin="0.5,0.5"><Border.RenderTransform><ScaleTransform ScaleY="0"/></Border.RenderTransform></Border>
           <StackPanel VerticalAlignment="Center">
             <TextBlock x:Name="Ico" Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" FontFamily="{StaticResource Icons}" FontSize="18" HorizontalAlignment="Center"/>
             <TextBlock Text="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,6,0,0"/>
@@ -2625,6 +2635,7 @@ $Xaml = @'
       <RadioButton x:Name="NavApps" Style="{StaticResource Nav}" Tag="&#xE895;" Content="Apps &amp; Updates"/>
       <RadioButton x:Name="NavUninst" Style="{StaticResource Nav}" Tag="&#xE74D;" Content="Uninstaller"/>
       <RadioButton x:Name="NavRecApps" Style="{StaticResource Nav}" Tag="&#xE734;" Content="Recommended Apps"/>
+      <TextBlock Tag="TOOLS" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
       <RadioButton x:Name="NavTools" Style="{StaticResource Nav}" Tag="&#xE896;" Content="Tools &amp; Downloads"/>
       <TextBlock Tag="INFO" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
       <RadioButton x:Name="NavHist" Style="{StaticResource Nav}" Tag="&#xE81C;" Content="History"/>
@@ -4142,6 +4153,9 @@ $Xaml = @'
             <Border Style="{StaticResource Card}" Margin="5,0,5,10"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
               <StackPanel Margin="0,0,12,0"><TextBlock Text="Start with Windows" FontWeight="SemiBold"/><TextBlock x:Name="TxtStartWin" Text="Opens Hype Tweaks minimized when you sign in, so timer resolution, colors and game boosts are active right away." Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
               <ToggleButton x:Name="SwStartWin" Grid.Column="1" Style="{StaticResource Switch}" VerticalAlignment="Center"/></Grid></Border>
+            <Border Style="{StaticResource Card}" Margin="5,0,5,10"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <StackPanel Margin="0,0,12,0"><TextBlock Text="Desktop shortcut" FontWeight="SemiBold"/><TextBlock Text="Puts a Hype Tweaks icon on your desktop. Updates keep it working." Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
+              <Button x:Name="BtnShortcut" Grid.Column="1" Style="{StaticResource Ghost}" Content="Create" VerticalAlignment="Center" Margin="0"/></Grid></Border>
             <Border Style="{StaticResource Card}" Margin="5,0,5,10"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
               <StackPanel Margin="0,0,12,0"><TextBlock Text="Daily restore point" FontWeight="SemiBold"/><TextBlock Text="Makes a Windows restore point once a day when the app opens (takes a few seconds in the background)." Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
               <ToggleButton x:Name="SwRestore" Grid.Column="1" Style="{StaticResource Switch}" VerticalAlignment="Center"/></Grid></Border>
@@ -7820,6 +7834,7 @@ $ui.BtnCodePaste.Add_Click({
 
 # ---------------------------------------------------------------- accent color (applied when the app starts)
 function Restart-App {
+    if ($AppMutex) { try { $AppMutex.ReleaseMutex(); $AppMutex.Dispose() } catch { } }   # free the one-copy lock, or the new copy would just wake this one and quit
     $exe = (Get-Process -Id $PID).Path
     if ($exe -match '\\powershell(_ise)?\.exe$') { Start-Process $exe "-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File `"$PSCommandPath`"" } else { Start-Process $exe }
     $Window.Close()
@@ -8295,7 +8310,7 @@ foreach ($c in $NavOrig) {   # click a group heading to fold it
     $c.Add_MouseLeftButtonUp({ $f = @(@($AppSettings.NavFolded) | Where-Object { $_ }); $g = "$($this.Tag)"
         Set-AppSetting 'NavFolded' @(if ($g -in $f) { $f | Where-Object { $_ -ne $g } } else { $f + $g }); Update-NavHidden })
 }
-$RailIcons = @{ 'OVERVIEW' = 0xE80F; 'PERFORMANCE' = 0xEC4A; 'DISPLAY & AUDIO' = 0xE7F4; 'INPUT' = 0xE962; 'SYSTEM' = 0xE713; 'CLEANUP & REPAIR' = 0xE90F; 'GAMING' = 0xE7FC; 'APPS' = 0xE71D; 'INFO' = 0xE946 }
+$RailIcons = @{ 'OVERVIEW' = 0xE80F; 'PERFORMANCE' = 0xEC4A; 'DISPLAY & AUDIO' = 0xE7F4; 'INPUT' = 0xE962; 'SYSTEM' = 0xE713; 'CLEANUP & REPAIR' = 0xE90F; 'GAMING' = 0xE7FC; 'APPS' = 0xE71D; 'TOOLS' = 0xE896; 'INFO' = 0xE946 }
 $script:TabGroup = 'OVERVIEW'; $script:GroupLast = @{}; $RailNames = @{}; $TitleCase = (Get-Culture).TextInfo
 foreach ($c in $NavOrig) {
     if ($c -isnot [Windows.Controls.TextBlock]) { continue }
@@ -8313,7 +8328,7 @@ foreach ($c in $NavOrig) {
 }
 function Set-NavOrder {   # items missing from the saved list (new pages in an update) keep their normal place
     $saved = @(@($AppSettings.NavOrder) | Where-Object { $_ }); $list = New-Object System.Collections.ArrayList
-    if (@('label:OPTIMIZE', 'label:TOOLS', 'label:DISPLAY & INPUT' | Where-Object { $_ -in $saved }).Count) { $saved = @() }   # an order saved with older groups: start from the current groups
+    if (@($NavOrig | Where-Object { $_ -is [Windows.Controls.TextBlock] -and (Get-NavKey $_) -notin $saved }).Count) { $saved = @() }   # saved before the current groups existed: start from the current groups
     foreach ($k in $saved) { $c = @($NavOrig | Where-Object { (Get-NavKey $_) -eq $k })[0]; if ($c -and -not $list.Contains($c)) { [void]$list.Add($c) } }
     for ($i = 0; $i -lt $NavOrig.Count; $i++) { if (-not $list.Contains($NavOrig[$i])) { $list.Insert([math]::Min($i, $list.Count), $NavOrig[$i]) } }
     $NavPanel.Children.Clear(); foreach ($c in $list) { [void]$NavPanel.Children.Add($c) }
@@ -10051,6 +10066,19 @@ $ui.BtnUpdNow.Add_Click({
 # ---------------------------------------------------------------- settings page
 $StartTask = 'Hype Tweaks (start with Windows)'
 $ConfigDir = Join-Path $DataDir 'configs'
+$ShortcutPath = Join-Path ([Environment]::GetFolderPath('Desktop')) "$AppName.lnk"
+function New-AppShortcut([string]$Path) {   # points at the exe (or, running the .ps1, at PowerShell with this script)
+    $exe = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    $sh = (New-Object -ComObject WScript.Shell).CreateShortcut($Path); $sh.TargetPath = $exe; $sh.Description = $AppName
+    if (Test-RunningExe) { $sh.IconLocation = "$exe,0"; $sh.WorkingDirectory = Split-Path $exe }
+    else { $sh.Arguments = "-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File `"$PSCommandPath`""; $sh.WorkingDirectory = $PSScriptRoot; $ico = Join-Path $PSScriptRoot 'assets\hypetweaks.ico'; if (Test-Path $ico) { $sh.IconLocation = $ico } }
+    $sh.Save()
+}
+$ui.BtnShortcut.Content = if (Test-Path -LiteralPath $ShortcutPath) { 'Re-create' } else { 'Create' }
+$ui.BtnShortcut.Add_Click({
+    try { New-AppShortcut $ShortcutPath; $this.Content = 'Re-create'; Set-Status 'Desktop shortcut created.' }
+    catch { Set-Status "Could not create the desktop shortcut: $($_.Exception.Message)" $true }
+})
 function Test-RunningExe { [Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$' }
 function Show-Settings {
     $ui.TxtUpdVer.Text = "$AppName v$AppVersion"
@@ -10558,7 +10586,7 @@ if ($SelfTest) {
     if ($ui.SideBg.BorderThickness.Right -ne 1 -or $ui.TxtVersion.Visibility -ne 'Visible' -or $ui.NavDash.Margin.Left -ne 10) { throw 'dock back to left' }
     # tabs layout: the rail picks the section, the tabs show only its pages, and the rail goes back to the page last open there
     Set-Dock 'Tabs'; $ui.NavDash.IsChecked = $true; Update-NavHidden
-    if ($ui.Rail.Children.Count -ne 9 -or -not $ui.Rail.Children[0].IsChecked -or $ui.NavRec.Visibility -ne 'Visible' -or $ui.NavPerf.Visibility -ne 'Collapsed' -or $ui.NavDash.Style -ne $TabStyle -or [Windows.Controls.Grid]::GetRow($ui.NavScroll) -ne 1) { throw 'tabs layout' }
+    if ($ui.Rail.Children.Count -ne 10 -or -not $ui.Rail.Children[0].IsChecked -or $ui.NavRec.Visibility -ne 'Visible' -or $ui.NavPerf.Visibility -ne 'Collapsed' -or $ui.NavDash.Style -ne $TabStyle -or [Windows.Controls.Grid]::GetRow($ui.NavScroll) -ne 1) { throw 'tabs layout' }
     $ui.NavSvc.IsChecked = $true
     if (-not $ui.Rail.Children[1].IsChecked -or $ui.NavDash.Visibility -ne 'Collapsed' -or $ui.NavPerf.Visibility -ne 'Visible' -or $ui.RunGroup.Text -ne 'Performance') { throw "tabs switch: $($ui.RunGroup.Text)" }
     $ui.Rail.Children[0].RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))); if (-not $ui.NavDash.IsChecked -or $ui.NavSvc.Visibility -ne 'Collapsed') { throw 'rail click' }
@@ -10646,6 +10674,9 @@ if ($SelfTest) {
     Show-FpsTool; Start-Overlay; Update-Overlay; $ovt = $script:OvText.Text; Stop-Overlay; if (-not $ovt -or $script:Overlay) { throw 'overlay' }
     "1.13: storage $($ui.DiskList.Children.Count) rows, security $($ui.TxtSecSum.Text), gpu $($GpuT.Temp[0].Text) $($GpuT.Core[0].Text) $($GpuT.Pcie[0].Text), library $(@($script:LibGames).Count) games ($((@($script:LibGames) | Select-Object -First 6 | ForEach-Object { "$($_.Name) [$(if ($_.Exe) { Split-Path $_.Exe -Leaf })]" }) -join '; ')), game configs $(@($GameCfgs | Where-Object { Get-CfgFiles $_ }).Count), ping $((@($ui.GamePingList.Children) | ForEach-Object { $_.Children[2].Text }) -join '/'), overlay '$ovt', services $(@($Tweaks | Where-Object Cat -eq 'Svc').Count)"
     Remove-Item (Join-Path $DataDir 'history.json') -ErrorAction SilentlyContinue
+    $lnk = Join-Path $env:TEMP "ht-shortcut-test-$PID.lnk"; New-AppShortcut $lnk; $t = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+    if ($t.TargetPath -ne [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName -or ((-not (Test-RunningExe)) -and $t.Arguments -notmatch [regex]::Escape($PSCommandPath))) { throw "shortcut: $($t.TargetPath) $($t.Arguments)" }
+    Remove-Item $lnk -ErrorAction SilentlyContinue; "shortcut: $($t.TargetPath) $($t.Arguments)"
     "SELFTEST OK: $($Tweaks.Count) tweaks, $(@(Get-StartupItems).Count) startup items, XAML loaded"
     exit 0
 }
@@ -10700,5 +10731,14 @@ if ($ScreenshotDir) {
 
 # Show + Dispatcher.Run, not ShowDialog: hiding a dialog window (X = to the tray) would end ShowDialog and strand the process
 $Window.Add_Closed({ $Window.Dispatcher.InvokeShutdown() })
+if ($ShowEvent) {
+    $ShowTimer = New-Object Windows.Threading.DispatcherTimer; $ShowTimer.Interval = [TimeSpan]::FromMilliseconds(400)
+    $ShowTimer.Add_Tick({
+        if (-not $ShowEvent.WaitOne(0)) { return }
+        $Window.Show(); if ($Window.WindowState -eq 'Minimized') { $Window.WindowState = 'Normal' }
+        $top = $Window.Topmost; $Window.Topmost = $true; [void]$Window.Activate(); $Window.Topmost = $top   # the brief topmost lifts it over whatever is in front
+    })
+    $ShowTimer.Start()
+}
 $Window.Show(); [Windows.Threading.Dispatcher]::Run()
 if ($script:UpdExit) { [Environment]::Exit(0) }   # a leftover background job must not keep the old exe running (and locked) during an update
