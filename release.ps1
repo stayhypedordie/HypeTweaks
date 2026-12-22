@@ -1,5 +1,5 @@
 # Ship an update: change $AppVersion in HypeTweaks.ps1 (e.g. '1.5'), then double-click Release.bat
-# (or run: .\release.ps1 "what changed"). It runs the self-test and pushes; GitHub then builds the exe and publishes
+# (or run: .\release.ps1 "what changed"). It runs the self-test, updates the website (website.ps1) and pushes; GitHub then builds the exe and publishes
 # release v<version> (see .github\workflows\release.yml), and every installed copy offers the update on its next start.
 param([string]$Notes = 'Update')
 $ErrorActionPreference = 'Stop'
@@ -12,9 +12,12 @@ if ([version]$v -le [version]$latest) {
     Write-Host "Open HypeTweaks.ps1, change `$AppVersion near the top to a higher number (for example '$(([version]$latest).Major).$(([version]$latest).Minor + 1)'), then run this again." -ForegroundColor Yellow
     exit 1
 }
-Write-Host "Testing v$v (about a minute)..."
+Write-Host "Testing v$v and updating the website (2-3 minutes)..."
+$web = Start-Process powershell.exe "-NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\website.ps1`"" -NoNewWindow -PassThru; [void]$web.Handle
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File .\HypeTweaks.ps1 -SelfTest
-if ($LASTEXITCODE -ne 0) { Write-Host 'Self-test failed; nothing was published.' -ForegroundColor Red; exit 1 }
+$test = $LASTEXITCODE; $web.WaitForExit()
+if ($test -ne 0) { Write-Host 'Self-test failed; nothing was published.' -ForegroundColor Red; exit 1 }
+if ($web.ExitCode -ne 0) { Write-Host 'The website could not be updated (see above); nothing was published.' -ForegroundColor Red; exit 1 }
 $ErrorActionPreference = 'Continue'   # git writes harmless warnings (line endings) to stderr, which Stop would treat as a failure
 git add -A
 git commit -q -m "v$v - $Notes"

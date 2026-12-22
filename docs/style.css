@@ -16,7 +16,8 @@
 }
 
 * { box-sizing: border-box; }
-html { scroll-behavior: smooth; scroll-padding-top: 84px; }
+html { scroll-padding-top: 84px; }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
 body {
   margin: 0; background: var(--bg); color: var(--text);
   font: 400 17px/1.6 "Schibsted Grotesk", "Segoe UI", system-ui, sans-serif;
@@ -75,8 +76,10 @@ button.btn { font-family: inherit; line-height: inherit; cursor: pointer; }
 .hero { padding-top: clamp(56px, 9vw, 104px); }
 .lede { text-wrap: pretty; margin-top: 22px; max-width: 58ch; font-size: clamp(1.05rem, 1.5vw, 1.2rem); color: var(--muted); }
 .cta { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 34px; }
-.facts { margin-top: 18px; color: #7c7c86; font-size: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.facts i { width: 3px; height: 3px; border-radius: 50%; background: #4a4a52; }
+.facts { margin-top: 18px; color: #7c7c86; font-size: 14px; display: flex; flex-wrap: wrap; gap: 4px 23px; overflow: hidden; }
+/* the dot sits in the gap before each item, so it is clipped when that item starts a new line */
+.facts span { position: relative; }
+.facts span::before { content: ""; position: absolute; left: -13px; top: calc(50% - 1.5px); width: 3px; height: 3px; border-radius: 50%; background: #4a4a52; }
 
 .shot { margin: 0; border-radius: 14px; overflow: hidden; border: 1px solid var(--line-2); background: #0b0b0d; box-shadow: 0 20px 40px -20px rgba(0, 0, 0, .8); }
 .hero-shot { margin-top: 64px; box-shadow: 0 30px 60px -24px rgba(0, 0, 0, .9), 0 12px 24px -12px rgba(0, 0, 0, .7); }
@@ -161,4 +164,9 @@ section { padding-block: clamp(80px, 11vw, 136px); }
   .inside { grid-template-columns: 1fr; }
   .hero-shot { margin-top: 44px; }
   .foot p { margin-left: 0; }
+}
+@media (max-width: 360px) {
+  .top-in { gap: 12px; }
+  .top-cta svg { display: none; }
+  .btn.lg { padding-inline: 12px; font-size: 15px; }
 }

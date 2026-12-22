@@ -47,9 +47,9 @@
       </a>
       <button class="btn ghost lg" type="button" data-copy="stayhypedornun"><svg><use href="#i-discord"/></svg><span>Get a key: DM stayhypedornun</span></button>
     </div>
-    <p class="facts">Windows 10 and 11 <i></i> Runs as administrator <i></i> Updates itself</p>
+    <p class="facts"><span>Windows 10 and 11</span> <span>Runs as administrator</span> <span>Updates itself</span></p>
     <figure class="shot hero-shot">
-      <picture><source media="(max-width: 560px)" srcset="img/dashboard-m.png"><img src="img/dashboard.png" width="1180" height="780" alt="The Hype Tweaks dashboard: optimization score of 59 percent with an Optimize Now button, and live CPU, GPU, memory and ping."></picture>
+      <picture><source media="(max-width: 560px)" srcset="img/dashboard-m.png"><img src="img/dashboard.png" width="1180" height="780" alt="The Hype Tweaks dashboard: the optimization score with an Optimize Now button, and live CPU, GPU, memory and ping."></picture>
     </figure>
   </section>
 
@@ -62,7 +62,7 @@
           <li><svg><use href="#i-check"/></svg><span><b>Undo on every tweak.</b> Any tweak you turn on can be undone on its own, right next to the switch.</span></li>
           <li><svg><use href="#i-check"/></svg><span><b>Revert everything</b> from the Dashboard in one click.</span></li>
           <li><svg><use href="#i-check"/></svg><span><b>Restore point first.</b> Make a Windows restore point before you start, or let it make one daily.</span></li>
-          <li><svg><use href="#i-check"/></svg><span><b>History</b> lists every change made on your PC, and undoes any of them from there.</span></li>
+          <li><svg><use href="#i-check"/></svg><span><b>History</b> lists every change made on your PC, and lets you undo tweaks from there.</span></li>
         </ul>
       </div>
       <figure class="shot"><picture><source media="(max-width: 560px)" srcset="img/network-m.png"><img src="img/network.png" width="1180" height="780" loading="lazy" alt="The Network and Wi-Fi page: each tweak explains itself in one line, has a Recommended tag where it fits, and an Undo button next to its switch."></picture></figure>
@@ -102,7 +102,7 @@
 
   <section id="inside" class="band inside-sec">
     <div class="wrap">
-      <h2>139 tweaks on 42 pages, in one app.</h2>
+      <h2>139 tweaks on 42 pages,<br>in one app.</h2>
       <p class="sub">Ten sections on the left, their pages as tabs across the top.</p>
       <div class="inside">
         <div><h3>Overview</h3><p>Dashboard, Recommended, Game Profiles, Monitor, Benchmark</p></div>
@@ -158,13 +158,16 @@
 
 <script>
 // key buttons copy the Discord username, since keys come by DM
-document.querySelectorAll('[data-copy]').forEach(b => b.addEventListener('click', () => {
+document.querySelectorAll('[data-copy]').forEach(b => {
   const t = b.querySelector('span'), old = t.textContent;
-  navigator.clipboard.writeText(b.dataset.copy).then(() => {
-    t.textContent = 'Copied. DM it on Discord';
-    setTimeout(() => { t.textContent = old; }, 2500);
-  }, () => {});
-}));
+  let timer;
+  const say = m => { t.textContent = m; clearTimeout(timer); timer = setTimeout(() => { t.textContent = old; }, 2500); };
+  t.setAttribute('aria-live', 'polite');
+  b.addEventListener('click', () => {
+    if (!navigator.clipboard) return say('Add ' + b.dataset.copy);
+    navigator.clipboard.writeText(b.dataset.copy).then(() => say('Copied. DM it on Discord'), () => say('Add ' + b.dataset.copy));
+  });
+});
 // show the real latest version and file size on the download button
 fetch('https://api.github.com/repos/stayhypedordie/HypeTweaks/releases/latest')
   .then(r => r.ok ? r.json() : null)
