@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.41'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.42'                          # bump for each release; the GitHub release tag must be v<this>
 $WinBuild   = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber   # not OSVersion: Windows tells the .exe it is an old version (no Windows 10/11 entry in its manifest)
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DataDir    = Join-Path $env:ProgramData $AppName
@@ -1399,7 +1399,8 @@ function ConvertTo-LicenseText([string]$Key) {
 }
 function Format-LicenseKey([string]$Canon) { if ($Canon -match '^hypetweaks-(\d{6})(\d{6})(\d{6})(\d{6})$') { "hypetweaks-$($Matches[1])-$($Matches[2])-$($Matches[3])-$($Matches[4])" } else { $Canon } }
 
-# New keys are 24 random digits: the keygen lists each one in the signed policy as {h: first 32 hex of its sha256, type, made, end}.
+# New keys are 24 random digits: the keygen lists each one in the signed policy as {h: first 32 hex of its sha256, type, made, end, wait}.
+# wait: the time (end - made) starts when the key is first used, not when it was made.
 # Old keys: "HT-" + base64url(type [1] + expiry unix seconds [4] + nonce [4] + ECDSA P-256 signature [64]).
 # Returns @{ Type; Expires (UTC, after policy; MaxValue lifetime, MinValue revoked); Revoked; Id; Canon; LockHash }, or $null if forged/garbled/unknown.
 function Test-LicenseKey([string]$Key) {
@@ -1410,6 +1411,7 @@ function Test-LicenseKey([string]$Key) {
             $id = $lockHash.Substring(0, 12); $e = $Policy.keys.$id
             if (-not $e -or $e.h -ne $lockHash.Substring(0, 32) -or -not $Tiers.Contains([string]$e.type)) { return $null }
             $type = [string]$e.type; $created = [long]$e.made; $base = [long]$e.end
+            if ($e.wait) { $first = Get-FirstUse $lockHash; $waiting = -not $first; $len = $base - $created; if ($waiting) { $first = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() } elseif ($first -lt 0) { $first = $created }; $created = $first; $base = $first + $len }
         } else {
             [byte[]]$b = [Convert]::FromBase64String($canon.Substring(3).Replace('-', '+').Replace('_', '/'))
             if ($b.Length -ne 73 -or $b[0] -lt 1 -or $b[0] -gt $Tiers.Count) { return $null }
@@ -1420,7 +1422,7 @@ function Test-LicenseKey([string]$Key) {
         }
         $end = if ($type -eq 'Lifetime') { if ($Policy.adj.$id.revoked) { -1 } else { [long]::MaxValue } }
                else { $e = Get-KeyEnd $created $base $id $Policy ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()); if ($e -ge 0) { $e + (Get-Bonus $lockHash) } else { $e } }
-        @{ Type = $type; Id = $id; Revoked = $end -lt 0; Canon = $canon; LockHash = $lockHash
+        @{ Type = $type; Id = $id; Revoked = $end -lt 0; Canon = $canon; LockHash = $lockHash; Waiting = [bool]$waiting
            Expires = $(if ($end -lt 0) { [DateTime]::MinValue } elseif ($end -eq [long]::MaxValue) { [DateTime]::MaxValue } else { [DateTimeOffset]::FromUnixTimeSeconds($end).UtcDateTime }) }
     } catch { $null }
 }
@@ -1432,7 +1434,7 @@ $LockPublicKey = 'RUNTMSAAAABQKOyDSm7sU/hfZ/6xFf1XeXldVACgXV9yNKJZzg8Y8G81UNKtdE
 $LockEc        = New-Object Security.Cryptography.ECDsaCng ([Security.Cryptography.CngKey]::Import([Convert]::FromBase64String($LockPublicKey), [Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob))
 $LockFile      = Join-Path $DataDir 'lock.json'   # last signed "ok" for this key and PC: lets the app start offline for 14 days
 $LockMessages  = @{
-    taken   = 'This key is already in use on another PC. Each key works on one PC only. If you changed PCs, ask the seller to move your key.'
+    taken   = 'This key is already in use on another PC. Each key works on one PC only. If you changed PCs, open Hype Tweaks on the old one and press "Move to another PC" in Settings, or ask the seller. If you just did that, wait a minute and try again.'
     unknown = 'This key is not activated on the server yet. Ask the seller to check it.'
     offline = 'Could not reach the activation server. Connect to the internet and try again (needed once per PC, then every 2 weeks).'
 }
@@ -1500,6 +1502,15 @@ function Read-Bonus([string]$Json, [string]$Hash) {   # extra seconds for this k
     0
 }
 function Get-Bonus([string]$Hash) { if (Test-Path $BonusFile) { Read-Bonus (Get-Content $BonusFile -Raw) $Hash } else { 0 } }
+# When this key was first used (unix s, signed by the server with the PC lock). 0 = not used on this PC yet, -1 = used, but the saved reply does not say when.
+function Get-FirstUse([string]$Hash) {
+    try {
+        $r = Get-Content $LockFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        if ($r.h -ne $Hash -or $r.pc -ne (Get-PcId)) { return 0 }
+        if ($r.first -and (Test-LockSig "first|$($r.h)|$($r.pc)|$([long]$r.first)|$([long]$r.t)" $r.fsig)) { return [long]$r.first }
+        -1
+    } catch { 0 }
+}
 $TrialWork = {
     param($o)
     try {
@@ -4857,7 +4868,7 @@ $Xaml = @'
               <TextBlock x:Name="LicPc" Style="{StaticResource Small}" Margin="0,0,0,14" FontFamily="Cascadia Mono, Consolas" FontSize="11.5"/>
               <ProgressBar x:Name="LicBar" Style="{StaticResource Bar}"/>
             </StackPanel>
-            <StackPanel Grid.Column="2" Margin="20,0,0,0" VerticalAlignment="Top"><Button x:Name="BtnChangeKey" Content="Change key" Style="{StaticResource Ghost}" Margin="0,0,0,8"/><Button x:Name="BtnLogout" Content="Log out" Style="{StaticResource Danger}" Margin="0"/></StackPanel>
+            <StackPanel Grid.Column="2" Margin="20,0,0,0" VerticalAlignment="Top"><Button x:Name="BtnChangeKey" Content="Change key" Style="{StaticResource Ghost}" Margin="0,0,0,8"/><Button x:Name="BtnMoveKey" Content="Move to another PC" Style="{StaticResource Ghost}" Margin="0,0,0,8" ToolTip="Frees your key from this PC so it works on your new one. You can do this once a week."/><Button x:Name="BtnLogout" Content="Log out" Style="{StaticResource Danger}" Margin="0"/></StackPanel>
           </Grid></Border>
           <Border x:Name="InviteCard" Style="{StaticResource Card}"><Grid>
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -6972,12 +6983,11 @@ function New-KeyWindow([string]$Note, [string]$CancelText) {
             if (-not $l) { $KeyUi.StateIcon.Text = [char]0xE783; $KeyUi.StateIcon.Foreground = '#FF7A8F'; $KeyUi.TxtState.Text = 'This key was not found. Check every digit and that you are online. If it was just made, check that the keygen says it is live.'; return }
             if ($l.Expires -le [DateTime]::UtcNow) { return }   # revoked or expired: Update-KeyWindow already says so
         }
-        $late = $l.Expires -le [DateTime]::UtcNow   # just ran out: only days from a friend's invite can still save it
         $KeyUi.TxtState.Text = 'Activating on this PC...'; $KeyUi.StateIcon.Text = [char]0xE895; $KeyUi.StateIcon.Foreground = '#9A9AA2'
         $KeyWin.Dispatcher.Invoke([Action] {}, 'Render')   # show "Activating" before the network call
         $script:AppUser = $KeyUi.TxtUser.Text.Trim()   # sent with the activation, so the keygen shows it
         $st = Invoke-LockCheck $l
-        if ($late -and (Test-LicenseKey $l.Canon).Expires -le [DateTime]::UtcNow) { Update-KeyWindow; return }
+        if ((Test-LicenseKey $l.Canon).Expires -le [DateTime]::UtcNow) { Update-KeyWindow; return }   # the reply can add invite days, or say the key was used before and ran out
         if ($st -eq 'ok') { $KeyWin.DialogResult = $true; return }
         $KeyUi.StateIcon.Text = [char]0xE783; $KeyUi.StateIcon.Foreground = '#FF7A8F'; $KeyUi.TxtState.Text = $LockMessages[$st]
     })
@@ -7006,6 +7016,7 @@ function Update-KeyWindow {
          elseif ($l.Revoked) { 'E711', '#FF7A8F', 'This key has been revoked.' }
          elseif (-not $ok) { 'E916', '#FFB648', "This $($l.Type.ToLower()) key expired on $($l.Expires.ToLocalTime().ToString('f')).$(if ($late) { ' Did a friend use your invite code? Press Log in to get the extra days.' })" }
          elseif ($l.Type -eq 'Lifetime') { 'E73E', $Tiers.Lifetime[0], 'Lifetime key. It never expires.' }
+         elseif ($l.Waiting) { 'E73E', $Tiers[$l.Type][0], "$($l.Type) key: $(Format-TimeLeft ($l.Expires - [DateTime]::UtcNow.AddSeconds(-2))). The time starts when you log in." }
          else { 'E73E', $Tiers[$l.Type][0], "$($l.Type) key: $(Format-TimeLeft ($l.Expires - [DateTime]::UtcNow)) left." }
     $KeyUi.StateIcon.Text = [char][Convert]::ToInt32($s[0], 16); $KeyUi.StateIcon.Foreground = $s[1]; $KeyUi.TxtState.Text = $s[2]
     $KeyUi.BtnActivate.IsEnabled = $name.Length -ge 2 -and ([bool]$ok -or [bool]$late -or (-not $l -and "$(ConvertTo-LicenseText $txt)".StartsWith('hypetweaks-')))   # not found yet: Activate checks online again
@@ -7024,7 +7035,7 @@ function Request-License([string]$Note, [string]$CancelText = 'Quit') {
     $true
 }
 function Show-License {
-    $ui.InviteCard.Visibility = if ($License.Canon -and $LockOn) { 'Visible' } else { 'Collapsed' }
+    $ui.InviteCard.Visibility = if ($License.Canon -and $LockOn) { 'Visible' } else { 'Collapsed' }; $ui.BtnMoveKey.Visibility = $ui.InviteCard.Visibility
     if ($License.Type -eq 'Trial') {
         $c = '#FF4A62'; $ui.LicPc.Text = "This PC: $(Format-PcId (Get-PcId))"; $ui.TxtAcct.Text = 'You are trying Hype Tweaks. Enter a key to keep it.'
         $ui.LicIcon.Text = [string][char]0xE8BF; $ui.LicType.Text = 'FREE TRIAL'; foreach ($e in $ui.LicIcon, $ui.LicType, $ui.LicBar) { $e.Foreground = $c }
@@ -11298,6 +11309,16 @@ $ui.BtnInvite.Add_Click({
         Set-Status "Invite code $($r.code) copied. Send it to a friend."
     }
 })
+# The key leaves this PC: forget it here too, or the next online check would lock it to this PC again
+function Complete-Move {
+    $LiveTimer.Stop(); $script:License = $null   # both timers check the license: they would ask for a key twice, or take the key back
+    Remove-Item $LicenseFile, $LockFile, $BonusFile -ErrorAction SilentlyContinue
+    if (Request-License 'Your key is free. Log in with it on your other PC. It locks to the first PC that uses it.') { $LiveTimer.Start(); Show-Settings } else { $Window.Close() }
+}
+$ui.BtnMoveKey.Add_Click({
+    if ((Show-Dialog 'Move your key to another PC?' "Hype Tweaks stops working on this PC, and your key locks to the next PC you log in on. You can do this once a week. Your time keeps running, and your tweaks here stay as they are.`n`nSave your key first:`n$(Format-LicenseKey $License.Canon)" @('Move key', 'Cancel') 'warn') -ne 'Move key') { return }
+    Invoke-Server '/move' @{} { param($r) Complete-Move }
+})
 $ui.BtnInviteUse.Add_Click({
     if ((Show-Dialog 'Enter a friend''s invite code' 'Type the 8 letters and numbers your friend sent you.' @('Use code', 'Cancel') 'question' '') -ne 'Use code' -or -not "$DialogInput".Trim()) { return }
     Invoke-Server '/invite/use' @{ code = "$DialogInput".Trim() } { param($r) Set-Status "Done. You and your friend both get $($r.days) extra days."; Update-LicenseOnline }
@@ -13091,13 +13112,29 @@ if ($SelfTest) {
     [void](Save-LockReply ($br | ConvertTo-Json) $License); $License = Test-LicenseKey $nk; if ((Get-LicenseProblem) -or [math]::Abs(($License.Expires - [DateTime]::UtcNow).TotalDays - 3) -gt 0.01) { throw 'invite days not added' }
     [void](Save-LockReply (& $mk 'ok' $pcid) $License); if ((Get-Bonus $nh) -ne 259200) { throw 'invite days lost when the server had none to send' }
     $script:Policy.adj = [pscustomobject]@{ $nh.Substring(0, 12) = [pscustomobject]@{ revoked = $true } }; if (-not (Test-LicenseKey $nk).Revoked) { throw 'invite days revived a revoked key' }
+    # a key that waits for its first use: full time while unused, then counted from the signed first use, never from an unsigned one
+    Remove-Item $LockFile, $BonusFile -ErrorAction SilentlyContinue
+    $script:Policy = [pscustomobject]@{ serial = 1; events = @(); adj = [pscustomobject]@{}; keys = [pscustomobject]@{ $nh.Substring(0, 12) = [pscustomobject]@{ h = $nh.Substring(0, 32); type = 'Month'; made = $u - 9000000; end = $u - 9000000 + 2592000; wait = $true } } }
+    $wd = { [math]::Round(((Test-LicenseKey $nk).Expires - [DateTime]::UtcNow).TotalDays, 1) }
+    $fr = { param($f) @{ h = $nh; pc = $pcid; status = 'ok'; t = $u; sig = (& $sg "$nh|$pcid|ok|$u"); first = $f; fsig = (& $sg "first|$nh|$pcid|$f|$u") } | ConvertTo-Json }
+    if ((& $wd) -ne 30 -or -not (Test-LicenseKey $nk).Waiting) { throw "unused key: $(& $wd) days" }
+    $License = Test-LicenseKey $nk; if ((Save-LockReply (& $fr ($u - 864000)) $License) -ne 'ok' -or (& $wd) -ne 20 -or (Test-LicenseKey $nk).Waiting) { throw "used 10 days ago: $(& $wd) days" }
+    $script:Policy.events = @([pscustomobject]@{ t = $u - 5000000; kind = 'all'; secs = 864000 }, [pscustomobject]@{ t = $u - 100; kind = 'all'; secs = 86400 }); if ((& $wd) -ne 21) { throw "time for everyone before the first use: $(& $wd) days" }; $script:Policy.events = @()
+    [void](Save-LockReply (& $fr ($u - 2600000)) $License); $License = Test-LicenseKey $nk; if ((Get-LicenseProblem) -notmatch 'month key expired') { throw 'a used up key still runs' }
+    [void](Save-LockReply ((& $fr ($u - 2600000)) -replace "$($u - 2600000)", "$($u - 5)") $License); if ((& $wd) -gt 0) { throw 'a changed first use was believed' }
     $script:Policy = $savedPol; $License = $null
     $tr = { param($end, $p = $pcid) @{ pc = $p; end = $end; t = $u; sig = (& $sg "trial|$p|$end|$u") } | ConvertTo-Json }
     if ((Start-Trial (& $tr ($u + 86400))) -or $License.Type -ne 'Trial' -or (Get-LicenseProblem) -or -not (Test-Path $TrialFile)) { throw 'trial does not start' }
-    Show-License; if ($ui.LicType.Text -ne 'FREE TRIAL' -or $ui.InviteCard.Visibility -ne 'Collapsed') { throw 'trial not shown' }
+    Show-License; if ($ui.LicType.Text -ne 'FREE TRIAL' -or $ui.InviteCard.Visibility -ne 'Collapsed' -or $ui.BtnMoveKey.Visibility -ne 'Collapsed') { throw 'trial not shown' }
     $License = $null; if ((Start-Trial (& $tr ($u - 5))) -notmatch 'is over' -or $License) { throw 'an old trial runs' }
     if ((Start-Trial ((& $tr ($u - 5)) -replace "$($u - 5)", "$($u + 86400)")) -notmatch 'internet' -or (Read-Trial (& $tr ($u + 99) 'AAAAAAAAAAAAAAAA')) -or (Start-Trial '{"no":"Off."}') -ne 'Off.' -or $License) { throw 'a changed trial runs' }
     Remove-Item $BonusFile, $TrialFile -ErrorAction SilentlyContinue; $BonusFile = $bf0; $TrialFile = $tf0; $LicenseFile = $lf1; $script:ClockBehind = 0
+    # moving the key away: this PC forgets it before it asks for a new one, so no timer can lock it here again
+    $lf2 = $LicenseFile; $bf2 = $BonusFile; $LicenseFile = Join-Path $env:TEMP "ht-move-key-$PID"; $BonusFile = Join-Path $env:TEMP "ht-move-bonus-$PID"; foreach ($f in $LicenseFile, $BonusFile, $LockFile) { Set-Content $f 'x' }
+    $License = @{ Canon = $nk; Type = 'Week' }
+    & { function Request-License { $script:MoveSeen = "$([bool]$script:License)|$(@($LicenseFile, $BonusFile, $LockFile | Where-Object { Test-Path $_ }).Count)|$($LiveTimer.IsEnabled)"; $true }; function Show-Settings { }; Complete-Move }
+    $LiveTimer.Stop(); if ($script:MoveSeen -ne 'False|0|False') { throw "key move: $($script:MoveSeen)" }
+    $LicenseFile = $lf2; $BonusFile = $bf2; $License = $null
     # leaderboard
     if ((Get-BoardGpu 'NVIDIA GeForce RTX 4070 Ti') -ne 'RTX 4070 Ti' -or (Get-BoardGpu 'AMD Radeon(TM) RX 7800 XT') -ne 'Radeon RX 7800 XT' -or (Get-BoardGpu 'Intel(R) Arc(TM) A770 Graphics') -ne 'Arc A770' -or (Get-BoardGpu 'Intel(R) Graphics') -ne 'Integrated graphics') { throw "board gpu: $(Get-BoardGpu 'Intel(R) Arc(TM) A770 Graphics')" }
     $full = [pscustomobject]@{ LatAvg = 1.1; Cpu = 80; CpuN = 500; Mem = 60; DiskR = 5000; DiskW = 4000; Ping = 15; Jitter = 2 }; if ((Get-BoardRun $full).Count -ne 8 -or (Get-BoardRun ([pscustomobject]@{ Cpu = 80 })) -or (Get-BenchTotal $full) -ne 1000) { throw 'board run' }
@@ -13623,7 +13660,7 @@ if (-not $ScreenshotDir) {
     if ($note -and (Test-Path $TrialFile)) { $t = Start-Trial; if (-not $t) { $note = $null } elseif (-not (Test-Path $LicenseFile)) { $note = $t } }
     if (-not $note -and $License.Type -ne 'Trial' -and -not (Test-LockProof $License)) {   # no recent proof that this key belongs to this PC: ask the server
         $st = Invoke-LockCheck $License
-        if ($st -ne 'ok') { $note = $LockMessages[$st] }
+        if ($st -ne 'ok') { $note = $LockMessages[$st] } else { $License = Test-LicenseKey $License.Canon; $note = Get-LicenseProblem }   # the reply says when the key was first used
     }
     if (-not $note -and $License.Type -ne 'Trial' -and -not $AppUser) { $note = 'Log in once more: enter your Discord username with your key.' }
     if ($note -and -not (Request-License $note)) { exit }
