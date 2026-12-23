@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.45'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.46'                          # bump for each release; the GitHub release tag must be v<this>
 $WinBuild   = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber   # not OSVersion: Windows tells the .exe it is an old version (no Windows 10/11 entry in its manifest)
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DiscordUrl = 'https://discord.gg/DPeFnvBUHM'
@@ -3335,6 +3335,7 @@ $Xaml = @'
       <RadioButton x:Name="NavKeys" Style="{StaticResource Nav}" Tag="&#xE765;" Content="Keyboard"/>
       <RadioButton x:Name="NavPad" Style="{StaticResource Nav}" Tag="&#xE7FC;" Content="Controller"/>
       <RadioButton x:Name="NavMacro" Style="{StaticResource Nav}" Tag="&#xE8B0;" Content="Macros"/>
+      <RadioButton x:Name="NavRgb" Style="{StaticResource Nav}" Tag="&#xEA80;" Content="RGB Lighting"/>
       <TextBlock Tag="SYSTEM" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
       <RadioButton x:Name="NavNet" Style="{StaticResource Nav}" Tag="&#xE968;" Content="Network &amp; Wi-Fi"/>
       <RadioButton x:Name="NavPriv" Style="{StaticResource Nav}" Tag="&#xE72E;" Content="Privacy &amp; Bloat"/>
@@ -3941,11 +3942,48 @@ $Xaml = @'
       <ScrollViewer x:Name="PageProfiles" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
         <StackPanel Margin="32,24,32,28">
           <TextBlock Text="Game Profiles" Style="{StaticResource H1}"/>
-          <TextBlock Text="One click sets your Ethernet and Wi-Fi drivers, NVIDIA graphics driver and Windows game settings for how you play. Switching undoes what the last profile changed, and every change is backed up." Style="{StaticResource Sub}" Margin="0,4,0,8"/>
+          <TextBlock Text="Open your game to change its own settings one by one, or pick how you play and one click sets Windows, your network and your NVIDIA driver. Every change can be undone." Style="{StaticResource Sub}" Margin="0,4,0,8"/>
           <TextBlock x:Name="TxtProfHw" Style="{StaticResource Small}" Margin="0,0,0,14"/>
+          <TextBlock Text="YOUR GAME" Style="{StaticResource Label}" Margin="2,0,0,8"/>
+          <UniformGrid x:Name="ProfGames" Columns="3" Margin="-5,0"/>
+          <TextBlock Text="HOW YOU PLAY" Style="{StaticResource Label}" Margin="2,10,0,8"/>
           <StackPanel x:Name="ProfileList"/>
           <Border Style="{StaticResource Card}" Background="#121214" BorderBrush="#2A2A2F"><TextBlock Style="{StaticResource Small}" Foreground="#C9C9CF"
-            Text="Each setting a profile uses also has its own switch on the Network, FPS &amp; Performance and Display pages, so you can fine-tune after picking a profile. Settings your PC has no hardware for (for example Wi-Fi on a desktop) are skipped."/></Border>
+            Text="Click a profile to see and switch every tweak in it. Tweaks your PC has no hardware for (for example Wi-Fi on a desktop) are skipped."/></Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- ONE GAME OR PROFILE (opened from Game Profiles) -->
+      <ScrollViewer x:Name="PageProf" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,24,32,28">
+          <Grid Margin="0,0,0,14"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,16,0"><TextBlock x:Name="TxtProfName" Style="{StaticResource H1}" TextTrimming="CharacterEllipsis"/><TextBlock x:Name="TxtProfSub" Style="{StaticResource Sub}"/></StackPanel>
+            <Button x:Name="BtnProfBack" Grid.Column="1" Content="Back to Game Profiles" Style="{StaticResource Ghost}" VerticalAlignment="Center" Margin="0"/></Grid>
+          <StackPanel x:Name="ProfBody"/>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- RGB -->
+      <ScrollViewer x:Name="PageRgb" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,24,32,28">
+          <TextBlock Text="RGB Lighting" Style="{StaticResource H1}"/>
+          <TextBlock Text="One color or effect for your keyboard, mouse, headset and everything else that lights up." Style="{StaticResource Sub}" Margin="0,4,0,14"/>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <TextBlock Text="Color" FontWeight="SemiBold" Margin="0,0,0,8"/><WrapPanel x:Name="RgbColors"/>
+            <StackPanel Orientation="Horizontal"><Border x:Name="RgbSample" Width="34" Height="34" CornerRadius="8" BorderThickness="1" BorderBrush="#34343A" Margin="0,0,8,0"/><TextBox x:Name="TxtRgbHex" Width="100" Margin="0,0,8,0" MaxLength="7"/><Button x:Name="BtnRgbHex" Content="Use code" Style="{StaticResource Ghost}"/><Button x:Name="BtnRgbPick" Content="Pick a color" Style="{StaticResource Ghost}" Margin="0"/></StackPanel>
+            <TextBlock Text="Effect" FontWeight="SemiBold" Margin="0,16,0,8"/><WrapPanel x:Name="RgbEffects"/>
+            <TextBlock x:Name="TxtRgbBright" Style="{StaticResource Small}" Margin="0,14,0,4"/><Slider x:Name="SlRgbBright" Minimum="0" Maximum="100" SmallChange="1" LargeChange="10"/>
+            <TextBlock x:Name="TxtRgbSpeed" Style="{StaticResource Small}" Margin="0,8,0,4"/><Slider x:Name="SlRgbSpeed" Minimum="0" Maximum="100" SmallChange="1" LargeChange="10"/>
+            <WrapPanel Margin="0,16,0,0"><Button x:Name="BtnRgbApply" Content="Apply" Style="{StaticResource Btn}"/><Button x:Name="BtnRgbOff" Content="Lights off" Style="{StaticResource Ghost}"/><Button x:Name="BtnRgbUndo" Content="Put my old lighting back" Style="{StaticResource Ghost}" IsEnabled="False" Margin="0"/></WrapPanel>
+          </StackPanel></Border>
+          <Grid><TextBlock Text="Your devices" Style="{StaticResource H2}"/><Button x:Name="BtnRgbScan" Content="Search again" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
+          <ProgressBar x:Name="RgbBusy" Style="{StaticResource Bar}" IsIndeterminate="True" Height="3" Margin="0,0,0,8" Visibility="Collapsed"/>
+          <StackPanel x:Name="RgbDevices"/>
+          <Border Style="{StaticResource Card}"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,16,0"><TextBlock Text="More devices with OpenRGB" FontWeight="SemiBold"/><TextBlock x:Name="TxtOpenRgb" Style="{StaticResource Small}" Foreground="#C9C9CF" Margin="0,2,0,2"/>
+              <TextBlock Style="{StaticResource Small}" Text="Works with most Logitech, Razer, Corsair, SteelSeries, ASUS and MSI devices, also memory and graphics cards. Close the maker's own lighting app first, or the two keep changing each other's colors. If a game's anti-cheat complains, close OpenRGB while you play."/></StackPanel>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center"><Button x:Name="BtnOpenRgb" Content="Start OpenRGB" Style="{StaticResource Ghost}" Margin="0" Visibility="Collapsed"/><ContentControl x:Name="OpenRgbGet" Focusable="False"/></StackPanel>
+          </Grid></Border>
         </StackPanel>
       </ScrollViewer>
 
@@ -5809,8 +5847,29 @@ Blue screens, sudden power-offs, driver, hardware and drive errors, and crashed 
 Copy report	Copiar informe	Copiar relatório
 Copies the list as text, for asking help. Your user name and PC name are left out.	Copia la lista como texto para pedir ayuda. Sin tu nombre de usuario ni el del PC.	Copia a lista como texto para pedir ajuda. Sem seu nome de usuário nem o do PC.
 Read from Windows' own logs on this PC; nothing is sent. A record says what stopped, not always why, so take a cause as the best place to start. Blue screens and power-offs are dated when Windows started again.	Leído de los registros de Windows en este PC; no se envía nada. Un registro dice qué se paró, no siempre por qué, así que toma la causa como punto de partida. Las pantallas azules y apagones llevan la fecha en que Windows volvió a arrancar.	Lido dos logs do Windows neste PC; nada é enviado. Um registro diz o que parou, nem sempre por quê, então use a causa como ponto de partida. Telas azuis e desligamentos têm a data em que o Windows iniciou de novo.
-One click sets your Ethernet and Wi-Fi drivers, NVIDIA graphics driver and Windows game settings for how you play. Switching undoes what the last profile changed, and every change is backed up.	Un clic ajusta tus drivers de Ethernet y Wi-Fi, el driver NVIDIA y los ajustes de juego de Windows a tu forma de jugar. Al cambiar se deshace el perfil anterior, y todo se respalda.	Um clique ajusta seus drivers de Ethernet e Wi-Fi, o driver NVIDIA e os ajustes de jogo do Windows ao seu jeito de jogar. Ao trocar, o perfil anterior é desfeito, e tudo tem backup.
-Each setting a profile uses also has its own switch on the Network, FPS & Performance and Display pages, so you can fine-tune after picking a profile. Settings your PC has no hardware for (for example Wi-Fi on a desktop) are skipped.	Cada ajuste de un perfil también tiene su interruptor en las páginas Red, FPS y Pantalla, para afinar después. Lo que tu PC no tiene (por ejemplo Wi-Fi en un sobremesa) se salta.	Cada ajuste de um perfil também tem seu botão nas páginas Rede, FPS e Tela, para refinar depois. O que seu PC não tem (por exemplo Wi-Fi em um desktop) é pulado.
+Open your game to change its own settings one by one, or pick how you play and one click sets Windows, your network and your NVIDIA driver. Every change can be undone.	Abre tu juego para cambiar sus propios ajustes uno a uno, o elige cómo juegas y un clic ajusta Windows, tu red y tu driver NVIDIA. Todo se puede deshacer.	Abra seu jogo para mudar os ajustes dele um por um, ou escolha como você joga e um clique ajusta o Windows, sua rede e seu driver NVIDIA. Tudo pode ser desfeito.
+Click a profile to see and switch every tweak in it. Tweaks your PC has no hardware for (for example Wi-Fi on a desktop) are skipped.	Haz clic en un perfil para ver y cambiar cada ajuste. Lo que tu PC no tiene (por ejemplo Wi-Fi en un sobremesa) se salta.	Clique em um perfil para ver e mudar cada ajuste. O que seu PC não tem (por exemplo Wi-Fi em um desktop) é pulado.
+RGB Lighting	Luces RGB	Iluminação RGB
+One color or effect for your keyboard, mouse, headset and everything else that lights up.	Un color o efecto para tu teclado, ratón, auriculares y todo lo que tenga luces.	Uma cor ou efeito para teclado, mouse, headset e tudo que tiver luz.
+Effect	Efecto	Efeito
+Lights off	Apagar luces	Apagar luzes
+Put my old lighting back	Volver a mis luces de antes	Voltar à minha iluminação de antes
+Your devices	Tus dispositivos	Seus dispositivos
+Search again	Buscar otra vez	Procurar de novo
+More devices with OpenRGB	Más dispositivos con OpenRGB	Mais dispositivos com OpenRGB
+Start OpenRGB	Abrir OpenRGB	Abrir OpenRGB
+Works with most Logitech, Razer, Corsair, SteelSeries, ASUS and MSI devices, also memory and graphics cards. Close the maker's own lighting app first, or the two keep changing each other's colors. If a game's anti-cheat complains, close OpenRGB while you play.	Funciona con la mayoría de dispositivos Logitech, Razer, Corsair, SteelSeries, ASUS y MSI, también memorias y gráficas. Cierra antes la app de luces del fabricante, o las dos se cambiarán los colores. Si el anti-cheat de un juego se queja, cierra OpenRGB mientras juegas.	Funciona com a maioria dos dispositivos Logitech, Razer, Corsair, SteelSeries, ASUS e MSI, e também com memórias e placas de vídeo. Feche antes o app de luzes do fabricante, ou os dois vão trocar as cores um do outro. Se o anti-cheat de um jogo reclamar, feche o OpenRGB enquanto joga.
+Back to Game Profiles	Volver a Perfiles de juego	Voltar aos Perfis de jogo
+YOUR GAME	TU JUEGO	SEU JOGO
+HOW YOU PLAY	CÓMO JUEGAS	COMO VOCÊ JOGA
+Solid	Fijo	Fixo
+Breathing	Respiración	Respiração
+Rainbow	Arcoíris	Arco-íris
+Wave	Ola	Onda
+Max FPS	Máximos FPS	Máximo de FPS
+Best looking	Mejor imagen	Melhor imagem
+Windows tweaks	Ajustes de Windows	Ajustes do Windows
+Turn all on	Activar todo	Ativar tudo
 Change your screen's colors and resolution and see it live. Every change goes back by itself after 15 seconds unless you click Keep, so you can never get stuck with a bad picture.	Cambia los colores y la resolución de tu pantalla y míralo en vivo. Todo vuelve solo a los 15 segundos si no pulsas Mantener, así que nunca te quedas con una mala imagen.	Mude as cores e a resolução da tela e veja ao vivo. Tudo volta sozinho em 15 segundos se você não clicar em Manter, então nunca fica preso com uma imagem ruim.
 Keep	Mantener	Manter
 Revert	Revertir	Reverter
@@ -8376,6 +8435,7 @@ $AxNames = @{ BtnMin = 'Minimize'; BtnFull = 'Fullscreen'; BtnBell = 'Notificati
     SwAlerts = 'Alerts'; SwHotkeys = 'Hotkeys'; SwDiscord = 'Discord status'; SwFx = 'Animations'; SwIntro = 'Intro animation'
     SlPtr = 'Pointer speed'; SlCps = 'Clicks per second'; SlFkDelay = 'Delay before repeat'; SlFkRate = 'Repeat every'; SlVib = 'Digital vibrance'; SlBright = 'Brightness'; SlContrast = 'Contrast'; SlGamma = 'Gamma'; SlTemp = 'Color temperature'
     SlBoost = 'Volume booster'; SlOcPl = 'Graphics card power limit'; SlDz = 'Deadzone check'; SlRumble = 'Vibration strength'; SlCurve = 'Stick curve'; SlAntiDz = 'Anti-deadzone'; SlOuterDz = 'Outer deadzone'; SlTrigDz = 'Trigger deadzone'; SlTrigCurve = 'Trigger curve' }
+$AxNames.TxtRgbHex = 'Lighting color as a hex code'; $AxNames.SlRgbBright = 'Lighting brightness'; $AxNames.SlRgbSpeed = 'Lighting effect speed'; $AxNames.RgbBusy = 'Search progress'
 $AxNames.MicBar = 'Microphone level'; $AxNames.BigBusy = 'Scan progress'
 $AxNames.SwCross = 'Show the crosshair'; $AxNames.SwCrossGame = 'Show the crosshair only while a game runs'; $AxNames.TxtCrossHex = 'Crosshair color as a hex code'; $AxNames.AimPad = 'Test area'
 $AxNames.SwAwake = 'Keep the PC awake'; $AxNames.SwRecap = 'Weekly recap'; $AxNames.SwFree = 'Free games alert'; $AxNames.SwMicMute = 'Mute the microphone everywhere'; $AxNames.SwDim = 'Dim the other screens while you play'; $AxNames.SlDim = 'Darkness'
@@ -8496,7 +8556,7 @@ foreach ($t in $Tweaks) {
 $script:NicCache = $null; [HT.Native]::NvForget()
 
 # search: matching cards are moved into the results page, and put back in catalogue order when the box is cleared
-$ExtraPages = 'PageSys', 'PageHome', 'PageGame'   # pages without a menu entry
+$ExtraPages = 'PageSys', 'PageHome', 'PageGame', 'PageProf'   # pages without a menu entry
 function Update-Search([string]$Q) {
     $Q = $Q.Trim()
     $ui.TxtSearchHint.Visibility = if ($ui.TxtSearch.Text) { 'Collapsed' } else { 'Visible' }
@@ -8828,6 +8888,7 @@ function Show-Profiles {
     $nics = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object Status -ne 'Not Present')
     $eth = @($nics | Where-Object NdisPhysicalMedium -eq 14 | ForEach-Object InterfaceDescription); $wifi = @($nics | Where-Object NdisPhysicalMedium -eq 9 | ForEach-Object InterfaceDescription)
     $ui.TxtProfHw.Text = "Ethernet: $(if ($eth) { $eth -join ', ' } else { 'none' })   |   Wi-Fi: $(if ($wifi) { $wifi -join ', ' } else { 'none' })   |   Graphics driver: $(if ($NvOk) { 'NVIDIA (driver settings available)' } else { 'not NVIDIA (driver settings skipped)' })"
+    $ui.ProfGames.Children.Clear(); foreach ($n in $GameTune.Keys) { [void]$ui.ProfGames.Children.Add((New-ProfTile $n)) }
     $ui.ProfileList.Children.Clear()
     foreach ($k in @($Profiles.Keys) + 'Default') {
         $p = if ($k -eq 'Default') { @{ Title = 'Windows default'; Tag = 'Undo profiles'; Desc = 'Puts back every setting a profile changed, exactly as it was before Hype Tweaks touched it.' } } else { $Profiles[$k] }
@@ -8837,7 +8898,10 @@ function Show-Profiles {
         $btn.Add_Click({ Invoke-Profile $this.Tag })
         $tags = @($p.Tag); if ($k -eq $cur) { $tags += 'Active' }
         if ($k -eq $(if ($IsLaptop) { 'Laptop' } else { 'Competitive' })) { $tags += 'Best for this PC' }
-        $card = New-Card $p.Title $p.Desc $tags $btn
+        $row = New-Object Windows.Controls.StackPanel; $row.Orientation = 'Horizontal'
+        if ($k -ne 'Default') { $more = New-Pill 'Customize' $false $k { Show-Prof $this.Tag }; $more.Margin = '0,0,8,0'; [void]$row.Children.Add($more) }; [void]$row.Children.Add($btn)
+        $card = New-Card $p.Title $p.Desc $tags $row
+        if ($k -ne 'Default') { $card.Tag = $k; $card.Cursor = 'Hand'; $card.Add_MouseLeftButtonUp({ Show-Prof $this.Tag }) }
         if ($k -eq $cur) { $card.FindName('Strip').Visibility = 'Visible' }
         [void]$ui.ProfileList.Children.Add($card)
     }
@@ -9791,7 +9855,7 @@ $Downloads = [ordered]@{   # category -> name, winget id, logo color, logo lette
     'Media & recording' = @(@('Spotify', '9NCBCSZSJRSB', '#1DB954', 'S', 'msstore'), @('VLC', 'VideoLAN.VLC', '#FF8800', 'V'), @('OBS Studio', 'OBSProject.OBSStudio', '#302E31', 'O'), @('Medal', 'MedalB.V.Medal', '#FFB800', 'M'))
     'Drivers & runtimes' = @(@('NVIDIA App', 'XP8CLZL93F5Z4P', '#76B900', 'N', 'msstore'), @('Visual C++ runtimes', 'Microsoft.VCRedist.2015+.x64', '#68217A', 'C++'),
                              @('DirectX runtime', 'Microsoft.DirectX', '#2F2F2F', 'DX'), @('.NET 10 Desktop', 'Microsoft.DotNet.DesktopRuntime.10', '#512BD4', '.N'), @('.NET 8 (older apps)', 'Microsoft.DotNet.DesktopRuntime.8', '#512BD4', '.N'))
-    'Mice, keyboards & RGB' = @(@('Logitech G HUB', 'Logitech.GHUB', '#00B8FC', 'G'), @('Razer Synapse', 'RazerInc.RazerInstaller.Synapse4', '#44D62C', 'R'), @('SteelSeries GG', 'SteelSeries.GG', '#FF5200', 'SS'), @('Corsair iCUE', 'Corsair.iCUE.5', '#ECE81A', 'iC'))
+    'Mice, keyboards & RGB' = @(@('Logitech G HUB', 'Logitech.GHUB', '#00B8FC', 'G'), @('Razer Synapse', 'RazerInc.RazerInstaller.Synapse4', '#44D62C', 'R'), @('SteelSeries GG', 'SteelSeries.GG', '#FF5200', 'SS'), @('Corsair iCUE', 'Corsair.iCUE.5', '#ECE81A', 'iC'), @('OpenRGB', 'OpenRGB.OpenRGB', '#5A3FD6', 'RGB'))
     'Utilities' = @(@('7-Zip', '7zip.7zip', '#3A3A3A', '7z'), @('Notepad++', 'Notepad++.Notepad++', '#90E59A', 'N+'), @('VS Code', 'Microsoft.VisualStudioCode', '#007ACC', '<>'), @('Parsec', 'Parsec.Parsec', '#7A5CFF', 'P'))
 }
 function Show-Downloads {
@@ -11855,16 +11919,25 @@ $GameCfgs = @(
        Files = { "$Docs\Overwatch\Settings\Settings_v0.ini" }; Set = [ordered]@{ VerticalSyncEnabled = '0'; TripleBufferingEnabled = '0' } }
     @{ Name = 'Minecraft (Java)'; Proc = 'javaw'; Fmt = 'colon'; What = 'V-Sync off'
        Files = { "$env:APPDATA\.minecraft\options.txt" }; Set = [ordered]@{ enableVsync = 'false' } }
+    @{ Name = 'Rainbow Six Siege'; Proc = 'RainbowSix*'; Fmt = 'ini'; What = 'V-Sync off and NVIDIA Reflex on, for every account on this PC'
+       Files = { Get-ChildItem "$Docs\My Games\Rainbow Six - Siege*\*\GameSettings.ini" -ErrorAction SilentlyContinue | ForEach-Object FullName }; Set = [ordered]@{ 'DISPLAY_SETTINGS/VSync' = '0'; 'DISPLAY/NVReflex' = '1' } }
+    @{ Name = 'Roblox'; Proc = 'RobloxPlayerBeta'; Fmt = 'xml'; What = 'FPS limit raised from 60 to 240'
+       Files = { "$env:LOCALAPPDATA\Roblox\GlobalBasicSettings_13.xml" }; Set = [ordered]@{ FramerateCap = '240' } }
 )
 function Get-CfgFiles($C) { @(& $C.Files | Where-Object { $_ -and (Test-Path -LiteralPath $_) }) }
+function Get-CfgRx([string]$Fmt, [string]$Key) {   # three groups: before, value, after
+    $sec = ''; if ($Fmt -eq 'ini' -and $Key -match '^(\w+)/(.+)$') { $Key = $Matches[2]; $sec = "(?<=^\[$($Matches[1])\][ \t]*\r?\n(?:(?!\[)[^\n]*\n)*)" }   # "SECTION/Key": only in that section
+    $ek = [regex]::Escape($Key)
+    switch ($Fmt) {
+        'ini' { "(?m)$sec^([ \t]*$ek[ \t]*=[ \t]*)([^\r\n]*)()" } 'quoted' { "(?m)^([ \t]*`"$ek`"[ \t]+`")([^`"\r\n]*)(`")" } 'ow' { "(?m)^([ \t]*$ek[ \t]*=[ \t]*`")([^`"\r\n]*)(`")" } 'colon' { "(?m)^(${ek}:)([^\r\n]*)()" }
+        'xml' { if ($Key -match '^(\w+)\.([XY])$') { "(<Vector2 name=`"$($Matches[1])`">(?:(?!</Vector2>)[\s\S])*?<$($Matches[2])>)([^<]*)(</)" } else { "(<\w+ name=`"$ek`">)([^<]*)(</)" } }
+    }
+}
+function Get-CfgValue([string]$Text, [string]$Fmt, [string]$Key) { $m = [regex]::Match($Text, (Get-CfgRx $Fmt $Key)); if ($m.Success) { $m.Groups[2].Value } }   # $null when the file does not have it
 function Set-CfgText([string]$Text, $C) {   # returns @(new text, number of keys changed)
     $n = 0
     foreach ($k in $C.Set.Keys) {
-        $v = $C.Set[$k]; $ek = [regex]::Escape($k)
-        $rx = switch ($C.Fmt) { 'ini' { "(?m)^([ \t]*$ek[ \t]*=[ \t]*)[^\r\n]*" } 'quoted' { "(?m)^([ \t]*`"$ek`"[ \t]+`")[^`"\r\n]*(`")" } 'ow' { "(?m)^([ \t]*$ek[ \t]*=[ \t]*`")[^`"\r\n]*(`")" } 'colon' { "(?m)^(${ek}:)[^\r\n]*" } }
-        $rep = if ($C.Fmt -in 'quoted', 'ow') { '${1}' + $v + '${2}' } else { '${1}' + $v }
-        $new = [regex]::Replace($Text, $rx, $rep)
-        if ([regex]::IsMatch($Text, $rx)) { if ($new -cne $Text) { $n++ }; $Text = $new }   # -cne: True to true is a change too
+        $new = [regex]::Replace($Text, (Get-CfgRx $C.Fmt $k), ('${1}' + $C.Set[$k] + '${3}')); if ($new -cne $Text) { $n++ }; $Text = $new   # -cne: True to true is a change too
     }
     @($Text, $n)
 }
@@ -11918,6 +11991,267 @@ function Show-GameCfgs {
     }
     if (-not $found) { [void]$ui.GameCfgList.Children.Add((New-Card 'No supported game settings found' "Supported: $(($GameCfgs | ForEach-Object Name) -join ', '). Start one of them once so it creates its settings file." @() $null)) }
 }
+
+# ---------------------------------------------------------------- game pages: every setting of one game, with a click for each. K = key in the settings file ("SECTION/Key" when the name alone is not
+# unique), C = choices (a value, or several keys at once), Same = keys that get the same value, Also = keys set along with it, Min/Max = a number to type, Flags = Roblox fast flags
+function Get-Levels([string]$Names) { $c = [ordered]@{}; $i = 0; foreach ($n in $Names -split ',') { $c[$n] = "$i"; $i++ }; $c }
+$OnOff = [ordered]@{ Off = 'False'; On = 'True' }; $OnOff01 = [ordered]@{ Off = '0'; On = '1' }; $OnOffLow = [ordered]@{ Off = 'false'; On = 'true' }
+$Epic4 = Get-Levels 'Low,Medium,High,Epic'; $FpsCaps = [ordered]@{ 'No limit' = '0'; '60' = '60'; '120' = '120'; '144' = '144'; '165' = '165'; '240' = '240'; '360' = '360' }
+$R6Custom = @{ 'QUALITY/OverallQualityLevelName' = 'Custom' }
+function Get-R6Low([string]$K, [string]$T, [string]$D, [string]$Names) { @{ T = $T; D = $D; K = "CUSTOM_QUALITY/$K"; C = (Get-Levels $Names); Also = $R6Custom } }
+$GameTune = [ordered]@{
+    'Fortnite' = @{ Match = '^Fortnite'; Profile = 'BattleRoyale'; Color = '#1B3A6B'
+        Groups = [ordered]@{
+            'Frame rate and input delay' = @(
+                @{ T = 'Rendering mode'; D = 'Performance gives by far the most FPS. DirectX 12 is needed for Nanite and Lumen.'; K = 'PreferredFeatureLevel'; C = [ordered]@{ 'Performance' = 'es31'; 'DirectX 11' = [ordered]@{ PreferredFeatureLevel = 'sm5'; PreferredRHI = 'dx11' }; 'DirectX 12' = [ordered]@{ PreferredFeatureLevel = 'sm6'; PreferredRHI = 'dx12' } } }
+                @{ T = 'FPS limit'; D = 'A limit your PC always reaches feels smoother than an FPS that jumps around.'; K = 'FrameRateLimit'; C = $FpsCaps }
+                @{ T = 'FPS limit in the lobby'; D = 'A low limit keeps your PC cool and quiet between matches.'; K = 'FrontendFrameRateLimit'; C = [ordered]@{ '30' = '30'; '60' = '60'; '120' = '120'; '144' = '144'; '240' = '240' } }
+                @{ T = 'V-Sync'; D = 'Adds input delay. Leave it off unless tearing bothers you.'; K = 'bUseVSync'; C = $OnOff }
+                @{ T = 'NVIDIA Reflex'; D = 'Lowers input delay on NVIDIA cards.'; K = 'LatencyTweak2'; C = [ordered]@{ Off = '0'; On = '1'; 'On + Boost' = '2' } }
+                @{ T = 'Display mode'; D = 'Fullscreen has the lowest input delay.'; K = 'FullscreenMode'; Same = 'LastConfirmedFullscreenMode', 'PreferredFullscreenMode'; C = [ordered]@{ 'Fullscreen' = '0'; 'Windowed fullscreen' = '1'; 'Windowed' = '2' } }
+                @{ T = 'Show FPS'; D = 'The game''s own FPS counter.'; K = 'bShowFPS'; C = $OnOff }
+            )
+            'Picture sharpness' = @(
+                @{ T = '3D resolution'; D = 'Lower is blurrier but much faster when your graphics card is the limit.'; K = 'sg.ResolutionQuality'; Same = 'PotentiallyUpscaledResolutionQuality', 'NeverUpscaledResolutionQuality'; C = [ordered]@{ '50%' = '50'; '67%' = '67'; '75%' = '75'; '85%' = '85'; '100%' = '100' } }
+                @{ T = 'Dynamic resolution'; D = 'Lowers the resolution by itself in busy fights. Off keeps the picture steady.'; K = 'bUseDynamicResolution'; C = $OnOff }
+                @{ T = 'Anti-aliasing'; D = 'Smooths edges. Off is sharpest and fastest; DLSS needs an RTX card.'; K = 'FortAntiAliasingMethod'; C = [ordered]@{ Off = 'Disabled'; FXAA = 'FXAA'; TAA = 'TAA'; 'TSR Low' = 'TSRLow'; 'TSR High' = 'TSRHigh'; DLSS = 'DLSS' } }
+                @{ T = 'Motion blur'; D = 'Blurs the picture when you turn. Off makes players easier to see.'; K = 'bMotionBlur'; C = $OnOff }
+            )
+            'Graphics quality' = @(
+                @{ T = 'View distance'; D = 'How far buildings and items are drawn.'; K = 'sg.ViewDistanceQuality'; C = (Get-Levels 'Near,Medium,Far,Epic') }
+                @{ T = 'Shadows'; D = 'The biggest FPS cost. Off also makes dark spots easier to see into.'; K = 'sg.ShadowQuality'; C = (Get-Levels 'Off,Medium,High,Epic') }
+                @{ T = 'Global illumination'; D = 'How light bounces. The two highest levels are Lumen, which is very heavy.'; K = 'sg.GlobalIlluminationQuality'; Same = , 'DesiredGlobalIlluminationQuality'; C = (Get-Levels 'Off,Low,High,Epic') }
+                @{ T = 'Reflections'; D = 'Water and shiny surfaces.'; K = 'sg.ReflectionQuality'; Same = , 'DesiredReflectionQuality'; C = (Get-Levels 'Off,Low,High,Epic') }
+                @{ T = 'Textures'; D = 'Costs video memory more than FPS.'; K = 'sg.TextureQuality'; C = $Epic4 }
+                @{ T = 'Effects'; D = 'Explosions, smoke and water. Low keeps FPS steady in fights.'; K = 'sg.EffectsQuality'; C = $Epic4 }
+                @{ T = 'Post processing'; D = 'Bloom, contrast and glow.'; K = 'sg.PostProcessQuality'; C = $Epic4 }
+                @{ T = 'Foliage'; D = 'Bushes and trees.'; K = 'sg.FoliageQuality'; C = $Epic4 }
+                @{ T = 'Shading'; D = 'Detail of surfaces and materials.'; K = 'sg.ShadingQuality'; C = $Epic4 }
+                @{ T = 'Landscape'; D = 'Detail of the ground.'; K = 'sg.LandscapeQuality'; C = $Epic4 }
+                @{ T = 'Grass'; D = 'Decorative grass only.'; K = 'bShowGrass'; C = $OnOff }
+                @{ T = 'Nanite'; D = 'Very detailed buildings and objects. Heavy, and only works with DirectX 12.'; K = 'bUseNanite'; C = $OnOff }
+                @{ T = 'Ray tracing'; D = 'The heaviest setting there is.'; K = 'bRayTracing'; C = $OnOff }
+            )
+            'Mouse, sound and screen' = @(
+                @{ T = 'Turn off mouse acceleration'; D = 'On = the same hand movement always turns you the same amount.'; K = 'bDisableMouseAcceleration'; C = $OnOff }
+                @{ T = '3D headphones'; D = 'Makes it easier to hear where steps come from. Only with headphones.'; K = 'bUseHeadphoneMode'; C = $OnOff }
+                @{ T = 'Sound quality'; D = 'Low saves a little processor time.'; K = 'AudioQualityLevel'; Same = , 'LastConfirmedAudioQualityLevel'; C = [ordered]@{ Low = '0'; High = '1' } }
+                @{ T = 'Brightness'; D = 'The game''s gamma. 2.2 is normal; higher is brighter.'; K = 'DisplayGamma'; Min = 1.5; Max = 3.5 }
+                @{ T = 'HDR'; D = 'Only for HDR screens.'; K = 'bUseHDRDisplayOutput'; C = $OnOff }
+            )
+        }
+        Presets = [ordered]@{
+            'Max FPS' = [ordered]@{ PreferredFeatureLevel = 'es31'; bUseVSync = 'False'; LatencyTweak2 = '2'; bMotionBlur = 'False'; bUseDynamicResolution = 'False'; FortAntiAliasingMethod = 'Disabled'; 'sg.ViewDistanceQuality' = '0'; 'sg.ShadowQuality' = '0'; 'sg.GlobalIlluminationQuality' = '0'; DesiredGlobalIlluminationQuality = '0'
+                'sg.ReflectionQuality' = '0'; DesiredReflectionQuality = '0'; 'sg.TextureQuality' = '0'; 'sg.EffectsQuality' = '0'; 'sg.PostProcessQuality' = '0'; 'sg.FoliageQuality' = '0'; 'sg.ShadingQuality' = '0'; 'sg.LandscapeQuality' = '0'; bShowGrass = 'False'; bUseNanite = 'False'; bRayTracing = 'False' }
+            'Balanced' = [ordered]@{ bUseVSync = 'False'; LatencyTweak2 = '2'; bMotionBlur = 'False'; bUseDynamicResolution = 'False'; 'sg.ViewDistanceQuality' = '2'; 'sg.ShadowQuality' = '0'; 'sg.GlobalIlluminationQuality' = '0'; DesiredGlobalIlluminationQuality = '0'
+                'sg.ReflectionQuality' = '0'; DesiredReflectionQuality = '0'; 'sg.TextureQuality' = '2'; 'sg.EffectsQuality' = '1'; 'sg.PostProcessQuality' = '1'; 'sg.FoliageQuality' = '1'; 'sg.ShadingQuality' = '1'; 'sg.LandscapeQuality' = '1'; bShowGrass = 'False'; bUseNanite = 'False'; bRayTracing = 'False' }
+            'Best looking' = [ordered]@{ PreferredFeatureLevel = 'sm6'; PreferredRHI = 'dx12'; bUseVSync = 'False'; LatencyTweak2 = '1'; bMotionBlur = 'False'; 'sg.ViewDistanceQuality' = '3'; 'sg.ShadowQuality' = '3'; 'sg.GlobalIlluminationQuality' = '2'; DesiredGlobalIlluminationQuality = '2'
+                'sg.ReflectionQuality' = '2'; DesiredReflectionQuality = '2'; 'sg.TextureQuality' = '3'; 'sg.EffectsQuality' = '3'; 'sg.PostProcessQuality' = '3'; 'sg.FoliageQuality' = '3'; 'sg.ShadingQuality' = '3'; 'sg.LandscapeQuality' = '3'; bShowGrass = 'True'; bUseNanite = 'True' }
+        } }
+    'Rainbow Six Siege' = @{ Match = 'Rainbow Six.*Siege'; Profile = 'Competitive'; Color = '#5A4A1E'
+        Groups = [ordered]@{
+            'Frame rate and input delay' = @(
+                @{ T = 'FPS limit'; D = 'A limit your PC always reaches feels smoother than an FPS that jumps around.'; K = 'DISPLAY/FPSLimit'; C = $FpsCaps }
+                @{ T = 'V-Sync'; D = 'Adds input delay. Leave it off unless tearing bothers you.'; K = 'DISPLAY_SETTINGS/VSync'; C = [ordered]@{ Off = '0'; On = '1'; 'Half rate' = '2' } }
+                @{ T = 'NVIDIA Reflex'; D = 'Lowers input delay on NVIDIA cards.'; K = 'DISPLAY/NVReflex'; C = [ordered]@{ Off = '0'; On = '1'; 'On + Boost' = '2' } }
+                @{ T = 'Display mode'; D = 'Fullscreen has the lowest input delay.'; K = 'DISPLAY_SETTINGS/WindowMode'; C = [ordered]@{ 'Fullscreen' = '0'; 'Borderless' = '2'; 'Windowed' = '1' } }
+            )
+            'View' = @(
+                @{ T = 'Field of view'; D = '60 to 90. Higher shows more around you, but everything looks smaller.'; K = 'DISPLAY_SETTINGS/DefaultFOV'; Min = 60; Max = 90 }
+                @{ T = 'Aspect ratio'; D = '4:3 and similar stretch the picture, so enemies look wider.'; K = 'DISPLAY_SETTINGS/AspectRatio'; C = [ordered]@{ 'Automatic' = '0'; '5:4' = '2'; '4:3' = '3'; '3:2' = '4'; '16:10' = '5'; '5:3' = '6'; '16:9' = '7'; '21:9' = '9' } }
+                @{ T = 'Black bars'; D = 'Black bars instead of a stretched picture.'; K = 'DISPLAY_SETTINGS/UseLetterbox'; C = $OnOff01 }
+                @{ T = 'Brightness'; D = '0 to 100. 50 is normal.'; K = 'DISPLAY/Brightness'; Min = 0; Max = 100 }
+                @{ T = 'Render scale'; D = 'Lower is blurrier but much faster when your graphics card is the limit.'; K = 'CUSTOM_QUALITY/RenderScalingFactor'; Also = $R6Custom; C = [ordered]@{ '50%' = '5'; '65%' = '8'; '75%' = '10'; '85%' = '12'; '100%' = '15' } }
+                @{ T = 'Sharpness'; D = 'Makes the smoothed picture crisper.'; K = 'CUSTOM_QUALITY/Sharpness'; Also = $R6Custom; C = [ordered]@{ '0%' = '0'; '25%' = '5'; '50%' = '10'; '75%' = '15'; '100%' = '20' } }
+            )
+            'Graphics quality' = @(
+                (Get-R6Low 'Texture' 'Textures' 'Costs video memory more than FPS.' 'Low,Medium,High,Very high,Ultra')
+                (Get-R6Low 'TextureFiltering' 'Texture filtering' 'Sharper floors and walls at an angle. Nearly free.' 'Linear,2x,4x,8x,16x')
+                (Get-R6Low 'Geometry' 'Level of detail' 'Detail of objects far away.' 'Low,Medium,High,Very high,Ultra,Ultra+')
+                (Get-R6Low 'Lighting' 'Shading' 'Detail of light and surfaces.' 'Low,Medium,High,Ultra')
+                (Get-R6Low 'Shadow' 'Shadows' 'Medium or higher also shows the shadows of players.' 'Low,Medium,High,Very high,Ultra')
+                (Get-R6Low 'Reflection' 'Reflections' 'Shiny floors and glass.' 'Low,Medium,High')
+                (Get-R6Low 'VFX' 'Effects' 'Smoke, dust and debris.' 'Low,Medium,High,Very high,Ultra,Ultra+')
+                (Get-R6Low 'AO' 'Ambient occlusion' 'Soft shadows in corners. Off is faster and clearer.' 'Off,SSBC,SSBC+')
+                (Get-R6Low 'LensEffects' 'Lens effects' 'Glow and flares around lights. Off is clearer.' 'Off,Bloom,Bloom + flares')
+                (Get-R6Low 'DOF' 'Blur when aiming' 'Blurs the edges while you aim. Off is clearer.' 'Off,On')
+            )
+            'Mouse' = @(
+                @{ T = 'Horizontal sensitivity'; D = '1 to 100.'; K = 'INPUT/MouseYawSensitivity'; Min = 1; Max = 100 }
+                @{ T = 'Vertical sensitivity'; D = '1 to 100. The same as horizontal is best for most players.'; K = 'INPUT/MousePitchSensitivity'; Min = 1; Max = 100 }
+                @{ T = 'Aiming sensitivity'; D = '1 to 100, the same for every sight. Turns off separate values per sight.'; K = 'INPUT/ADSMouseSensitivityGlobal'; Also = @{ 'INPUT/ADSMouseUseSpecific' = '0' }; Min = 1; Max = 100 }
+                @{ T = 'Raw input'; D = 'Reads the mouse directly, without Windows settings in between.'; K = 'INPUT/RawInputMouseKeyboard'; C = $OnOff01 }
+            )
+        }
+        Presets = [ordered]@{
+            'Max FPS' = [ordered]@{ 'QUALITY/OverallQualityLevelName' = 'Custom'; 'DISPLAY_SETTINGS/VSync' = '0'; 'DISPLAY/NVReflex' = '2'; 'CUSTOM_QUALITY/Texture' = '1'; 'CUSTOM_QUALITY/TextureFiltering' = '2'; 'CUSTOM_QUALITY/Geometry' = '0'; 'CUSTOM_QUALITY/Lighting' = '0'; 'CUSTOM_QUALITY/Shadow' = '0'
+                'CUSTOM_QUALITY/Reflection' = '0'; 'CUSTOM_QUALITY/VFX' = '0'; 'CUSTOM_QUALITY/AO' = '0'; 'CUSTOM_QUALITY/LensEffects' = '0'; 'CUSTOM_QUALITY/DOF' = '0' }
+            'Balanced' = [ordered]@{ 'QUALITY/OverallQualityLevelName' = 'Custom'; 'DISPLAY_SETTINGS/VSync' = '0'; 'DISPLAY/NVReflex' = '2'; 'CUSTOM_QUALITY/Texture' = '2'; 'CUSTOM_QUALITY/TextureFiltering' = '4'; 'CUSTOM_QUALITY/Geometry' = '2'; 'CUSTOM_QUALITY/Lighting' = '1'; 'CUSTOM_QUALITY/Shadow' = '1'
+                'CUSTOM_QUALITY/Reflection' = '0'; 'CUSTOM_QUALITY/VFX' = '1'; 'CUSTOM_QUALITY/AO' = '0'; 'CUSTOM_QUALITY/LensEffects' = '0'; 'CUSTOM_QUALITY/DOF' = '0' }
+            'Best looking' = [ordered]@{ 'QUALITY/OverallQualityLevelName' = 'Custom'; 'DISPLAY_SETTINGS/VSync' = '0'; 'DISPLAY/NVReflex' = '1'; 'CUSTOM_QUALITY/Texture' = '4'; 'CUSTOM_QUALITY/TextureFiltering' = '4'; 'CUSTOM_QUALITY/Geometry' = '4'; 'CUSTOM_QUALITY/Lighting' = '3'; 'CUSTOM_QUALITY/Shadow' = '4'
+                'CUSTOM_QUALITY/Reflection' = '2'; 'CUSTOM_QUALITY/VFX' = '4'; 'CUSTOM_QUALITY/AO' = '2'; 'CUSTOM_QUALITY/LensEffects' = '1' }
+        } }
+    'Roblox' = @{ Match = '^Roblox'; Profile = 'Balanced'; Color = '#4A1E24'
+        Groups = [ordered]@{
+            'Frame rate and picture' = @(
+                @{ T = 'FPS limit'; D = 'Roblox stops at 60 unless you raise this.'; K = 'FramerateCap'; C = [ordered]@{ 'Default' = '-1'; '60' = '60'; '120' = '120'; '144' = '144'; '165' = '165'; '240' = '240' } }
+                @{ T = 'Graphics level'; D = 'Lower means more FPS and a shorter view.'; K = 'SavedQualityLevel'; C = [ordered]@{ 'Automatic' = '0'; '1' = [ordered]@{ SavedQualityLevel = '1'; GraphicsQualityLevel = '1' }; '3' = [ordered]@{ SavedQualityLevel = '3'; GraphicsQualityLevel = '7' }; '5' = [ordered]@{ SavedQualityLevel = '5'; GraphicsQualityLevel = '11' }; '7' = [ordered]@{ SavedQualityLevel = '7'; GraphicsQualityLevel = '15' }; '10' = [ordered]@{ SavedQualityLevel = '10'; GraphicsQualityLevel = '21' } } }
+                @{ T = 'Fullscreen'; D = 'Starts Roblox in fullscreen.'; K = 'Fullscreen'; C = $OnOffLow }
+                @{ T = 'Performance stats'; D = 'Shows memory, processor and ping at the top of the game.'; K = 'PerformanceStatsVisible'; C = $OnOffLow }
+                @{ T = 'Reduce motion'; D = 'Fewer menu animations.'; K = 'ReducedMotion'; C = $OnOffLow }
+            )
+            'Controls and sound' = @(
+                @{ T = 'Mouse sensitivity'; D = '0.1 to 10. 1 is normal.'; K = 'MouseSensitivity'; Same = 'MouseSensitivityFirstPerson.X', 'MouseSensitivityFirstPerson.Y', 'MouseSensitivityThirdPerson.X', 'MouseSensitivityThirdPerson.Y'; Min = 0.1; Max = 10 }
+                @{ T = 'Shift lock'; D = 'Lets you press Shift to lock the camera behind you, in games that allow it.'; K = 'ControlMode'; C = $OnOff01 }
+                @{ T = 'Invert camera'; D = 'Turns up and down around.'; K = 'CameraYInverted'; C = $OnOffLow }
+                @{ T = 'Volume'; D = 'The main volume inside Roblox.'; K = 'MasterVolume'; C = [ordered]@{ '0%' = '0'; '20%' = '0.2'; '50%' = '0.5'; '80%' = '0.8'; '100%' = '1' } }
+            )
+            'Screen' = @(
+                @{ T = 'Chat window'; D = 'Open or closed when a game starts.'; K = 'ChatVisible'; C = $OnOffLow }
+                @{ T = 'Player list'; D = 'The list at the top right.'; K = 'PlayerListVisible'; C = $OnOffLow }
+                @{ T = 'Player names'; D = 'Names above the heads of players.'; K = 'PlayerNamesEnabled'; C = $OnOffLow }
+                @{ T = 'Text size'; D = 'Size of the text in Roblox menus.'; K = 'PreferredTextSize'; C = [ordered]@{ 'Normal' = '1'; 'Large' = '2'; 'Larger' = '3'; 'Largest' = '4' } }
+            )
+            'Fast flags' = @(
+                @{ T = 'Textures'; D = 'Low textures save video memory and look plain.'; Flags = [ordered]@{ 'Default' = @{}; 'Lowest' = @{ DFFlagTextureQualityOverrideEnabled = 'True'; DFIntTextureQualityOverride = '0' }; 'Low' = @{ DFFlagTextureQualityOverrideEnabled = 'True'; DFIntTextureQualityOverride = '1' }; 'Medium' = @{ DFFlagTextureQualityOverrideEnabled = 'True'; DFIntTextureQualityOverride = '2' }; 'High' = @{ DFFlagTextureQualityOverrideEnabled = 'True'; DFIntTextureQualityOverride = '3' } } }
+                @{ T = 'Edge smoothing (MSAA)'; D = 'Off is fastest, 4x is smoothest.'; Flags = [ordered]@{ 'Default' = @{}; 'Off' = @{ FIntDebugForceMSAASamples = '1' }; '2x' = @{ FIntDebugForceMSAASamples = '2' }; '4x' = @{ FIntDebugForceMSAASamples = '4' } } }
+                @{ T = 'Graphics engine'; D = 'Try another one if Roblox stutters or crashes.'; Flags = [ordered]@{ 'Default' = @{}; 'DirectX 11' = @{ FFlagDebugGraphicsPreferD3D11 = 'True' }; 'Vulkan' = @{ FFlagDebugGraphicsPreferVulkan = 'True' }; 'OpenGL' = @{ FFlagDebugGraphicsPreferOpenGL = 'True' } } }
+                @{ T = 'Grass'; D = 'Off removes the moving grass on terrain.'; Flags = [ordered]@{ 'Default' = @{}; 'Off' = @{ FIntFRMMinGrassDistance = '0'; FIntFRMMaxGrassDistance = '0' } } }
+                @{ T = 'Light updates'; D = 'Paused saves processor time, but light and shadows of moving things can look wrong.'; Flags = [ordered]@{ 'Default' = @{}; 'Paused' = @{ DFFlagDebugPauseVoxelizer = 'True' } } }
+                @{ T = 'Sky'; D = 'A plain gray sky.'; Flags = [ordered]@{ 'Default' = @{}; 'Gray' = @{ FFlagDebugSkyGray = 'True' } } }
+                @{ T = 'Objects far away'; D = 'Low draws simple shapes sooner.'; Flags = [ordered]@{ 'Default' = @{}; 'Low detail' = @{ DFIntCSGLevelOfDetailSwitchingDistance = '0'; DFIntCSGLevelOfDetailSwitchingDistanceL12 = '0'; DFIntCSGLevelOfDetailSwitchingDistanceL23 = '0'; DFIntCSGLevelOfDetailSwitchingDistanceL34 = '0' } } }
+                @{ T = 'Windows display scaling'; D = 'Off draws every pixel of a high resolution screen: sharper, but slower.'; Flags = [ordered]@{ 'Default' = @{}; 'Off' = @{ DFFlagDisableDPIScale = 'True' } } }
+                @{ T = 'Alt+Enter fullscreen'; D = 'Lets Alt+Enter switch to real fullscreen, with less input delay.'; Flags = [ordered]@{ 'Default' = @{}; 'On' = @{ FFlagHandleAltEnterFullscreenManually = 'False' } } }
+            )
+        }
+        Presets = [ordered]@{
+            'Max FPS' = [ordered]@{ FramerateCap = '240'; SavedQualityLevel = '1'; GraphicsQualityLevel = '1' }
+            'Balanced' = [ordered]@{ FramerateCap = '240'; SavedQualityLevel = '5'; GraphicsQualityLevel = '11' }
+            'Best looking' = [ordered]@{ FramerateCap = '240'; SavedQualityLevel = '10'; GraphicsQualityLevel = '21' }
+        } }
+}
+function Test-SameValue([string]$A, [string]$B) {   # 144 and 144.000000 are the same
+    $x = 0.0; $y = 0.0; $n = [Globalization.NumberStyles]::Float; $c = [Globalization.CultureInfo]::InvariantCulture
+    if ([double]::TryParse($A, $n, $c, [ref]$x) -and [double]::TryParse($B, $n, $c, [ref]$y)) { [math]::Abs($x - $y) -lt 0.0005 } else { $A.Trim() -eq $B.Trim() }
+}
+function Get-TuneSet($Row, $Value) {   # everything one choice writes
+    $s = [ordered]@{}; if ($Value -is [Collections.IDictionary]) { foreach ($k in $Value.Keys) { $s[$k] = $Value[$k] } } else { $s[$Row.K] = "$Value"; foreach ($k in $Row.Same) { if ($k) { $s[$k] = "$Value" } } }
+    if ($Row.Also) { foreach ($k in $Row.Also.Keys) { $s[$k] = $Row.Also[$k] } }; $s
+}
+function Test-TuneOn([string]$Text, [string]$Fmt, $Row, $Value) {   # is this choice what the file says now
+    if ($Value -isnot [Collections.IDictionary]) { return Test-SameValue (Get-CfgValue $Text $Fmt $Row.K) "$Value" }
+    foreach ($k in $Value.Keys) { $v = Get-CfgValue $Text $Fmt $k; if ($null -ne $v -and -not (Test-SameValue $v $Value[$k])) { return $false } }; $true
+}
+function Get-GameCfg([string]$Name) { @($GameCfgs | Where-Object { $_.Name -eq $Name })[0] }
+function Set-GameTune([string]$Name, $Set) {
+    $c = (Get-GameCfg $Name).Clone(); $c.Set = $Set
+    try { $n = Invoke-GameCfg $c; if ($n) { Add-History "game-$Name" "$Name settings" 'Applied' }; Set-Status $(if ($n) { "${Name}: saved. Start the game to use it." } else { "$Name already uses this." }) } catch { Set-Status $_.Exception.Message $true }
+}
+
+# Roblox fast flags: only names on Roblox's own allowlist (devforum.roblox.com/t/3966569); the client ignores all others. Every Roblox update starts a new folder without them, so they are saved here and put back
+$RbxFlagNames = @($GameTune.Roblox.Groups['Fast flags'] | ForEach-Object { $_.Flags.Values | ForEach-Object { $_.Keys } } | Select-Object -Unique)
+function Get-RbxFlagFiles {
+    $d = @(foreach ($r in "$env:LOCALAPPDATA\Roblox", "${env:ProgramFiles(x86)}\Roblox", "$env:LOCALAPPDATA\Bloxstrap", "$env:LOCALAPPDATA\Fishstrap") { Get-ChildItem "$r\Versions\*\RobloxPlayerBeta.exe" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | ForEach-Object DirectoryName; if (Test-Path "$r\Modifications") { "$r\Modifications" } })   # Bloxstrap copies its Modifications over the game folder at every start
+    @($d | ForEach-Object { "$_\ClientSettings\ClientAppSettings.json" })
+}
+function Read-RbxFlags([string]$File) {
+    $h = [ordered]@{}; if (-not (Test-Path -LiteralPath $File)) { return $h }
+    $j = try { [IO.File]::ReadAllText($File) | ConvertFrom-Json } catch { throw "Roblox's flag file is damaged, so it was left alone: $File" }
+    if ($j) { foreach ($p in $j.PSObject.Properties) { $h[$p.Name] = $p.Value } }; $h
+}
+function Set-RbxFlags($Set, [string[]]$Files = (Get-RbxFlagFiles)) {   # flag -> value; $null takes it out. Flags of your own stay
+    if (-not $Files) { throw 'Roblox was not found. Start it once.' }
+    foreach ($f in $Files) {
+        $h = Read-RbxFlags $f; $was = $h | ConvertTo-Json -Compress; foreach ($k in $Set.Keys) { if ($null -eq $Set[$k]) { $h.Remove($k) } else { $h[$k] = $Set[$k] } }
+        if (($h | ConvertTo-Json -Compress) -eq $was) { continue }
+        if ($h.Count) { New-Item (Split-Path $f) -ItemType Directory -Force | Out-Null; [IO.File]::WriteAllText($f, ($h | ConvertTo-Json)) } else { Remove-Item -LiteralPath $f }
+    }
+}
+function Set-RbxFlagRow($Row, $Value) {
+    $s = @{}; foreach ($v in $Row.Flags.Values) { foreach ($k in $v.Keys) { $s[$k] = $null } }; foreach ($k in $Value.Keys) { $s[$k] = $Value[$k] }
+    try {
+        Set-RbxFlags $s; $keep = @(@($AppSettings.RbxFlags) | Where-Object { $_ -and -not $s.ContainsKey(("$_" -split '=')[0]) }) + @($Value.Keys | ForEach-Object { "$_=$($Value[$_])" })
+        Set-AppSetting 'RbxFlags' $keep; Set-Status 'Roblox: saved. Restart Roblox to use it.'
+    } catch { Set-Status $_.Exception.Message $true }
+}
+function Get-SavedRbxFlags { $s = @{}; foreach ($x in @($AppSettings.RbxFlags)) { $k, $v = "$x" -split '=', 2; if ($k -in $RbxFlagNames) { $s[$k] = $v } }; $s }
+if (-not $SelfTest -and -not $ScreenshotDir) { try { $s = Get-SavedRbxFlags; if ($s.Count) { Set-RbxFlags $s } } catch { } }
+
+function New-TuneBody($Row, [string]$Text, [string]$Fmt, $Flags) {   # the control of one setting: pills or a number box
+    $w = New-Object Windows.Controls.WrapPanel
+    if ($Row.Flags) {
+        $cur = 'Default'; foreach ($t in $Row.Flags.Keys) { $v = $Row.Flags[$t]; if ($v.Count -and -not @($v.Keys | Where-Object { "$($Flags[$_])" -ne $v[$_] }).Count) { $cur = $t } }
+        foreach ($t in $Row.Flags.Keys) { $b = New-Pill $t ($t -eq $cur) @($Row, $Row.Flags[$t]) { Set-RbxFlagRow $this.Tag[0] $this.Tag[1]; Show-Prof $script:ProfSel }; $b.Margin = '0,0,6,6'; [void]$w.Children.Add($b) }
+        return $w
+    }
+    if ($Row.C) {
+        foreach ($t in $Row.C.Keys) { $b = New-Pill $t (Test-TuneOn $Text $Fmt $Row $Row.C[$t]) @($Row, $Row.C[$t]) { Set-GameTune $script:ProfSel (Get-TuneSet $this.Tag[0] $this.Tag[1]); Show-Prof $script:ProfSel }; $b.Margin = '0,0,6,6'; [void]$w.Children.Add($b) }
+        return $w
+    }
+    $now = 0.0; $c = [Globalization.CultureInfo]::InvariantCulture; [void][double]::TryParse((Get-CfgValue $Text $Fmt $Row.K), [Globalization.NumberStyles]::Float, $c, [ref]$now)
+    $x = New-Object Windows.Controls.TextBox -Property @{ Text = $now.ToString('0.###', $c); Width = 90; Margin = '0,0,8,0'; Tag = $Row }; [Windows.Automation.AutomationProperties]::SetName($x, $Row.T)
+    $save = {
+        $r = $this.Tag; if ($this -is [Windows.Controls.Button]) { $box = $r; $r = $box.Tag } else { $box = $this }
+        $v = 0.0; $c = [Globalization.CultureInfo]::InvariantCulture
+        if (-not [double]::TryParse(($box.Text -replace ',', '.'), [Globalization.NumberStyles]::Float, $c, [ref]$v) -or $v -lt $r.Min -or $v -gt $r.Max) { Set-Status "$($r.T): enter a number from $($r.Min.ToString($c)) to $($r.Max.ToString($c))." $true; return }
+        Set-GameTune $script:ProfSel (Get-TuneSet $r $v.ToString('0.###', $c)); Show-Prof $script:ProfSel
+    }
+    $x.Add_KeyDown({ if ($_.Key -eq 'Return') { $this.Parent.Children[1].RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) } })
+    [void]$w.Children.Add($x); [void]$w.Children.Add((New-Pill 'Save' $false $x $save)); $w
+}
+function Find-ProfGame([string]$Name) { @(@($script:LibGames) | Where-Object { $_ -and $_.Name -match $GameTune[$Name].Match -and $_.Name -notmatch 'Studio' })[0] }   # the game as the Game Hub knows it
+function Show-Prof([string]$Name) {   # a game, or one of the profiles
+    if ($ui.PageProf.Visibility -ne 'Visible') { if (-not $ui.NavProfiles.IsChecked) { $ui.NavProfiles.IsChecked = $true }; $ui.PageProfiles.Visibility = 'Collapsed'; $ui.PageProf.Visibility = 'Visible'; $ui.PageProf.ScrollToTop() }
+    $script:ProfSel = $Name; $g = $GameTune[$Name]; $prof = if ($g) { $g.Profile } else { $Name }; $p = $Profiles[$prof]
+    $body = $ui.ProfBody; $body.Children.Clear(); $ui.TxtProfName.Text = if ($g) { $Name } else { $p.Title }; $ui.TxtProfSub.Text = if ($g) { 'Its own settings, and the Windows tweaks that suit it. One click changes one thing.' } else { $p.Desc }
+    $h2 = { param($t, $s) [void]$body.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = $t; Style = $Window.FindResource('H2'); Margin = '0,14,0,2' })); [void]$body.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = $s; Style = $Window.FindResource('Small'); Margin = '0,0,0,10' })) }
+    if ($g) {
+        $cfg = Get-GameCfg $Name; $files = @(Get-CfgFiles $cfg | Sort-Object { (Get-Item -LiteralPath $_ -Force).LastWriteTime } -Descending); $text = if ($files) { (Read-TextKeep $files[0])[0] } else { '' }
+        $flagFiles = if ($g.Groups['Fast flags']) { @(Get-RbxFlagFiles) } else { @() }; $flags = try { if ($flagFiles) { Read-RbxFlags $flagFiles[0] } else { @{} } } catch { Set-Status $_.Exception.Message $true; @{} }
+        if ($files) {
+            $sp = New-Object Windows.Controls.StackPanel; $sp.Orientation = 'Horizontal'
+            foreach ($k in $g.Presets.Keys) { [void]$sp.Children.Add((New-Pill $k $false $g.Presets[$k] { Set-GameTune $script:ProfSel $this.Tag; Show-Prof $script:ProfSel })) }
+            if (@($files | Where-Object { Test-Path -LiteralPath "$_.hypebak" }).Count) { [void]$sp.Children.Add((New-Pill 'Restore' $false $cfg { try { [void](Undo-GameCfg $this.Tag); Add-History "game-$($this.Tag.Name)" "$($this.Tag.Name) settings" 'Undone'; Set-Status "$($this.Tag.Name): original settings file put back." } catch { Set-Status $_.Exception.Message $true }; Show-Prof $script:ProfSel })) }
+            [void]$body.Children.Add((New-Card 'Quick setup' "Sets the graphics below in one go; sensitivity and resolution stay yours. Close the game first. The original file is backed up, and Restore puts it back.$(if ($files.Count -gt 1) { " Changes go to all $($files.Count) accounts on this PC." })" @() $sp))
+        } else { [void]$body.Children.Add((New-Card "$Name has no settings file yet" 'Install the game, start it once and change any setting in it. Then its settings show up here.' @() $null)) }
+        $hub = New-Pill 'Open' $false $Name { $x = Find-ProfGame $this.Tag; if ($x) { Show-GamePanel $x } else { $ui.NavLib.IsChecked = $true; Set-Status "$($this.Tag) is not in your Game Hub yet. Press Scan for games there." } }; $hub.Margin = '0'
+        [void]$body.Children.Add((New-Card 'Resolution, priority, colors and Game Mode' 'What Hype Tweaks switches while this game runs, and puts back when you close it.' @() $hub))
+        $hid = 0
+        foreach ($k in $g.Groups.Keys) {
+            $fl = $k -eq 'Fast flags'; $rows = @($g.Groups[$k] | Where-Object { if ($fl) { $flagFiles.Count } else { $null -ne (Get-CfgValue $text $cfg.Fmt $_.K) } }); if ($files -and -not $fl) { $hid += $g.Groups[$k].Count - $rows.Count }; if (-not $rows) { continue }
+            & $h2 $k $(if ($fl) { 'Only flags that Roblox itself allows. Roblox can take one off its list at any time; it then does nothing. Hype Tweaks puts them back after a Roblox update.' } else { 'The marked choice is what the game uses now.' })
+            $grid = New-Object Windows.Controls.Grid -Property @{ Margin = '-5,0' }; 0, 1 | ForEach-Object { $grid.ColumnDefinitions.Add((New-Object Windows.Controls.ColumnDefinition)) }
+            foreach ($r in $rows) { Add-GameRow $grid $r.T $r.D (New-TuneBody $r $text $cfg.Fmt $flags) }; [void]$body.Children.Add($grid)
+        }
+        if ($hid) { [void]$body.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = "$hid more setting(s) are not in your settings file, so they are not shown."; Style = $Window.FindResource('Small') })) }
+    }
+    & $h2 'Windows tweaks' $(if ($g) { "Picked for this kind of game (the $($p.Title) profile). They work for every game." } else { 'Everything this profile turns on. Switch single tweaks on or off as you like.' })
+    $all = New-Pill 'Turn all on' $false $prof { Invoke-Profile $this.Tag; Show-Prof $script:ProfSel }; $all.Margin = '0'
+    $mine = @($Cards | Where-Object { $p.On -contains $_.T.Id }); $can = @($mine | Where-Object { Test-Applicable $_.T }); $onN = @($can | Where-Object { $_.Sw.IsChecked }).Count
+    [void]$body.Children.Add((New-Card "$onN of $($can.Count) are on" 'Turn all on also undoes tweaks that only belong to another profile.' @() $all))
+    foreach ($e in $mine) {
+        $ok = $can -contains $e; $sw = if ($ok -or $e.Sw.IsChecked) { New-Switch $e ([bool]$e.Sw.IsChecked) { Invoke-CardAction $this.Tag ([bool]$this.IsChecked); Show-Prof $script:ProfSel } }; if ($sw) { [Windows.Automation.AutomationProperties]::SetName($sw, $e.T.Title) }
+        $card = New-Card $e.T.Title $e.T.Desc @($(if ($ok) { $e.T.Restart } else { 'Not for this PC' })) $sw; if ($e.Sw.IsChecked) { $card.FindName('Strip').Visibility = 'Visible' }; [void]$body.Children.Add($card)
+    }
+}
+function New-ProfTile([string]$Name) {   # a game at the top of Game Profiles
+    $g = $GameTune[$Name]; $n = 0; foreach ($r in $g.Groups.Values) { $n += $r.Count }; $have = [bool](Get-CfgFiles (Get-GameCfg $Name)); $lib = Find-ProfGame $Name
+    $b = [HT.Theme]::Parse(@"
+<Button xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Margin='5,0,5,10' Cursor='Hand'><Button.Template><ControlTemplate TargetType='Button'>
+ <Border x:Name='Bd' CornerRadius='10' BorderThickness='1' BorderBrush='#1F1F23' Background='#0C0C0E'><Grid Height='150'>
+  <Border CornerRadius='9'><Border.Background><LinearGradientBrush StartPoint='0,0' EndPoint='1,1'><GradientStop Color='$($g.Color)' Offset='0'/><GradientStop Color='#0A0A0B' Offset='1'/></LinearGradientBrush></Border.Background></Border>
+  <ContentPresenter/>
+  <Border CornerRadius='9'><Border.Background><LinearGradientBrush StartPoint='0,0' EndPoint='0,1'><GradientStop Color='#00000000' Offset='0.2'/><GradientStop Color='#E60C0C0E' Offset='0.85'/></LinearGradientBrush></Border.Background></Border>
+  <StackPanel VerticalAlignment='Bottom' Margin='16,0,16,14'><TextBlock Text='$(ConvertTo-XmlText $Name)' FontSize='17' FontWeight='Bold' Foreground='White' TextTrimming='CharacterEllipsis'/>
+   <TextBlock Text='$(if ($have) { "$n settings" } else { 'Not set up on this PC' })' FontSize='12' Foreground='#C9C9CF'/></StackPanel></Grid></Border>
+ <ControlTemplate.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter TargetName='Bd' Property='BorderBrush' Value='#FF2E4A'/></Trigger><Trigger Property='IsKeyboardFocused' Value='True'><Setter TargetName='Bd' Property='BorderBrush' Value='#FF2E4A'/></Trigger></ControlTemplate.Triggers></ControlTemplate></Button.Template></Button>
+"@)
+    if ($lib -and $lib.Img -and (Test-Path -LiteralPath $lib.Img)) {
+        try { $bi = New-Object Windows.Media.Imaging.BitmapImage; $bi.BeginInit(); $bi.UriSource = [uri]$lib.Img; $bi.DecodePixelWidth = 464; $bi.CacheOption = 'OnLoad'; $bi.EndInit(); $b.Content = New-Object Windows.Controls.Border -Property @{ CornerRadius = '9'; Background = (New-Object Windows.Media.ImageBrush -Property @{ ImageSource = $bi; Stretch = 'UniformToFill' }) } } catch { }   # a broken cover just leaves the color
+    }
+    $b.Tag = $Name; [Windows.Automation.AutomationProperties]::SetName($b, "$Name settings"); $b.Add_Click({ Show-Prof $this.Tag }); $b
+}
+$ui.BtnProfBack.Add_Click({ $ui.PageProf.Visibility = 'Collapsed'; $ui.PageProfiles.Visibility = 'Visible'; Show-Profiles })
 
 # ---------------------------------------------------------------- PresentMon: real FPS (overlay and frame test)
 $PmPath = Join-Path $DataDir 'PresentMon.exe'
@@ -13676,6 +14010,158 @@ $Window.Add_ContentRendered({   # finish or undo what a crash or power cut stopp
     if (Test-Path -LiteralPath (Join-Path $DataDir 'saves-restore.json')) { Start-SaveWork 'repair' }
 })
 
+# ---------------------------------------------------------------- RGB lighting: Windows' own Dynamic Lighting (registry) and, for everything else, OpenRGB through its local server
+# (protocol: OpenRGB's Documentation/OpenRGBSDK.md, spoken at version 3 or lower). Runs in the background, so a slow device never freezes the window.
+$RgbWork = {
+    param($j)
+    $o = $j | ConvertFrom-Json; $r = @{ Dev = @(); Sdk = $false; Err = @(); Done = 0 }; $root = 'HKCU:\Software\Microsoft\Lighting'
+    $old = @{ Win = @{}; Sdk = @{} }; if (Test-Path -LiteralPath $o.File) { try { $b = Get-Content -LiteralPath $o.File -Raw -Encoding UTF8 | ConvertFrom-Json; foreach ($k in 'Win', 'Sdk') { if ($b.$k) { foreach ($p in $b.$k.PSObject.Properties) { $old[$k][$p.Name] = $p.Value } } } } catch { } }
+    function Save-Old { $t = "$($o.File).new"; New-Item (Split-Path $o.File) -ItemType Directory -Force | Out-Null; [IO.File]::WriteAllText($t, ($old | ConvertTo-Json -Depth 5)); Move-Item -LiteralPath $t $o.File -Force }   # before a change, so there is always a way back
+    $rgb = if ($o.Color -match '^#([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})$') { [byte[]]@([Convert]::ToByte($Matches[1], 16), [Convert]::ToByte($Matches[2], 16), [Convert]::ToByte($Matches[3], 16)) } else { [byte[]]@(255, 0, 0) }
+    $names = 'AmbientLightingEnabled', 'EffectType', 'EffectMode', 'Brightness', 'Speed', 'UseSystemAccentColor', 'Color'
+
+    # Windows: the lighting devices it sees right now, by the name of the device
+    $win = @(); if (-not $o.NoWin) {
+        try {
+            Add-Type -AssemblyName System.Runtime.WindowsRuntime
+            [void][Windows.Devices.Lights.LampArray, Windows.Devices.Lights, ContentType = WindowsRuntime]; [void][Windows.Devices.Enumeration.DeviceInformation, Windows.Devices.Enumeration, ContentType = WindowsRuntime]
+            $as = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
+            $t = $as.MakeGenericMethod([Windows.Devices.Enumeration.DeviceInformationCollection]).Invoke($null, @([Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync([Windows.Devices.Lights.LampArray]::GetDeviceSelector())))
+            if ($t.Wait(5000)) { foreach ($d in $t.Result) { $k = "$root\Devices\$(($d.Id -replace '^\\\\\?\\') -replace '\\', '#')"; $win += @{ Name = "$($d.Name)"; Path = $k; Key = "win|$($d.Id)" } } }
+        } catch { $r.Err += "Windows lighting: $($_.Exception.Message)" }
+    }
+    foreach ($w in $win) { $r.Dev += @{ Name = $w.Name; Via = 'Windows'; Key = $w.Key } }
+    if ($o.Op -eq 'set') {
+        $use = @($win | Where-Object { $_.Key -notin $o.Skip }); $paths = @($use | ForEach-Object { $_.Path }); if ($use) { $paths += $root }
+        foreach ($p in $paths) { if (-not $old.Win.ContainsKey($p)) { $v = @{}; $i = Get-ItemProperty -LiteralPath $p -ErrorAction SilentlyContinue; foreach ($n in $names) { if ($null -ne $i.$n) { $v[$n] = [long]$i.$n } }; $old.Win[$p] = $v } }; if ($paths) { Save-Old }
+        $c = [BitConverter]::ToInt32([byte[]]@($rgb[0], $rgb[1], $rgb[2], 255), 0); $fx = @{ Solid = 0; Breathing = 1; Rainbow = 2; Wave = 4 }[$o.Effect]
+        foreach ($p in $paths) {
+            try {
+                if (-not (Test-Path -LiteralPath $p)) { [void][Microsoft.Win32.Registry]::CurrentUser.CreateSubKey(($p -replace '^HKCU:\\')) }
+                $set = [ordered]@{ UseSystemAccentColor = 0; Color = $c; EffectMode = 0; EffectType = $fx; Brightness = [int]$o.Bright; Speed = [int][math]::Round(1 + 9 * $o.Speed / 100); AmbientLightingEnabled = 1 }
+                if ($p -eq $root -and $use.Count -ne $win.Count) { $set = @{ AmbientLightingEnabled = 1 } }   # the main values reach devices you left out
+                foreach ($k in $set.Keys) { Set-ItemProperty -LiteralPath $p -Name $k -Value $set[$k] -Type DWord -ErrorAction Stop }
+                if ($p -ne $root) { $r.Done++ }
+            } catch { $r.Err += "Windows lighting: $($_.Exception.Message)" }
+        }
+    }
+    if ($o.Op -eq 'undo') {
+        foreach ($p in $old.Win.Keys) { if ($p -notlike "$root*" -or -not (Test-Path -LiteralPath $p)) { continue }; foreach ($n in $names) { $v = $old.Win[$p].$n; if ($null -eq $v) { Remove-ItemProperty -LiteralPath $p -Name $n -ErrorAction SilentlyContinue } else { Set-ItemProperty -LiteralPath $p -Name $n -Value ([BitConverter]::ToInt32([BitConverter]::GetBytes([uint32]$v), 0)) -Type DWord } }; $r.Done++ }
+    }
+
+    # OpenRGB
+    $tcp = $null; $end = (Get-Date).AddSeconds([int]$o.Wait)
+    try {
+        do {
+            $tcp = New-Object Net.Sockets.TcpClient
+            try { $a = $tcp.BeginConnect('127.0.0.1', [int]$o.Port, $null, $null); if ($a.AsyncWaitHandle.WaitOne(1500)) { $tcp.EndConnect($a) } } catch { }
+            if ($tcp.Connected) { break }; $tcp.Close(); Start-Sleep -Milliseconds 700
+        } while ((Get-Date) -lt $end)
+        if (-not $tcp.Connected) { if ($o.Op -eq 'undo' -and $old.Sdk.Count) { $r.Err += 'Start OpenRGB to put its devices back too.' } }
+        else {
+            $r.Sdk = $true; $s = $tcp.GetStream(); $s.ReadTimeout = 4000; $s.WriteTimeout = 4000; $rd = New-Object IO.BinaryReader $s; $script:ver = 0
+            function Send([int]$Dev, [int]$Id, [byte[]]$Data = @()) { $m = New-Object IO.MemoryStream; $w = New-Object IO.BinaryWriter $m; $w.Write([Text.Encoding]::ASCII.GetBytes('ORGB')); $w.Write([uint32]$Dev); $w.Write([uint32]$Id); $w.Write([uint32]$Data.Length); if ($Data.Length) { $w.Write($Data) }; $x = $m.ToArray(); $s.Write($x, 0, $x.Length) }
+            function Receive([int]$Id) {   # skips what the server sends by itself, like "device list changed"
+                while ($true) {
+                    if ([Text.Encoding]::ASCII.GetString($rd.ReadBytes(4)) -ne 'ORGB') { throw 'OpenRGB sent something unexpected.' }
+                    [void]$rd.ReadUInt32(); $i = $rd.ReadUInt32(); $n = $rd.ReadUInt32(); if ($n -gt 16MB) { throw 'OpenRGB sent something unexpected.' }
+                    $d = $rd.ReadBytes([int]$n); if ($i -eq $Id) { return , $d }
+                }
+            }
+            function Read-Text($q) { [Text.Encoding]::UTF8.GetString($q.ReadBytes($q.ReadUInt16())).TrimEnd([char]0) }
+            function Read-Mode($q, [int]$V) {
+                $m = [ordered]@{ Name = Read-Text $q; Value = $q.ReadInt32(); Flags = $q.ReadUInt32(); SMin = $q.ReadUInt32(); SMax = $q.ReadUInt32(); BMin = 0; BMax = 0 }
+                if ($V -ge 3) { $m.BMin = $q.ReadUInt32(); $m.BMax = $q.ReadUInt32() }
+                $m.CMin = $q.ReadUInt32(); $m.CMax = $q.ReadUInt32(); $m.Speed = $q.ReadUInt32(); $m.Bright = 0; if ($V -ge 3) { $m.Bright = $q.ReadUInt32() }
+                $m.Dir = $q.ReadUInt32(); $m.CMode = $q.ReadUInt32(); $m.Colors = $q.ReadBytes(4 * $q.ReadUInt16()); $m
+            }
+            function Read-Device([byte[]]$D, [int]$V) {
+                $q = New-Object IO.BinaryReader (New-Object IO.MemoryStream (, $D)); [void]$q.ReadUInt32()
+                $x = @{ Type = $q.ReadInt32(); Name = Read-Text $q }; if ($V -ge 1) { [void](Read-Text $q) }; [void](Read-Text $q); [void](Read-Text $q); [void](Read-Text $q); $x.Loc = Read-Text $q
+                $n = $q.ReadUInt16(); $x.Active = $q.ReadInt32(); $x.Modes = @(for ($i = 0; $i -lt $n; $i++) { Read-Mode $q $V })
+                $n = $q.ReadUInt16(); for ($i = 0; $i -lt $n; $i++) { [void](Read-Text $q); [void]$q.ReadBytes(16); [void]$q.ReadBytes($q.ReadUInt16()) }
+                $n = $q.ReadUInt16(); for ($i = 0; $i -lt $n; $i++) { [void](Read-Text $q); [void]$q.ReadBytes(4) }
+                $x.Colors = $q.ReadBytes(4 * $q.ReadUInt16()); $x
+            }
+            function Send-Sized([int]$Dev, [int]$Id, [byte[]]$Data) { Send $Dev $Id ([byte[]]([BitConverter]::GetBytes([uint32]($Data.Length + 4)) + $Data)) }   # these packets repeat their size, itself included
+            function Send-Mode([int]$Dev, [int]$Index, $M) {
+                $ms = New-Object IO.MemoryStream; $w = New-Object IO.BinaryWriter $ms; $t = [Text.Encoding]::UTF8.GetBytes("$($M.Name)`0"); $w.Write([int]$Index); $w.Write([uint16]$t.Length); $w.Write([byte[]]$t); $w.Write([int]$M.Value)
+                foreach ($k in 'Flags', 'SMin', 'SMax') { $w.Write([uint32]$M[$k]) }; if ($ver -ge 3) { $w.Write([uint32]$M.BMin); $w.Write([uint32]$M.BMax) }
+                foreach ($k in 'CMin', 'CMax', 'Speed') { $w.Write([uint32]$M[$k]) }; if ($ver -ge 3) { $w.Write([uint32]$M.Bright) }
+                $w.Write([uint32]$M.Dir); $w.Write([uint32]$M.CMode); $w.Write([uint16]($M.Colors.Length / 4)); $w.Write([byte[]]$M.Colors); Send-Sized $Dev 1101 $ms.ToArray()
+            }
+            function Send-Leds([int]$Dev, [byte[]]$Colors) { if ($Colors.Length) { Send-Sized $Dev 1050 ([byte[]]([BitConverter]::GetBytes([uint16]($Colors.Length / 4)) + $Colors)) } }
+            function Get-Fill([byte[]]$C, [int]$N) { $x = New-Object byte[] (4 * $N); for ($i = 0; $i -lt $N; $i++) { $x[4 * $i] = $C[0]; $x[4 * $i + 1] = $C[1]; $x[4 * $i + 2] = $C[2] }; , $x }
+            Send 0 50 ([Text.Encoding]::ASCII.GetBytes("Hype Tweaks`0")); Send 0 40 ([BitConverter]::GetBytes([uint32]3)); $script:ver = [int][math]::Min(3, [BitConverter]::ToUInt32((Receive 40), 0))
+            do { Send 0 0; $n = [BitConverter]::ToUInt32((Receive 0), 0); if ($n -or (Get-Date) -ge $end) { break }; Start-Sleep -Milliseconds 700 } while ($true)   # right after its start it is still looking for devices
+            for ($i = 0; $i -lt $n; $i++) {
+                Send $i 1 $(if ($ver) { [BitConverter]::GetBytes([uint32]$ver) } else { @() }); $raw = Receive 1; $d = Read-Device $raw $ver; $key = "sdk|$($d.Name)|$($d.Loc)"; $r.Dev += @{ Name = $d.Name; Via = 'OpenRGB'; Key = $key }
+                if ($o.Op -eq 'undo' -and $old.Sdk[$key]) {
+                    $b = Read-Device ([Convert]::FromBase64String($old.Sdk[$key].Data)) $old.Sdk[$key].Ver; $m = @($b.Modes)[$b.Active]; if ($m) { Send-Mode $i $b.Active $m; if ($m.CMode -eq 1) { Send-Leds $i $b.Colors }; $r.Done++ }
+                }
+                if ($o.Op -ne 'set' -or $key -in $o.Skip) { continue }
+                $want = switch ($o.Effect) { 'Solid' { '^(Static|Solid|Solid Color)$', '^(Direct|Custom)$' } 'Breathing' { 'Breath', 'Puls' } 'Rainbow' { '^(Spectrum|Color) Cycl', '^Rainbow$', 'Rainbow|Spectrum|Cycl' } 'Wave' { 'Rainbow Wave', 'Wave' } }
+                $ix = -1; foreach ($x in $want) { for ($k = 0; $k -lt $d.Modes.Count -and $ix -lt 0; $k++) { if ($d.Modes[$k].Name -match $x -and ($o.Effect -ne 'Solid' -or ($d.Modes[$k].Flags -band 96))) { $ix = $k } } }
+                if ($ix -lt 0) { $r.Err += "$($d.Name) has no $($o.Effect.ToLower()) effect."; continue }
+                if (-not $old.Sdk.ContainsKey($key)) { $old.Sdk[$key] = @{ Ver = $ver; Data = [Convert]::ToBase64String($raw) }; Save-Old }
+                $m = $d.Modes[$ix]; $c = $rgb; $f = $m.Flags   # flags: 1 speed, 16 brightness, 32 a color per light, 64 colors for the whole effect
+                if ($f -band 16) { $m.Bright = [uint32][math]::Round($m.BMin + ([double]$m.BMax - $m.BMin) * $o.Bright / 100) } else { $c = [byte[]]@($rgb | ForEach-Object { [math]::Round($_ * $o.Bright / 100) }) }
+                if ($f -band 1) { $m.Speed = [uint32][math]::Round($m.SMin + ([double]$m.SMax - $m.SMin) * $o.Speed / 100) }
+                if ($o.Effect -in 'Solid', 'Breathing') { if ($f -band 64) { $m.CMode = 2; $m.Colors = Get-Fill $c ([math]::Max(1, $m.CMin)) } elseif ($f -band 32) { $m.CMode = 1 } }
+                Send-Mode $i $ix $m; if ($m.CMode -eq 1) { Send-Leds $i (Get-Fill $c ($d.Colors.Length / 4)) }; $r.Done++
+            }
+            if ($o.Op -ne 'list') { Send 0 0; [void](Receive 0) }   # its answer means everything before it has been read
+        }
+    } catch { $r.Err += "OpenRGB: $($_.Exception.Message)" } finally { if ($tcp) { $tcp.Close() } }
+    if ($o.Op -eq 'undo' -and -not $r.Err) { Remove-Item -LiteralPath $o.File -ErrorAction SilentlyContinue }
+    $r.Undo = Test-Path -LiteralPath $o.File; ConvertTo-Json $r -Depth 4 -Compress
+}
+$RgbFile = Join-Path $DataDir 'rgb-before.json'
+$RgbColors = [ordered]@{ Red = '#FF0000'; Orange = '#FF5000'; Yellow = '#FFC800'; Green = '#00FF00'; Cyan = '#00FFFF'; Blue = '#0000FF'; Purple = '#8000FF'; Pink = '#FF00A0'; White = '#FFFFFF' }
+$RgbNow = @{ Color = '#FF0000'; Effect = 'Solid'; Bright = 100; Speed = 50 }
+if ("$($AppSettings.Rgb)" -match '^(#[0-9A-Fa-f]{6})\|(Solid|Breathing|Rainbow|Wave)\|(\d{1,2}|100)\|(\d{1,2}|100)$') { $RgbNow = @{ Color = $Matches[1]; Effect = $Matches[2]; Bright = [int]$Matches[3]; Speed = [int]$Matches[4] } }
+function Get-OpenRgbExe { @("$env:ProgramFiles\OpenRGB\OpenRGB.exe", "${env:ProgramFiles(x86)}\OpenRGB\OpenRGB.exe" | Where-Object { Test-Path $_ })[0] }   # only from folders that need an administrator to change: it is started with our rights
+function Start-Rgb([string]$Op, [int]$Wait = 0, [string]$Color = $RgbNow.Color, [string]$Effect = $RgbNow.Effect) {
+    if ($script:RgbBusy) { if ($Op -ne 'list') { $script:RgbNext = @($Op, $Wait, $Color, $Effect) }; return }   # only the last click counts
+    $script:RgbBusy = $true; $script:RgbOp = $Op; $ui.RgbBusy.Visibility = 'Visible'
+    Invoke-Bg $RgbWork (ConvertTo-Json @{ Op = $Op; Wait = $Wait; Port = 6742; NoWin = $WinBuild -lt 22621; File = $RgbFile; Color = $Color; Effect = $Effect; Bright = $RgbNow.Bright; Speed = $RgbNow.Speed; Skip = @(@($AppSettings.RgbSkip) | Where-Object { $_ }) }) {
+        param($out)
+        $script:RgbBusy = $false; $ui.RgbBusy.Visibility = 'Collapsed'; Show-RgbResult $out
+        if ($script:RgbNext) { $x = $script:RgbNext; $script:RgbNext = $null; Start-Rgb $x[0] $x[1] $x[2] $x[3] }
+    }
+}
+function Show-RgbResult([string]$Out) {
+    $r = try { $Out | ConvertFrom-Json } catch { $null }; if (-not $r) { Set-Status "The lighting check failed: $Out" $true; return }
+    $dev = @($r.Dev | Where-Object { $_ }); $err = @($r.Err | Where-Object { $_ }); $exe = Get-OpenRgbExe; $ui.BtnRgbUndo.IsEnabled = [bool]$r.Undo
+    $ui.RgbDevices.Children.Clear()
+    foreach ($d in $dev) {
+        $sw = New-Switch $d.Key ($d.Key -notin @($AppSettings.RgbSkip)) { $k = $this.Tag; Set-AppSetting 'RgbSkip' @(@(@($AppSettings.RgbSkip) | Where-Object { $_ -and $_ -ne $k }) + $(if (-not $this.IsChecked) { $k })) }
+        [Windows.Automation.AutomationProperties]::SetName($sw, "Change $($d.Name)"); [void]$ui.RgbDevices.Children.Add((New-Card $d.Name "Controlled by $($d.Via). Switch it off to leave this device as it is." @() $sw))
+    }
+    if (-not $dev) { [void]$ui.RgbDevices.Children.Add((New-Card 'No lighting found yet' 'Windows sees no device with Dynamic Lighting. OpenRGB, below, reaches many more.' @() $null)) }
+    $ui.TxtOpenRgb.Text = if ($r.Sdk) { 'Connected.' } elseif ($exe) { 'Installed, but not running.' } else { 'Not installed. It is free and open source.' }
+    $ui.BtnOpenRgb.Visibility = if ($exe -and -not $r.Sdk) { 'Visible' } else { 'Collapsed' }; $ui.OpenRgbGet.Visibility = if ($exe -or $r.Sdk) { 'Collapsed' } else { 'Visible' }
+    if ($err) { Set-Status ($err -join ' ') $true } elseif ($script:RgbOp -eq 'set') { Set-Status $(if ($r.Done) { "Lighting set on $($r.Done) device(s)." } else { 'No device to change. See the list below.' }) (-not $r.Done) } elseif ($script:RgbOp -eq 'undo') { Set-Status 'Your old lighting is back.' }
+}
+function Set-RgbNow([hashtable]$New) { foreach ($k in $New.Keys) { $RgbNow[$k] = $New[$k] }; Set-AppSetting 'Rgb' "$($RgbNow.Color)|$($RgbNow.Effect)|$($RgbNow.Bright)|$($RgbNow.Speed)"; Show-RgbLook; Start-Rgb 'set' }
+function Show-RgbLook {
+    $ui.RgbColors.Children.Clear()
+    foreach ($n in $RgbColors.Keys) {
+        $b = New-Pill '' ($RgbColors[$n] -eq $RgbNow.Color) $RgbColors[$n] { Set-RgbNow @{ Color = $this.Tag } }; $b.Padding = '7'; $b.Margin = '0,0,8,8'; $b.ToolTip = $n; [Windows.Automation.AutomationProperties]::SetName($b, $n)
+        $b.Content = New-Object Windows.Shapes.Ellipse -Property @{ Width = 24; Height = 24; Fill = (New-Object Windows.Media.SolidColorBrush ([Windows.Media.ColorConverter]::ConvertFromString($RgbColors[$n]))) }; [void]$ui.RgbColors.Children.Add($b)
+    }
+    $ui.TxtRgbHex.Text = $RgbNow.Color; $ui.RgbSample.Background = New-Object Windows.Media.SolidColorBrush ([Windows.Media.ColorConverter]::ConvertFromString($RgbNow.Color))
+    Show-PillRow $ui.RgbEffects @('Solid', 'Breathing', 'Rainbow', 'Wave') $RgbNow.Effect { Set-RgbNow @{ Effect = $this.Tag } }
+    $ui.SlRgbBright.Value = $RgbNow.Bright; $ui.SlRgbSpeed.Value = $RgbNow.Speed; $ui.TxtRgbBright.Text = "Brightness: $($RgbNow.Bright)%"; $ui.TxtRgbSpeed.Text = "Effect speed: $($RgbNow.Speed)%"
+}
+function Show-Rgb { Show-RgbLook; if (-not $ui.OpenRgbGet.Content) { $ui.OpenRgbGet.Content = New-DlButton 'OpenRGB' 'OpenRGB.OpenRGB' }; Start-Rgb 'list' }
+$SaveRgbSlider = { $b = [int]$ui.SlRgbBright.Value; $s = [int]$ui.SlRgbSpeed.Value; if ($b -ne $RgbNow.Bright -or $s -ne $RgbNow.Speed) { Set-RgbNow @{ Bright = $b; Speed = $s } } }
+foreach ($n in 'SlRgbBright', 'SlRgbSpeed') { $ui[$n].Add_ValueChanged({ $ui.TxtRgbBright.Text = "Brightness: $([int]$ui.SlRgbBright.Value)%"; $ui.TxtRgbSpeed.Text = "Effect speed: $([int]$ui.SlRgbSpeed.Value)%" }); $ui[$n].Add_LostMouseCapture($SaveRgbSlider); $ui[$n].Add_LostKeyboardFocus($SaveRgbSlider) }
+$ui.BtnRgbHex.Add_Click({ $c = "#$($ui.TxtRgbHex.Text.Trim() -replace '^#')".ToUpper(); if ($c -notmatch '^#[0-9A-F]{6}$') { Set-Status 'Enter a color as 6 hex digits, like #00E5FF.' $true; return }; Set-RgbNow @{ Color = $c } })
+$ui.BtnRgbPick.Add_Click({ $c = Select-Color $RgbNow.Color; if ($c) { Set-RgbNow @{ Color = $c } } })
+$ui.BtnRgbApply.Add_Click({ Start-Rgb 'set' }); $ui.BtnRgbOff.Add_Click({ Start-Rgb 'set' 0 '#000000' 'Solid' }); $ui.BtnRgbUndo.Add_Click({ Start-Rgb 'undo' }); $ui.BtnRgbScan.Add_Click({ Start-Rgb 'list' })
+$ui.BtnOpenRgb.Add_Click({ $e = Get-OpenRgbExe; if (-not $e) { return }; try { Start-Process $e '--server --startminimized' -WindowStyle Minimized; Set-Status 'Starting OpenRGB and looking for your devices...'; Start-Rgb 'list' 25 } catch { Set-Status $_.Exception.Message $true } })
+
 # ---------------------------------------------------------------- events
 $ui.BtnChangeKey.Add_Click({ [void](Request-License 'Enter a new key. If you cancel, your current key stays active.' 'Cancel') })
 $Pages = @{ NavUninst = 'PageUninst'; NavRecApps = 'PageRecApps'; NavMacro = 'PageMacro'; NavSpotify = 'PageSpotify'; NavAbout = 'PageAbout'; NavDash = 'PageDash'; NavPerf = 'PagePerf'; NavInput = 'PageInput'; NavNet = 'PageNet'; NavPriv = 'PagePriv'; NavWin = 'PageWin'
@@ -13694,6 +14180,7 @@ $ui.NavCrash.Add_Checked({ if (-not $script:CrashShown) { $script:CrashShown = $
 $PageWords.NavCross = 'crosshair overlay reticle dot aim center share code'; $PageWords.NavAim = 'aim trainer reaction time test click speed targets accuracy mouse ms'
 $Pages.NavTime = 'PageTime'; $PageWords.NavTime = 'sleep timer shutdown shut down turn off pc later keep awake caffeine break reminder pause weekly recap playtime free games epic steam gog giveaway alert goal limit parental sleep'
 $PageWords.NavMon += ' temperature history graph heat days'; $PageWords.NavAudio += ' mute mic hotkey swap switch output device headset speakers'; $PageWords.NavDisplay += ' second monitor dim dimmer darken other screens'; $PageWords.NavSettings += ' language idioma espanol spanish portuguese portugues matrix theme rain'
+$Pages.NavRgb = 'PageRgb'; $PageWords.NavRgb = 'rgb lighting lights led color keyboard mouse headset openrgb dynamic lighting rainbow breathing wave'; $PageWords.NavProfiles = 'fortnite rainbow six siege r6 roblox fast flags fps limit unlock graphics settings per game competitive'
 $Pages.NavSaves = 'PageSaves'; $PageWords.NavSaves = 'game saves save backup restore progress savegame minecraft worlds cloud copy'
 $PageWords.NavSettings += ' menu layout sidebar pin rename icon font corners look preset simple mode'; $PageWords.NavLib += ' per game settings profile volume refresh rate colors'
 foreach ($n in $Pages.Keys) {
@@ -13714,7 +14201,7 @@ foreach ($n in $Pages.Keys) {
         switch ($this.Name) {
             'NavStart' { Show-Startup; Show-Boot } 'NavBoost' { Show-Boost } 'NavNet' { Show-Dns; Show-Mac; Show-Drops } 'NavDebloat' { Show-Debloat }
             'NavClean' { Show-AutoClean; Show-Disk; if (-not $script:CleanScanned) { $script:CleanScanned = $true; Start-Clean $true } } 'NavBench' { Show-Bench (Read-Bench) } 'NavTools' { Update-DlInstalled } 'NavRecApps' { Show-RecApps; Update-DlInstalled } 'NavUninst' { Show-Uninst } 'NavFans' { Show-Fans; Update-DlInstalled } 'NavSettings' { Show-Settings; Show-Customize } 'NavDisplay' { Show-Display } 'NavPad' { $PadTimer.Start() } 'NavApps' { Show-Apps } 'NavInput' { Show-Timer }
-            'NavProfiles' { Show-Profiles } 'NavColor' { Show-Color } 'NavSpotify' { Update-Spotify; Show-SpOptions; $SpTimer.Start() } 'NavAbout' { Show-About } 'NavMacro' { Show-Macro; $MacroTimer.Start() } 'NavTasks' { $Tasks.Refresh(); Update-TaskStats; $TaskTimer.Start() }
+            'NavRgb' { if (-not $ScreenshotDir) { Show-Rgb } else { Show-RgbLook } } 'NavProfiles' { Show-Profiles } 'NavColor' { Show-Color } 'NavSpotify' { Update-Spotify; Show-SpOptions; $SpTimer.Start() } 'NavAbout' { Show-About } 'NavMacro' { Show-Macro; $MacroTimer.Start() } 'NavTasks' { $Tasks.Refresh(); Update-TaskStats; $TaskTimer.Start() }
             'NavMon' { Show-TempHist; if (-not $script:UpdChecked) { $script:UpdChecked = $true; Start-UpdateCheck } }
             'NavRec' { Show-Rec } 'NavMouse' { Show-Mouse; Show-Sens } 'NavKeys' { Show-FilterKeys } 'NavPerf' { Show-Fps }
             'NavCross' { Show-Cross } 'NavAim' { Show-Aim } 'NavTime' { Show-Time } 'NavDisplay' { Show-Dim }
@@ -15205,7 +15692,7 @@ Show-Widgets
 $AboutInfo = [ordered]@{
     NavDash = 'Live CPU, GPU, RAM and ping, your optimization score, health checks, and Optimize Now: the safe, recommended tweaks in one click. Restore points, revert everything, export and import your setup.'
     NavRec = 'Only the tweaks that fit your hardware, plus the in-game settings that suit your PC.'
-    NavProfiles = 'One-click profiles that set your network drivers, NVIDIA driver and Windows game settings for how you play. Switching undoes the last profile.'
+    NavProfiles = 'Pages for Fortnite, Rainbow Six Siege and Roblox with their own graphics, FPS and mouse settings, plus one-click profiles for how you play. Click any of them to change single things.'
     NavMon = 'Live graphs of CPU, GPU, memory, disk, network, clocks and temperatures, plus driver and Windows Update checks.'
     NavFans = 'Fan speeds and temperatures, your fan software and the cooling profile Windows uses.'
     NavPerf = 'CPU, GPU and scheduler tweaks for higher, steadier FPS.'
@@ -15251,6 +15738,7 @@ $AboutInfo.NavCross = 'Draws your own crosshair in the middle of the screen, wit
 $AboutInfo.NavTime = 'Turn the PC off or put it to sleep in 30, 60 or 120 minutes, keep it awake, get break reminders, a play time goal and a weekly recap, and hear when Epic, Steam or GOG gives away a game.'
 $PageWords.NavFpsTool = "$($PageWords.NavFpsTool) clip record replay instant replay highlight video save last 30 seconds"; $PageWords.NavNet += ' drop log outage disconnect lag spikes provider isp'
 $AboutInfo.NavAim = 'A reaction test and an aim test that keep your results, so you can see if a mouse or tweak change helped.'
+$AboutInfo.NavRgb = 'One color or effect for your keyboard, mouse, headset and other lights, through Windows or OpenRGB, and a button that puts your old lighting back.'
 $AboutInfo.NavSaves = 'Finds where your games keep their saves, makes dated backups (also by itself when a game closes) and puts them back when you need them.'
 $AboutInfo.NavLib += ' Can also move a game to another drive without downloading it again.'
 function Show-About {
@@ -15775,6 +16263,7 @@ function Copy-GameSetup($From, $To) {   # $From = $null: back to nothing set
     foreach ($x in 'GpuPref', 'FsoOff') { $on = [bool]$From -and (& "Test-$x" $From.Exe); if ($on -ne (& "Test-$x" $To.Exe)) { & "Set-$x" $To.Exe $on } }
 }
 $ui.BtnGameBack.Add_Click({ $ui.PageGame.Visibility = 'Collapsed'; $ui.PageLib.Visibility = 'Visible'; Show-Lib })
+$ui.NavProfiles.Add_Click({ if ($ui.PageProf.IsVisible) { $ui.PageProf.Visibility = 'Collapsed'; $ui.PageProfiles.Visibility = 'Visible'; Show-Profiles } })
 $ui.NavLib.Add_Click({ if ($ui.PageGame.IsVisible) { $ui.PageGame.Visibility = 'Collapsed'; $ui.PageLib.Visibility = 'Visible'; Show-Lib } })
 $ui.BtnGamePlay.Add_Click({ Start-Game $script:GameSel })
 $ui.BtnGameCopy.Add_Click({
@@ -16809,6 +17298,54 @@ if ($SelfTest) {
         $r = Set-CfgText $fx[1] $fx[0]; if ($r[0] -cne $fx[2] -or $r[1] -ne 1) { throw "game config $($fx[0].Fmt): $($r[0])" }
         if ((Set-CfgText $r[0] $fx[0])[1] -ne 0) { throw "game config $($fx[0].Fmt) changed twice" }
     }
+    # game pages: every key format, sections, the Roblox flags, and each game's page with a settings file
+    foreach ($fx in @(
+        @(@{ Fmt = 'ini'; Set = [ordered]@{ 'CUSTOM_QUALITY/Shadow' = '0' } }, "[DISPLAY]`r`nShadow=9`r`n[CUSTOM_QUALITY]`r`n;a [note]`r`nTexture=2`r`nShadow=3`r`n[INPUT]`r`nShadow=7", "[DISPLAY]`r`nShadow=9`r`n[CUSTOM_QUALITY]`r`n;a [note]`r`nTexture=2`r`nShadow=0`r`n[INPUT]`r`nShadow=7"),
+        @(@{ Fmt = 'xml'; Set = [ordered]@{ FramerateCap = '240' } }, "<int name=`"FramerateCap`">-1</int>`n<int name=`"FramerateCapX`">5</int>", "<int name=`"FramerateCap`">240</int>`n<int name=`"FramerateCapX`">5</int>"),
+        @(@{ Fmt = 'xml'; Set = [ordered]@{ 'Sens.Y' = '0.5' } }, "<Vector2 name=`"Sens`">`n<X>1</X>`n<Y>1</Y>`n</Vector2>", "<Vector2 name=`"Sens`">`n<X>1</X>`n<Y>0.5</Y>`n</Vector2>"))) {
+        $r = Set-CfgText $fx[1] $fx[0]; $k = @($fx[0].Set.Keys)[0]; if ($r[0] -cne $fx[2] -or $r[1] -ne 1 -or (Get-CfgValue $r[0] $fx[0].Fmt $k) -ne $fx[0].Set[$k]) { throw "game page $($fx[0].Fmt): $($r[0])" }
+    }
+    if ($null -ne (Get-CfgValue 'a=1' 'ini' 'b') -or -not (Test-SameValue '144.000000' '144') -or (Test-SameValue '1' '2')) { throw 'game page values' }
+    $td = Join-Path $env:TEMP "ht-rbx-$PID"; $rf = "$td\ClientSettings\ClientAppSettings.json"
+    Set-RbxFlags @{ FFlagDebugSkyGray = 'True' } @($rf); if ((Read-RbxFlags $rf).FFlagDebugSkyGray -ne 'True') { throw 'roblox flag not written' }
+    Set-RbxFlags @{ FFlagDebugSkyGray = $null } @($rf); if (Test-Path $rf) { throw 'roblox flag file left behind' }
+    [IO.File]::WriteAllText($rf, '{"Mine":"7"}'); Set-RbxFlags @{ FFlagDebugSkyGray = 'True' } @($rf); Set-RbxFlags @{ FFlagDebugSkyGray = $null } @($rf); if ((Read-RbxFlags $rf).Mine -ne '7') { throw 'roblox: own flag lost' }
+    [IO.File]::WriteAllText($rf, '{broken'); $bad = $false; try { Set-RbxFlags @{ FFlagDebugSkyGray = 'True' } @($rf) } catch { $bad = $true }; if (-not $bad -or [IO.File]::ReadAllText($rf) -ne '{broken') { throw 'roblox: damaged file overwritten' }
+    $gc0 = $GameCfgs
+    try {
+        foreach ($n in $GameTune.Keys) {   # a made-up settings file with every key of the page: each choice must be written and then be the marked one
+            $g = $GameTune[$n]; $rows = @($g.Groups.Values | ForEach-Object { $_ } | Where-Object { -not $_.Flags }); $cf = (@($gc0 | Where-Object { $_.Name -eq $n })[0]).Clone(); if (-not $Profiles.Contains($g.Profile)) { throw "game page $n profile" }
+            $sec = [ordered]@{}; foreach ($r in $rows) { foreach ($c in @($(if ($r.C) { $r.C.Values } else { "$($r.Min)" }))) { foreach ($k in (Get-TuneSet $r $c).Keys) { $s, $x = if ($k -match '/') { $k -split '/' } else { 'S', $k }; if (-not $sec[$s]) { $sec[$s] = [ordered]@{} }; $sec[$s][$x] = '?' } } }
+            foreach ($p in $g.Presets.Values) { foreach ($k in $p.Keys) { $s, $x = if ($k -match '/') { $k -split '/' } else { 'S', $k }; if (-not $sec[$s] -or -not $sec[$s].Contains($x)) { throw "game page $n preset: $k is on no row" } } }
+            $txt = if ($cf.Fmt -eq 'xml') { @($sec.S.Keys | ForEach-Object { if ($_ -match '^(.+)\.X$') { "<Vector2 name=`"$($Matches[1])`"><X>1</X><Y>1</Y></Vector2>" } elseif ($_ -notmatch '\.Y$') { "<int name=`"$_`">?</int>" } }) -join "`r`n" } else { @($sec.Keys | ForEach-Object { "[$_]"; foreach ($x in $sec[$_].Keys) { "$x=?" } }) -join "`r`n" }
+            foreach ($r in $rows) { foreach ($c in @($(if ($r.C) { $r.C.Values } else { "$($r.Min)", "$($r.Max)" }))) { $t = (Set-CfgText $txt @{ Fmt = $cf.Fmt; Set = (Get-TuneSet $r $c) })[0]; if (-not (Test-TuneOn $t $cf.Fmt $r $c) -or ($r.C -and @($r.C.Values | Where-Object { Test-TuneOn $t $cf.Fmt $r $_ }).Count -ne 1)) { throw "game page $n, $($r.T): $c" } } }
+            $tf = "$td\$n.txt"; [IO.File]::WriteAllText($tf, $txt); $cf.Files = [scriptblock]::Create("'$tf'"); $cf.Proc = 'zzz-no-such-game'; $GameCfgs = @($gc0 | Where-Object { $_.Name -ne $n }) + $cf; Show-Prof $n
+            if ($ui.PageProf.Visibility -ne 'Visible' -or $ui.ProfBody.Children.Count -lt 8) { throw "game page $n did not open" }
+        }
+        foreach ($n in $Profiles.Keys) { Show-Prof $n; if ($ui.ProfBody.Children.Count -ne 3 + @($Cards | Where-Object { $Profiles[$n].On -contains $_.T.Id }).Count) { throw "profile page $n" } }
+    } finally { $GameCfgs = $gc0; Remove-Item $td -Recurse -Force -ErrorAction SilentlyContinue }
+    # RGB: against a small stand-in for OpenRGB's server (protocol 3, one keyboard with a static and a per-light mode), in its own thread
+    $srv = [powershell]::Create().AddScript({
+        param($L)
+        $c = $L.AcceptTcpClient(); $s = $c.GetStream(); $s.ReadTimeout = 8000; $rd = New-Object IO.BinaryReader $s; $got = @()
+        $txt = { param($w, $t) $b = [Text.Encoding]::ASCII.GetBytes("$t`0"); $w.Write([uint16]$b.Length); $w.Write([byte[]]$b) }
+        $ms = New-Object IO.MemoryStream; $w = New-Object IO.BinaryWriter $ms; $w.Write([uint32]0); $w.Write([int]5); foreach ($t in 'Test Keyboard', 'Vendor', 'Desc', '1', 'S', 'HID: x') { & $txt $w $t }
+        $w.Write([uint16]2); $w.Write([int]1); foreach ($m in @('Static', 80, 2), @('Direct', 32, 1)) { & $txt $w $m[0]; foreach ($v in 0, $m[1], 0, 0, 0, 4, 1, 1, 0, 4, 0, $m[2]) { $w.Write([uint32]$v) }; $w.Write([uint16]1); $w.Write([uint32]255) }
+        $w.Write([uint16]1); & $txt $w 'Keys'; foreach ($v in 0, 2, 2, 2) { $w.Write([uint32]$v) }; $w.Write([uint16]0); $w.Write([uint16]2); foreach ($t in 'A', 'B') { & $txt $w $t; $w.Write([uint32]0) }; $w.Write([uint16]2); $w.Write([uint32]1); $w.Write([uint32]2); $dev = $ms.ToArray()
+        $send = { param($id, [byte[]]$d) $m = New-Object IO.MemoryStream; $q = New-Object IO.BinaryWriter $m; $q.Write([Text.Encoding]::ASCII.GetBytes('ORGB')); $q.Write([uint32]0); $q.Write([uint32]$id); $q.Write([uint32]$d.Length); $q.Write($d); $x = $m.ToArray(); $s.Write($x, 0, $x.Length) }
+        try { while ($true) { $h = $rd.ReadBytes(8); if ($h.Length -lt 8) { break }; $id = $rd.ReadUInt32(); $d = $rd.ReadBytes([int]$rd.ReadUInt32()); switch ($id) { 40 { & $send 100 ([byte[]]@(1)); & $send 40 ([byte[]]@(5, 0, 0, 0)) } 0 { & $send 0 ([byte[]]@(1, 0, 0, 0)) } 1 { & $send 1 $dev } { $_ -gt 1000 } { $got += "$id $(@($d) -join ',')" } } } } catch { }
+        $c.Close(); $got
+    })
+    $li = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Loopback), 0; $bf = Join-Path $env:TEMP "ht-rgb-$PID.json"
+    try {
+        $li.Start(); $ask = @{ Op = 'set'; Wait = 0; Port = $li.LocalEndpoint.Port; File = $bf; Color = '#0A141E'; Effect = 'Solid'; Bright = 50; Speed = 50; Skip = @(); NoWin = $true }; [void]$srv.AddArgument($li)
+        $h = $srv.BeginInvoke(); $a = & $RgbWork (ConvertTo-Json $ask) | ConvertFrom-Json; $got = @($srv.EndInvoke($h))
+        if ($a.Err -or $a.Done -ne 1 -or $a.Dev[0].Name -ne 'Test Keyboard' -or $got.Count -ne 1 -or $got[0] -notmatch '^1101 (\d+),0,0,0,0,0,0,0,7,0,83,116,97,116,105,99,0,.*,2,0,0,0,0,0,0,0,2,0,0,0,1,0,10,20,30,0$' -or [int]$Matches[1] -ne (($got[0] -split ',').Count)) { throw "rgb set: $($a | ConvertTo-Json -Compress) $got" }
+        $h = $srv.BeginInvoke(); $ask.Op = 'undo'; $a = & $RgbWork (ConvertTo-Json $ask) | ConvertFrom-Json; $got = @($srv.EndInvoke($h))
+        if ($a.Err -or $a.Undo -or $got.Count -ne 2 -or $got[0] -notmatch '^1101 \d+,0,0,0,1,0,0,0,7,0,68,105,114,101,99,116,0,' -or $got[1] -ne '1050 14,0,0,0,2,0,1,0,0,0,2,0,0,0') { throw "rgb undo: $($a | ConvertTo-Json -Compress) $got" }
+    } finally { $li.Stop(); $srv.Dispose(); Remove-Item $bf -ErrorAction SilentlyContinue }
+    Show-RgbLook; Show-RgbResult '{"Dev":[{"Name":"K","Via":"Windows","Key":"k"}],"Sdk":false,"Err":[],"Done":0,"Undo":false}'; if ($ui.RgbDevices.Children.Count -ne 1 -or $ui.RgbColors.Children.Count -ne $RgbColors.Count) { throw 'rgb page' }
+    'game pages and rgb: ok'
     if ((Set-CfgText 'nothing=here' @{ Fmt = 'ini'; Set = [ordered]@{ bUseVSync = 'False' } })[0] -ne 'nothing=here') { throw 'game config added a key' }
     $tf = Join-Path $env:TEMP 'ht-cfg-test.ini'; Remove-Item "$tf.hypebak" -ErrorAction SilentlyContinue
     [IO.File]::WriteAllText($tf, "[S]`r`nbUseVSync=True`r`n", (New-Object Text.UnicodeEncoding($false, $true))); $orig = [IO.File]::ReadAllBytes($tf)
@@ -17448,7 +17985,7 @@ if ($ScreenshotDir) {
     $script:Shots += 'NavCross', 'NavAim', 'NavTime'
     $ShotScroll = @{ Mac = 'NavNet', 'MacList'; SetGen = 'NavSettings', 'ThemeRow'; GamePing = 'NavNet', 'GamePingList'; LibCfg = 'NavLib', 'GameCfgList'; Tcp = 'NavNet', 'ListTcp'; Curves = 'NavPad', 'CurveLine'; Health = 'NavDash', 'HealthList'; MonMore = 'NavMon', 'BtnGpuBack'; CleanMore = 'NavClean', 'BtnCleanAll'; FpsBa = 'NavFpsTool', 'FpsRuns' }   # page, element scrolled into view
     $ShotScroll.Board = 'NavBench', 'BtnBoardJoin'
-    $script:Shots += 'NavSaves', 'Board'
+    $script:Shots += 'NavSaves', 'Board', 'NavRgb'
     $script:Shots += 'NavCrash'; $ShotScroll.Mic = 'NavAudio', 'MicRow'; $ShotScroll.BigDrive = 'NavStorage', 'BigDrives'
     $st = New-Object Windows.Threading.DispatcherTimer; $st.Interval = [TimeSpan]::FromSeconds(4)
     $st.Add_Tick({
