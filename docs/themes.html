@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Themes for Hype Tweaks</title>
+<meta name="description" content="Themes for the Hype Tweaks app. Copy a code, paste it in Settings, and share your own on Discord.">
+<meta name="theme-color" content="#09090b">
+<meta property="og:title" content="Themes for Hype Tweaks">
+<meta property="og:description" content="Copy a code, paste it in the app.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://stayhypedordie.github.io/HypeTweaks/themes.html">
+<meta property="og:image" content="https://stayhypedordie.github.io/HypeTweaks/img/dashboard.png">
+<link rel="canonical" href="https://stayhypedordie.github.io/HypeTweaks/themes.html">
+<link rel="icon" href="img/logo.png">
+<link rel="preload" href="assets/fonts/schibsted-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap top-in">
+    <a class="brand" href="./" aria-label="Hype Tweaks home"><img src="img/logo.png" alt="" width="30" height="30"><span>Hype <b>Tweaks</b></span></a>
+    <div class="top-cta">
+      <a class="btn red sm" href="https://github.com/stayhypedordie/HypeTweaks/releases/latest/download/Hype.Tweaks.exe">Download</a>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="wrap themes-sec">
+    <h1>Themes</h1>
+    <p class="lede">Copy a code, then in the app open Settings, go to Customize: look and press Paste a look code. The same themes are listed there under From others.</p>
+    <p class="lede">Made your own? Press Copy look code in the app and post it in our <a href="https://discord.gg/DPeFnvBUHM" rel="noopener">Discord server</a>. The good ones get added here.</p>
+    <ul class="themes" id="themes"></ul>
+    <p class="sub" id="note" role="status">Loading themes...</p>
+    <noscript><p class="sub">This list needs JavaScript. The app shows the same themes in Settings.</p></noscript>
+  </section>
+</main>
+
+<footer class="foot wrap">
+  <a class="brand" href="./"><img src="img/logo.png" alt="" width="24" height="24"><span>Hype <b>Tweaks</b></span></a>
+  <nav aria-label="Footer">
+    <a href="https://discord.gg/DPeFnvBUHM" rel="noopener">Discord</a>
+    <a href="https://github.com/stayhypedordie/HypeTweaks/releases" rel="noopener">Releases</a>
+  </nav>
+  <p>Not affiliated with Microsoft. Windows is a trademark of Microsoft Corporation.</p>
+</footer>
+
+<script>
+// looks.json is also what the app reads. Only codes with their own hex colors are listed here.
+const code = /^HTL1-([0-9A-F]{6})-(Black|Gray|Rain|Snow|Stars|Embers)-(Soft|Square|Round)-(?:Normal|Compact)-(Default|Bahnschrift|Calibri|TrebuchetMS|Consolas)-(?:Normal|Large|Larger)-([0-9A-F]{6})-([0-9A-F]{6})$/;
+const moving = { Rain: 'Matrix rain', Snow: 'Snow', Stars: 'Stars', Embers: 'Embers' };
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+const list = document.getElementById('themes'), note = document.getElementById('note');
+fetch('looks.json').then(r => r.ok ? r.json() : Promise.reject()).then(all => {
+  for (const x of all) {
+    const m = code.exec(x.code); if (!m) continue;
+    const [, accent, bg, corners, font, base, ink] = m;
+    const li = el('li'), pic = el('div', 'look'), card = el('div', 'look-card'), info = el('div', 'look-info'), who = el('div'), b = el('button', 'btn ghost sm', 'Copy code');
+    pic.style.cssText = `--a:#${accent};--b:#${base};--i:#${ink};--r:${{ Soft: 8, Square: 0, Round: 14 }[corners]}px`;
+    if (font !== 'Default') pic.style.fontFamily = `"${font === 'TrebuchetMS' ? 'Trebuchet MS' : font}", sans-serif`;
+    pic.setAttribute('aria-hidden', 'true');
+    card.append(el('span', 'look-title', 'Dashboard'), el('span', 'look-bar'), el('span', 'look-btn', 'Optimize Now'));
+    pic.append(card);
+    who.append(el('h2', '', x.name), el('p', '', 'by ' + x.by + (moving[bg] ? ', background: ' + moving[bg] : '')));
+    b.type = 'button'; b.setAttribute('aria-live', 'polite'); b.setAttribute('aria-label', 'Copy code of ' + x.name);
+    b.onclick = () => {
+      const show = () => prompt('Copy this code:', x.code);
+      if (!navigator.clipboard) return show();
+      navigator.clipboard.writeText(x.code).then(() => { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy code'; }, 2000); }, show);
+    };
+    info.append(who, b); li.append(pic, info); list.append(li);
+  }
+  note.textContent = list.children.length ? '' : 'No themes yet.';
+}).catch(() => { note.textContent = 'The themes could not be loaded. Try again in a minute.'; });
+</script>
+</body>
+</html>

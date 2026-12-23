@@ -23,7 +23,7 @@ Users find it through Discord and word of mouth, download `Hype.Tweaks.exe` from
 
 ## Capabilities and Constraints
 - Download link: https://github.com/stayhypedordie/HypeTweaks/releases/latest/download/Hype.Tweaks.exe
-- Keys and support: DM stayhypedornun on Discord. Do not link the Discord server on the website (owner's choice, 2026-12-21).
+- Keys and support: DM stayhypedornun on Discord. The Discord server (https://discord.gg/DPeFnvBUHM) is linked in the app and on the website (owner's choice, 2026-12-22).
 - Windows only; runs as administrator; auto-updates; one copy at a time.
 - Prices are not published on the website (handled in Discord). Do not invent prices.
 

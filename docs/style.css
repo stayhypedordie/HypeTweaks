@@ -148,6 +148,21 @@ section { padding-block: clamp(80px, 11vw, 136px); }
 .foot p { margin-left: auto; }
 .foot .brand { color: var(--text); font-size: 15px; }
 
+/* themes page */
+.themes-sec { padding-top: clamp(56px, 9vw, 104px); }
+.themes-sec .lede a { color: var(--text); text-underline-offset: 3px; text-decoration-color: var(--red); }
+.themes-sec .lede + .lede { margin-top: 10px; }
+.themes { list-style: none; margin: 48px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 36px 24px; }
+.look { background: var(--b); color: var(--i); border: 1px solid var(--line-2); border-radius: 14px; padding: 24px; }
+.look-card { display: grid; justify-items: start; gap: 14px; padding: 18px; border-radius: var(--r); background: color-mix(in srgb, var(--i) 6%, var(--b)); border: 1px solid color-mix(in srgb, var(--i) 14%, var(--b)); }
+.look-title { font-weight: 700; font-size: 18px; line-height: 1.2; }
+.look-bar { width: 100%; height: 5px; border-radius: 3px; background: linear-gradient(90deg, var(--a) 62%, color-mix(in srgb, var(--i) 16%, var(--b)) 62%); }
+.look-btn { font-weight: 600; font-size: 14px; line-height: 1.4; padding: 6px 13px; border-radius: var(--r); border: 1px solid var(--a); color: var(--a); }
+.look-info { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 14px; }
+.look-info h2 { font-size: 1.05rem; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.look-info p { color: var(--muted); font-size: 14px; line-height: 1.45; }
+.look-info .btn { flex: none; }
+
 @media (max-width: 960px) {
   .links { display: none; }
   .split, .feature, .feature.flip { grid-template-columns: 1fr; }
