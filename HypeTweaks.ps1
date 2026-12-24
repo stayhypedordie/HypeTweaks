@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.47'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.48'                          # bump for each release; the GitHub release tag must be v<this>
 $WinBuild   = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber   # not OSVersion: Windows tells the .exe it is an old version (no Windows 10/11 entry in its manifest)
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DiscordUrl = 'https://discord.gg/DPeFnvBUHM'
@@ -1974,9 +1974,9 @@ $LockWork = {   # runs anywhere (also off the UI thread): the raw reply, or '' w
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
         $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
         $win = "$($os.ProductName) $($os.DisplayVersion)" -replace 'Windows 10', $(if ([int]$os.CurrentBuildNumber -ge 22000) { 'Windows 11' } else { 'Windows 10' })   # Windows 11 still says 10 here
-        # who uses the key, for the key owner's keygen: computer name, Windows user, app and Windows version
+        # who uses the key or the free trial (no Key), for the key owner's keygen: computer name, Windows user, app and Windows version
         $body = [Text.Encoding]::UTF8.GetBytes((@{ key = $o.Key; pc = $o.Pc; name = $env:COMPUTERNAME; user = $env:USERNAME; discord = "$($o.Who)"; ver = "$($o.Ver)"; os = $win.Trim() } | ConvertTo-Json -Compress))
-        (Invoke-WebRequest "$($o.Url)/activate" -Method Post -Body $body -ContentType 'application/json' -UseBasicParsing -TimeoutSec 10 -ErrorAction Stop).Content
+        (Invoke-WebRequest "$($o.Url)/$(if ($o.Key) { 'activate' } else { 'trial' })" -Method Post -Body $body -ContentType 'application/json' -UseBasicParsing -TimeoutSec 10 -ErrorAction Stop).Content
     } catch { '' }
 }
 # Keeps a verified reply ('ok' is saved as proof, anything else drops the proof). Returns 'ok', 'taken', 'unknown' or 'offline'.
@@ -2015,13 +2015,6 @@ function Get-FirstUse([string]$Hash) {
         -1
     } catch { 0 }
 }
-$TrialWork = {
-    param($o)
-    try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        (Invoke-WebRequest "$($o.Url)/trial" -Method Post -Body (@{ pc = $o.Pc } | ConvertTo-Json -Compress) -ContentType 'application/json' -UseBasicParsing -TimeoutSec 10 -ErrorAction Stop).Content
-    } catch { '' }
-}
 function Read-Trial([string]$Json) {   # a signed trial for this PC as a license, otherwise $null
     try {
         $r = $Json | ConvertFrom-Json -ErrorAction Stop
@@ -2031,7 +2024,7 @@ function Read-Trial([string]$Json) {   # a signed trial for this PC as a license
     } catch { $null }
 }
 # Starts or continues this PC's free trial. $null = it runs, otherwise the reason it does not.
-function Start-Trial([string]$Raw = (& $TrialWork @{ Url = $LockUrl; Pc = Get-PcId })) {   # blocks up to ~10 s
+function Start-Trial([string]$Raw = (& $LockWork @{ Url = $LockUrl; Pc = Get-PcId; Ver = $AppVersion; Who = $AppUser })) {   # blocks up to ~10 s
     $t = Read-Trial $Raw
     if (-not $t) { $no = try { ($Raw | ConvertFrom-Json -ErrorAction Stop).no } catch { }; return $(if ($no) { "$no" } else { 'The free trial needs the internet each time the app starts. Connect and try again.' }) }
     New-Item $DataDir -ItemType Directory -Force | Out-Null; Set-Content $TrialFile $Raw
@@ -11450,6 +11443,7 @@ function New-KeyWindow([string]$Note, [string]$CancelText) {
     $KeyUi.BtnTrial.Add_Click({
         $KeyUi.TxtState.Text = 'Starting your free trial...'; $KeyUi.StateIcon.Text = [char]0xE895; $KeyUi.StateIcon.Foreground = '#9A9AA2'
         $KeyWin.Dispatcher.Invoke([Action] {}, 'Render')
+        $script:AppUser = $KeyUi.TxtUser.Text.Trim()   # optional for a trial
         $why = Start-Trial
         if (-not $why) { $KeyUi.TrialOn = $true; $KeyWin.DialogResult = $true; return }
         $KeyUi.StateIcon.Text = [char]0xE783; $KeyUi.StateIcon.Foreground = '#FF7A8F'; $KeyUi.TxtState.Text = $why
@@ -11547,7 +11541,7 @@ $OnlineWork = {
 }
 function Update-LicenseOnline {
     if (-not $License -or $SelfTest -or $ScreenshotDir) { return }
-    if ($License.Type -eq 'Trial') { Invoke-Bg $TrialWork @{ Url = $LockUrl; Pc = Get-PcId } { param($out) $t = Read-Trial $out; if ($t -and $License.Type -eq 'Trial') { $script:License = $t } }; return }
+    if ($License.Type -eq 'Trial') { Invoke-Bg $LockWork @{ Url = $LockUrl; Pc = Get-PcId; Ver = $AppVersion; Who = $AppUser } { param($out) $t = Read-Trial $out; if ($t -and $License.Type -eq 'Trial') { $script:License = $t } }; return }
     Invoke-Bg $OnlineWork @{ Gist = $PolicyGist; Url = $LockUrl; Key = $(if ($LockOn) { $License.Canon }); Ver = $AppVersion; Pc = Get-PcId; Who = $AppUser; LockWork = $LockWork.ToString() } {
         param($out)
         $r = try { $out | ConvertFrom-Json -ErrorAction Stop } catch { return }
