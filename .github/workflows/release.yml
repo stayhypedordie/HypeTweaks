@@ -34,6 +34,29 @@ jobs:
           Invoke-ps2exe -inputFile .\HypeTweaks.ps1 -outputFile '.\Hype Tweaks.exe' -noConsole -requireAdmin -STA `
             -title 'Hype Tweaks' -product 'Hype Tweaks' -description 'Hype Tweaks' -version "$v.0.0" -iconFile .\assets\hypetweaks.ico
           if (-not (Test-Path '.\Hype Tweaks.exe')) { throw 'exe was not built' }
+          # this computer runs as administrator: install, start and remove the app for real. Anything wrong ends the job here, before customers get it
+          $pf = "$env:ProgramFiles\Hype Tweaks"; $data = "$env:ProgramData\Hype Tweaks"
+          New-Item "$data\configs" -ItemType Directory -Force | Out-Null; Set-Content "$data\configs\a.json" '{}'; icacls $data /grant '*S-1-1-0:(OI)(CI)F' /T /Q | Out-Null
+          function Wait-For([string]$What, [scriptblock]$Test) { for ($i = 0; $i -lt 90; $i++) { if (& $Test) { "ok: $What"; return }; Start-Sleep 1 }; Get-Process 'Hype*' -ErrorAction SilentlyContinue | Format-List Path, StartTime | Out-Host; throw "smoke test: $What" }
+          function Get-App { Get-Process 'Hype Tweaks' -ErrorAction SilentlyContinue | Where-Object Path -eq "$pf\Hype Tweaks.exe" }
+          Start-Process '.\Hype Tweaks.exe'
+          Wait-For 'installed and running from Program Files' { Get-App }
+          Wait-For 'its window is open' { $a = Get-App; $a -and $a.MainWindowHandle -ne 0 -and $a.MainWindowTitle -eq 'Hype Tweaks' }
+          Start-Sleep 5; if (-not (Get-App)) { throw 'smoke test: the app closed by itself' }
+          Wait-For 'the launcher is gone' { @(Get-Process 'Hype Tweaks' -ErrorAction SilentlyContinue).Count -eq 1 }
+          if ((Get-FileHash "$pf\Hype Tweaks.exe").Hash -ne (Get-FileHash '.\Hype Tweaks.exe').Hash) { throw 'smoke test: another exe was installed' }
+          foreach ($x in $data, "$data\configs\a.json") {
+            $a = Get-Acl $x; if ($a.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne 'S-1-5-32-544') { throw "smoke test: owner of $x" }
+            foreach ($r in $a.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) { if ("$($r.IdentityReference)" -notin 'S-1-5-18', 'S-1-5-32-544' -and ([int]$r.FileSystemRights -band 0xD0156)) { throw "smoke test: $($r.IdentityReference) may write to $x" } }
+          }
+          Get-App | Stop-Process -Force; Start-Sleep 2
+          Start-Process "$pf\Hype Tweaks.exe" '-Uninstall'
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+          $by = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), 'Only remove'
+          Wait-For 'the remove question' { $script:btn = [Windows.Automation.AutomationElement]::RootElement.FindFirst('Descendants', $by); $script:btn }
+          $script:btn.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+          Wait-For 'removed' { -not (Test-Path $pf) -and -not (Get-App) }
+          if (-not (Test-Path "$data\configs\a.json")) { throw 'smoke test: the data folder is gone' }
           # the commit message is what the app's update popup shows under "What's new"
           $msg = (Invoke-RestMethod "https://api.github.com/repos/$env:GH_REPO/commits/$env:GITHUB_SHA" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }).commit.message
           [IO.File]::WriteAllText("$PWD\notes.md", (@($msg -split "`n" | Where-Object { $_ -notmatch '^Co-Authored-By' }) -join "`n").Trim())   # no BOM: it would show as "?" in the update popup
