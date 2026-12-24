@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.48'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '2.0'                           # bump for each release; the GitHub release tag must be v<this>
 $WinBuild   = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber   # not OSVersion: Windows tells the .exe it is an old version (no Windows 10/11 entry in its manifest)
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DiscordUrl = 'https://discord.gg/DPeFnvBUHM'
@@ -78,6 +78,11 @@ public static void KeepOnTop(IntPtr h) { SetWindowPosTop(h, new IntPtr(-1), 0, 0
 public static void Place(IntPtr h, int x, int y, int w, int hh) { SetWindowPosTop(h, new IntPtr(-1), x, y, w, hh, 0x0010 | 0x0040); }   // on top, without taking the focus
 [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint f);
 public static bool KeepAwake(bool on) { return SetThreadExecutionState(on ? 0x80000001 : 0x80000000) != 0; }   // CONTINUOUS (+ SYSTEM_REQUIRED): Windows forgets it when the app closes
+[StructLayout(LayoutKind.Sequential)] struct LastInput { public uint Size, Time; }
+[DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInput i);
+public static double IdleSeconds() { var i = new LastInput { Size = 8 }; return GetLastInputInfo(ref i) ? unchecked((uint)Environment.TickCount - i.Time) / 1000.0 : 0; }
+[DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")] static extern IntPtr SendMessageAll(IntPtr h, uint m, IntPtr w, string l, uint flags, uint ms, out IntPtr r);
+public static void ThemeChanged() { IntPtr r; SendMessageAll(new IntPtr(0xFFFF), 0x1A, IntPtr.Zero, "ImmersiveColorSet", 2, 200, out r); }   // WM_SETTINGCHANGE to every window
 public static int ForegroundPid() { uint p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return (int)p; }
 [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWL(IntPtr h, int i);
 [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern IntPtr SetWL(IntPtr h, int i, IntPtr v);
@@ -147,7 +152,7 @@ public static double[] DiskSpeed(string path, int mb) {
     public uint SrcLo; public int SrcHi; public uint SrcId, SrcMode, SrcFlags;
     public uint TgtLo; public int TgtHi; public uint TgtId, TgtMode, Tech, Rotation, Scaling, HzNum, HzDen, ScanLine; public int Available; public uint TgtFlags;
     public uint Flags; }
-[StructLayout(LayoutKind.Sequential, Size = 64)] struct DcMode { public uint Type; }
+[StructLayout(LayoutKind.Sequential)] struct DcMode { public uint Type, Id, Lo; public int Hi, W, H, Fmt, X, Y, R1, R2, R3, R4, R5, R6, R7; }   // 64 bytes; W to Y only for a source (Type 1)
 [StructLayout(LayoutKind.Sequential)] struct DcHeader { public int Type, Size; public uint Lo; public int Hi; public uint Id; }   // LUID = 2 x 4 bytes, no padding
 [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct DcTarget { public DcHeader H; public uint Flags, Tech; public ushort Maker, Product; public uint Connector;
     [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string Name; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Path; }
@@ -178,6 +183,45 @@ public static string[][] Monitors() {
     }
     return list.ToArray();
 }
+// screen setups: one line per active screen, "hdr,w,h,hz up,hz down,x,y,rotation,scaling,device path" (hdr -1 = the screen has none). null when it cannot be read or two screens show the same picture
+[StructLayout(LayoutKind.Sequential)] struct DcColor2 { public DcHeader H; public uint Value, Encoding, Bits, Mode; }
+[StructLayout(LayoutKind.Sequential)] struct DcSet { public DcHeader H; public uint Value; }
+[DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(ref DcColor2 c);
+[DllImport("user32.dll")] static extern int DisplayConfigSetDeviceInfo(ref DcSet s);
+[DllImport("user32.dll")] static extern int SetDisplayConfig(uint np, [In] DcPath[] paths, uint nm, [In] DcMode[] modes, uint flags);
+static bool DcRead(out DcPath[] p, out DcMode[] m) {
+    uint np, nm; p = null; m = null; if (GetDisplayConfigBufferSizes(2, out np, out nm) != 0) return false;
+    p = new DcPath[np]; m = new DcMode[nm]; if (np == 0 || QueryDisplayConfig(2, ref np, p, ref nm, m, IntPtr.Zero) != 0 || np != p.Length) return false; Array.Resize(ref m, (int)nm);
+    for (int i = 0; i < p.Length; i++) { if (p[i].SrcMode >= m.Length || m[p[i].SrcMode].Type != 1) return false; for (int k = 0; k < i; k++) if (p[k].SrcId == p[i].SrcId && p[k].SrcLo == p[i].SrcLo && p[k].SrcHi == p[i].SrcHi) return false; }
+    return true;
+}
+static string DcName(DcPath p) { var t = new DcTarget(); t.H.Type = 2; t.H.Size = Marshal.SizeOf(t); t.H.Lo = p.TgtLo; t.H.Hi = p.TgtHi; t.H.Id = p.TgtId; return DisplayConfigGetDeviceInfo(ref t) == 0 ? t.Path : ""; }
+static int Hdr(DcPath p, int want) {   // -2 = only read. Windows 11 24H2 has its own HDR switch (15/16); before that HDR is the "advanced color" one (9/10)
+    var n = new DcColor2(); n.H.Type = 15; n.H.Size = Marshal.SizeOf(n); n.H.Lo = p.TgtLo; n.H.Hi = p.TgtHi; n.H.Id = p.TgtId; bool isNew = DisplayConfigGetDeviceInfo(ref n) == 0; int now;
+    if (isNew) now = (n.Value & 16) == 0 ? -1 : (n.Value & 32) != 0 ? 1 : 0;
+    else { var c = new DcColor(); c.H = n.H; c.H.Type = 9; c.H.Size = Marshal.SizeOf(c); now = DisplayConfigGetDeviceInfo(ref c) != 0 || (c.Value & 1) == 0 ? -1 : (c.Value & 2) != 0 ? 1 : 0; }
+    if (want < 0 || now < 0 || want == now) return now;
+    var s = new DcSet(); s.H = n.H; s.H.Type = isNew ? 16 : 10; s.H.Size = Marshal.SizeOf(s); s.Value = (uint)want; return DisplayConfigSetDeviceInfo(ref s) == 0 ? want : now;
+}
+public static string[] ScreenSave() {
+    DcPath[] p; DcMode[] m; if (!DcRead(out p, out m)) return null;
+    return Array.ConvertAll(p, x => { var s = m[x.SrcMode]; return string.Join(",", new object[] { Hdr(x, -2), s.W, s.H, x.HzNum, x.HzDen, s.X, s.Y, x.Rotation, x.Scaling, DcName(x) }); });
+}
+// all screens in one step. how: 0x40 = only ask Windows if it would work, 0x80 = until the next restart, 0x280 = also save it in Windows. 0 = done, -1 = other screens are connected than in the setup, else the Windows error
+public static int ScreenSet(string[] want, uint how) {
+    DcPath[] p; DcMode[] m; if (!DcRead(out p, out m) || p.Length != want.Length) return -1; bool change = (how & 0x240) != 0; var hdr = new int[p.Length];
+    for (int i = 0; i < p.Length; i++) {
+        string name = DcName(p[i]); var f = Array.Find(want, w => w.EndsWith("," + name, StringComparison.OrdinalIgnoreCase)); if (name == "" || f == null) return -1;
+        var v = Array.ConvertAll(f.Substring(0, f.Length - name.Length - 1).Split(','), long.Parse); hdr[i] = (int)v[0]; var s = m[p[i].SrcMode];
+        bool timing = s.W != v[1] || s.H != v[2] || p[i].HzNum * (double)v[4] != p[i].HzDen * (double)v[3] || p[i].Rotation != v[7] || p[i].Scaling != v[8];
+        change |= timing || s.X != v[5] || s.Y != v[6]; s.W = (int)v[1]; s.H = (int)v[2]; s.X = (int)v[5]; s.Y = (int)v[6]; m[p[i].SrcMode] = s;
+        if (timing) { p[i].HzNum = (uint)v[3]; p[i].HzDen = (uint)v[4]; p[i].Rotation = (uint)v[7]; p[i].Scaling = (uint)v[8]; p[i].TgtMode = 0xFFFFFFFF; }   // no signal timing given: Windows picks the one that fits the refresh rate
+    }
+    int r = change ? SetDisplayConfig((uint)p.Length, p, (uint)m.Length, m, 0x420 | how) : 0;   // 0x420 = use what is given, small corrections allowed
+    if (r == 0 && how != 0x40) for (int i = 0; i < p.Length; i++) Hdr(p[i], hdr[i]);
+    return r;
+}
+public static int ScreenBack(string[] old) { int r = ScreenSet(old, 0x80); return r == 0 ? 0 : SetDisplayConfig(0, null, 0, null, 0x8F); }   // if that fails: what Windows itself saved for these screens
 // Main monitor refresh rate: {current Hz, highest Hz at the current resolution}, and setting it (saved, like Display settings does).
 [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct DevMode {
     [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Name; public short Spec, Drv, Size, Extra; public int Fields, X, Y, Orient, Fixed;
@@ -847,7 +891,7 @@ public static class Files {
             if (x.Length != y.Length) return false; x.Position = 0; y.Position = 0;
             for (;;) { if (Cancel) return false; int n = Fill(x, a); if (n != Fill(y, b) || memcmp(a, b, (UIntPtr)(uint)n) != 0) return false; if (n == 0) return true; }
         }
-        static void Plain(string p, int kind) {   // still what was scanned, and no link on the way to it
+        internal static void Plain(string p, int kind) {   // still what was scanned, and no link on the way to it
             if (Kind(p) != kind) throw new System.IO.IOException("it is no longer there"); for (string d = System.IO.Path.GetDirectoryName(p); d != null && d.Length > 3; d = System.IO.Path.GetDirectoryName(d)) if (Kind(d) != 2) throw new System.IO.IOException("its folder is now a link to another place");
         }
         void Move(string p) {
@@ -856,6 +900,118 @@ public static class Files {
             try { op.SetOperationFlags(0x20080614); op.DeleteItem(it, s); hr = op.PerformOperations(); }   // ADDUNDORECORD | RECYCLEONDELETE | no windows
             finally { Marshal.FinalReleaseComObject(op); Marshal.FinalReleaseComObject(it); }
             if (s.Made != "") Bin.Add(s.Made); if (s.Refused) throw new System.IO.IOException("the Recycle Bin of this drive cannot take it"); if (Kind(p) != 0) throw new System.IO.IOException(hr < 0 ? Marshal.GetExceptionForHR(hr).Message : "Windows did not move it to the Recycle Bin");
+        }
+    }
+    [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)] static extern int StrCmpLogicalW(string a, string b);
+    // renaming many files. A name another file has right now is never a target, so the order does not matter and each rename can be undone by itself
+    public class RenRow { public string Dir, Old, New = "", Why = ""; public long Size, Time; public bool Go { get { return Why == "" && New != Old; } } }
+    public class RenRules { public string Find = "", With = "", Name = "", Front = "", Back = ""; public int Case, Number, Date, From = 1; }   // Case: 1 lower, 2 upper, 3 title. Number and Date: 1 in front, 2 at the end
+    public class Renamer {
+        public const int Most = 10000; public volatile bool Cancel, Done; public bool Full; public string Root = "", Error = ""; public int Skipped, At;
+        public List<RenRow> Rows = new List<RenRow>(); public List<string> Ok = new List<string>(), Left = new List<string>(), Keep = new List<string>();
+        readonly Dictionary<string, HashSet<string>> have = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        public void Start(string root, bool deep, string[] skip, string names) { Go(() => Scan(root, deep, skip, names)); }
+        public void Scan(string root, bool deep, string[] skipDirs, string skipNames) {
+            try {
+                Root = root.TrimEnd('\\'); if (Root.Length > 2) Recycler.Plain(Root, 2); var skip = new HashSet<string>(skipDirs, StringComparer.OrdinalIgnoreCase); var rx = new System.Text.RegularExpressions.Regex(skipNames, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                var todo = new Queue<string>(); todo.Enqueue("");
+                while (todo.Count > 0 && !Full && !Cancel) {
+                    string rel = todo.Dequeue(), dir = rel == "" ? Root : Root + "\\" + rel; List<FD> l; try { l = Read(dir); } catch (System.IO.IOException) { if (rel == "") throw; Skipped++; continue; }
+                    l.Sort((a, b) => { int c = StrCmpLogicalW(a.Name, b.Name); return c != 0 ? c : string.CompareOrdinal(a.Name, b.Name); }); var set = have[rel] = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var d in l) {
+                        set.Add(d.Name); bool link = (d.Attr & 0x400) != 0 && (d.Tag & 0x20000000) != 0; if (link || (d.Attr & 6) != 0) continue;   // links, hidden files and Windows' own stay as they are
+                        if ((d.Attr & 0x10) != 0) { if (deep && !skip.Contains(dir + "\\" + d.Name) && !rx.IsMatch(d.Name)) todo.Enqueue(rel == "" ? d.Name : rel + "\\" + d.Name); continue; }
+                        if (Rows.Count >= Most) { Full = true; break; } Rows.Add(new RenRow { Dir = rel, Old = d.Name, Size = ((long)d.SizeHigh << 32) | d.SizeLow, Time = d.W });
+                    }
+                }
+            } catch (Exception e) { Error = e.Message; } finally { Done = true; }
+        }
+        static readonly System.Text.RegularExpressions.Regex device = new System.Text.RegularExpressions.Regex("^(con|prn|aux|nul|conin\\$|conout\\$|(com|lpt)[0-9\u00B9\u00B2\u00B3])\\s*(\\.|$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        public static string BadName(string n) {
+            if (n.Trim() == "") return "the name would be empty"; if (n.IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) >= 0) return "it has a character Windows does not allow in a name";
+            foreach (char c in n) if (char.IsControl(c) || (c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069')) return "it has a character Windows does not allow in a name";   // the last two groups turn the reading direction around, to hide what a file is
+            if (n.EndsWith(".") || n.EndsWith(" ")) return "it would end with a dot or a space"; if (device.IsMatch(n)) return "Windows keeps this name for itself"; return n.Length > 255 ? "the name would be too long" : "";
+        }
+        static string Make(RenRow f, RenRules r, string number) {
+            int i = f.Old.LastIndexOf('.'); string end = i > 0 ? f.Old.Substring(i) : "", n = r.Name != "" ? r.Name : i > 0 ? f.Old.Substring(0, i) : f.Old;   // the part after the last dot always stays
+            if (r.Find != "") n = System.Text.RegularExpressions.Regex.Replace(n, System.Text.RegularExpressions.Regex.Escape(r.Find), r.With.Replace("$", "$$"), System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+            var t = System.Globalization.CultureInfo.InvariantCulture.TextInfo; if (r.Case == 1) n = t.ToLower(n); else if (r.Case == 2) n = t.ToUpper(n); else if (r.Case == 3) n = t.ToTitleCase(t.ToLower(n));
+            string day = r.Date == 0 ? "" : DateTime.FromFileTime(f.Time).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+            if (r.Number == 1) n = number + " " + n; if (r.Date == 1) n = day + " " + n; if (r.Number == 2) n += " " + number; if (r.Date == 2) n += " " + day;
+            if (r.Number > 0 || r.Date > 0) n = n.Trim(); return r.Front + n + r.Back + end;
+        }
+        public void Sample() { have[""] = new HashSet<string>(StringComparer.OrdinalIgnoreCase); }   // for the pictures of the page
+        public int Plan(RenRules r) {   // fills in every new name and why it cannot be used; returns how many files would change
+            int wide = Math.Max(2, (r.From + (long)Rows.Count - 1).ToString().Length), i = 0, go = 0; var want = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var f in Rows) { f.New = Make(f, r, (r.From + (long)i++).ToString("D" + wide)); f.Why = f.New == f.Old ? "" : BadName(f.New); string k = f.Dir + "\\" + f.New; int n; want.TryGetValue(k, out n); want[k] = n + 1; }
+            foreach (var f in Rows) {
+                if (f.New == f.Old || f.Why != "") continue; int full = Root.Length + 1 + (f.Dir == "" ? 0 : f.Dir.Length + 1) + f.New.Length;
+                if (full > 259 && f.New.Length > f.Old.Length) f.Why = "the whole path would be too long";
+                else if (!f.New.Equals(f.Old, StringComparison.OrdinalIgnoreCase) && have[f.Dir].Contains(f.New)) f.Why = "another file or folder has this name now";
+                else if (want[f.Dir + "\\" + f.New] > 1) f.Why = "more than one file would get this name";
+                if (f.Why == "") go++;
+            }
+            return go;
+        }
+        static string Real(string p) { FD d; IntPtr h = FindFirstFileW(L(p), out d); if (h == (IntPtr)(-1)) return null; FindClose(h); return d.Name; }   // the name as it is written on the drive
+        static bool Safe(string s) { return s != "" && s != "." && s != ".." && s.IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) < 0; }
+        void Swap(string dir, string from, string to) {
+            Recycler.Plain(dir + "\\" + from, 1); if (!from.Equals(to, StringComparison.OrdinalIgnoreCase) && Real(dir + "\\" + to) != null) throw new System.IO.IOException("another file or folder has this name now"); Files.Move(dir + "\\" + from, dir + "\\" + to, false);
+        }
+        string At2(string rel) { return rel == "" ? Root : Root + "\\" + rel; }
+        public static string Line(RenRow f) { return f.Dir + "|" + f.Old + "|" + f.New + "|" + f.Size + "|" + f.Time; }   // | is never part of a name
+        public string[] Lines() { var l = new List<string>(); foreach (var f in Rows) if (f.Go) l.Add(Line(f)); return l.ToArray(); }
+        public void Run() {
+            foreach (var f in Rows) { if (Cancel) return; if (!f.Go) continue; At++; try { Swap(At2(f.Dir), f.Old, f.New); Ok.Add(Line(f)); } catch (Exception e) { Left.Add(f.Old + "\n" + e.Message); } }
+        }
+        // open: the app was closed in the middle, so the list says what was planned; then only a file that is really the same one is touched
+        public void Undo(string root, string[] lines, bool open) {
+            Root = root.TrimEnd('\\'); if (Kind(Root) != 2) throw new System.IO.IOException("the folder is not there right now");   // a drive that is unplugged: the list stays
+            for (int i = lines.Length - 1; i >= 0; i--) {
+                var x = lines[i].Split('|'); long size, time; bool good = x.Length == 5 && Safe(x[1]) && Safe(x[2]) && long.TryParse(x[3], out size) & long.TryParse(x[4], out time); if (good && x[0] != "") foreach (var s in x[0].Split('\\')) good &= Safe(s); if (!good) continue;
+                if (Cancel) { Keep.Add(lines[i]); continue; } At++; string dir = At2(x[0]), at = dir + "\\" + x[2];
+                try {
+                    if (Kind(dir) != 2) { Left.Add(x[2] + "\nthe folder is not there right now"); Keep.Add(lines[i]); continue; }
+                    FD d; IntPtr h = FindFirstFileW(L(at), out d); if (h != (IntPtr)(-1)) FindClose(h); bool there = h != (IntPtr)(-1) && d.Name == x[2];
+                    if (open && (!there || (((long)d.SizeHigh << 32) | d.SizeLow).ToString() != x[3] || d.W.ToString() != x[4])) { if (there) Left.Add(x[2] + "\nit was changed since"); continue; }
+                    if (!there) { Left.Add(x[2] + "\nit is no longer there"); continue; }
+                    try { Swap(dir, x[2], x[1]); Ok.Add(lines[i]); } catch (Exception e) { Left.Add(x[2] + "\n" + e.Message); Keep.Add(lines[i]); }
+                } catch (Exception e) { Left.Add(x[2] + "\n" + e.Message); Keep.Add(lines[i]); }
+            }
+            Keep.Reverse();
+        }
+    }
+    // overwrite once with random bytes, then delete the very file that was overwritten
+    public class Shredder {
+        [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle h, int what, ref byte on, int n);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern uint GetFinalPathNameByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle h, System.Text.StringBuilder s, uint n, uint f);
+        public volatile bool Cancel, Done; public int At, Total; public long Bytes, All; public List<string> Gone = new List<string>(), Left = new List<string>();
+        static string Full(string p) { try { return System.IO.Path.GetFullPath(p); } catch (System.IO.PathTooLongException) { return p; } }
+        public static string Why(string p, out long size) {   // "" when it can be done
+            size = 0; if (p.StartsWith(@"\\")) return "it is not on a drive of this PC"; try { Recycler.Plain(p, 1); } catch (Exception e) { return e.Message; }
+            FD d; IntPtr h = FindFirstFileW(L(p), out d); if (h == (IntPtr)(-1)) return "it is no longer there"; FindClose(h); size = ((long)d.SizeHigh << 32) | d.SizeLow;
+            if ((d.Attr & 4) != 0) return "it belongs to Windows"; if ((d.Attr & 0x441000) != 0) return "it is only online, not on this PC";
+            return (d.Attr & 0xA00) != 0 ? "Windows keeps it compressed, so the old data would not be overwritten" : "";
+        }
+        public void Start(string[] files) { Total = files.Length; Go(() => Run(files)); }
+        public void Run(string[] files) {
+            Total = files.Length; try { foreach (var f in files) { if (Cancel) return; At++; try { One(Full(f)); Gone.Add(f); } catch (Exception e) { Left.Add(f + "\n" + e.Message); } } } finally { Done = true; }
+        }
+        public void Over(System.IO.Stream s) {
+            long left = All = s.Length; Bytes = 0; s.Position = 0; var b = new byte[1 << 20]; using (var r = new System.Security.Cryptography.RNGCryptoServiceProvider())
+                while (left > 0) { r.GetBytes(b); int k = (int)Math.Min(b.Length, left); s.Write(b, 0, k); left -= k; Bytes += k; }
+        }
+        void One(string p) {
+            long n; string why = Why(p, out n); if (why != "") throw new System.IO.IOException(why); uint a = GetFileAttributesW(L(p)); if ((a & 1) != 0) SetFileAttributesW(L(p), a & ~1u);
+            bool begun = false; try {
+                var h = CreateFileW(L(p), 0xC0010000, 0, IntPtr.Zero, 3, 0x80000000, IntPtr.Zero); if (h.IsInvalid) throw Bad(p);
+                using (var s = new System.IO.FileStream(h, System.IO.FileAccess.ReadWrite, 1)) {
+                    var at = new System.Text.StringBuilder(33000); if (GetFinalPathNameByHandleW(h, at, 33000, 0) == 0 || !at.ToString().Equals(L(p), StringComparison.OrdinalIgnoreCase)) throw new System.IO.IOException("its folder is now a link to another place");
+                    if (Look(s, p).Linked) throw new System.IO.IOException("it shares its data with another file name, which would lose it too");
+                    begun = s.Length > 0; Over(s);
+                    if (!FlushFileBuffers(h)) throw Bad(p); byte on = 1; if (!SetFileInformationByHandle(h, 4, ref on, 1)) throw Bad(p);
+                }
+            } catch (Exception e) { if ((a & 1) != 0) SetFileAttributesW(L(p), a); if (begun) throw new System.IO.IOException("it was partly overwritten and is still there. " + e.Message); throw; }
         }
     }
 }
@@ -943,12 +1099,16 @@ public static class Wins {
             uint pid = Pid(h); if (pid == me) return true; r.Add(Read(h, t)); return true; }, IntPtr.Zero);
         return r;
     }
-    public static Win Read(IntPtr h, string title) { Old o; kept.TryGetValue(h, out o); uint pid = Pid(h); return new Win { H = h, Title = title, Pid = pid, Path = PathOf(pid), Top = (Get(h, -20) & 8) != 0, See = o == null ? 100 : o.See, Bare = o != null && o.HasBare }; }
+    public static Win Read(IntPtr h, string title) {
+        Old o; bool top = (Get(h, -20) & 8) != 0; if (kept.TryGetValue(h, out o) && o.HasTop && o.Top == top) { o.HasTop = false; Drop(h, o); }   // the program or Windows put it back itself
+        uint pid = Pid(h); return new Win { H = h, Title = title, Pid = pid, Path = PathOf(pid), Top = top, See = o == null ? 100 : o.See, Bare = o != null && o.HasBare };
+    }
     static Old Keep(IntPtr h) { Old o; if (kept.TryGetValue(h, out o) && Alive(h, o)) return o; return kept[h] = new Old { Pid = Pid(h) }; }
     static void Drop(IntPtr h, Old o) { if (!o.HasTop && !o.HasSee && !o.HasBare) kept.TryRemove(h, out gone); }
     public static bool Top(IntPtr h, bool on) {
         var o = Keep(h); bool was = (Get(h, -20) & 8) != 0; if (!o.HasTop) { o.HasTop = true; o.Top = was; }
-        SetWindowPos(h, new IntPtr(on ? -1 : -2), 0, 0, 0, 0, 0x13); if (o.Top == on) o.HasTop = false; Drop(h, o); return ((Get(h, -20) & 8) != 0) == on;
+        bool first = o.Top; SetWindowPos(h, new IntPtr(on ? -1 : -2), 0, 0, 0, 0, 0x13); bool now = (Get(h, -20) & 8) != 0;
+        o = Keep(h); o.Top = first; o.HasTop = now != first; Drop(h, o); return now == on;   // what the window is now decides, not what was asked: Windows says yes but does nothing when this app is not in front, and a program can refuse too
     }
     public static bool See(IntPtr h, int pct) {
         var o = Keep(h); long ex = Get(h, -20);
@@ -1138,6 +1298,50 @@ public static class Hotkeys {
     }
     public static void Remove(int id) { UnregisterHotKey(hwnd, id); }
 }
+// the text somebody just copied, for the clipboard history. Nothing is read while it is off, and texts that a password manager marks as private are left alone
+public static class Clip {
+    [DllImport("user32.dll")] static extern bool AddClipboardFormatListener(IntPtr h);
+    [DllImport("user32.dll")] static extern bool RemoveClipboardFormatListener(IntPtr h);
+    [DllImport("user32.dll")] static extern bool OpenClipboard(IntPtr h);
+    [DllImport("user32.dll")] static extern bool CloseClipboard();
+    [DllImport("user32.dll")] static extern bool IsClipboardFormatAvailable(uint f);
+    [DllImport("user32.dll")] static extern IntPtr GetClipboardData(uint f);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterClipboardFormatW(string n);
+    [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr h);
+    [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr h);
+    [DllImport("kernel32.dll")] static extern UIntPtr GlobalSize(IntPtr h);
+    public static event Action<string> Copied; public const int Most = 100000; static IntPtr hwnd; static System.Windows.Interop.HwndSource src; static volatile bool on; static volatile int turn;
+    public static bool On { get { return on; } }
+    public static bool Start(System.Windows.Window w) {
+        if (on) return true; hwnd = new System.Windows.Interop.WindowInteropHelper(w).EnsureHandle(); if (src == null) { src = System.Windows.Interop.HwndSource.FromHwnd(hwnd); src.AddHook(Hook); } return on = AddClipboardFormatListener(hwnd);
+    }
+    public static void Stop() { if (on) RemoveClipboardFormatListener(hwnd); on = false; turn++; }
+    public static void Forget() { turn++; }   // what is still being read does not arrive any more
+    static IntPtr Hook(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) {
+        if (msg == 0x031D && on) { int mine = turn; var ui = src.Dispatcher;   // on another thread: the program that copied may take its time to hand it over
+            System.Threading.ThreadPool.QueueUserWorkItem(x => { string s = null; try { s = Read(); } catch (Exception) { } if (s != null) ui.BeginInvoke(new Action(() => { if (on && mine == turn && Copied != null) Copied(s); })); }); }
+        return IntPtr.Zero;
+    }
+    static byte[] Get(uint f) {   // null: not there
+        if (!IsClipboardFormatAvailable(f)) return null; IntPtr h = GetClipboardData(f), p = h == IntPtr.Zero ? h : GlobalLock(h); if (p == IntPtr.Zero) return new byte[0];
+        try { long n = (long)GlobalSize(h).ToUInt64(); if (n > 2 * Most + 2) return new byte[0]; var b = new byte[n]; Marshal.Copy(p, b, 0, b.Length); return b; } finally { GlobalUnlock(h); }
+    }
+    static string Read() {
+        for (int i = 0; i < 10; i++) { if (OpenClipboard(IntPtr.Zero)) { try { return Pick(n => Get(n == "" ? 13u : RegisterClipboardFormatW(n))); } finally { CloseClipboard(); } } System.Threading.Thread.Sleep(40); }
+        return null;
+    }
+    public static string Pick(Func<string, byte[]> get) {   // "" is the text itself; null: not for the history
+        if (get("ExcludeClipboardContentFromMonitorProcessing") != null || get("Clipboard Viewer Ignore") != null) return null;
+        var c = get("CanIncludeInClipboardHistory"); if (c != null && (c.Length < 4 || BitConverter.ToInt32(c, 0) == 0)) return null;
+        var t = get(""); if (t == null || t.Length < 2) return null; string s = System.Text.Encoding.Unicode.GetString(t, 0, t.Length / 2 * 2); int end = s.IndexOf('\0'); if (end >= 0) s = s.Substring(0, end); return s.Trim() == "" ? null : s;
+    }
+}
+public static class Menus {   // Windows' right-click menu
+    [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)] static extern int SHLoadIndirectString(string s, System.Text.StringBuilder o, int n, IntPtr r);
+    [DllImport("shell32.dll")] static extern void SHChangeNotify(int e, uint f, IntPtr a, IntPtr b);
+    public static string Text(string s) { if (string.IsNullOrEmpty(s) || s[0] != '@') return s ?? ""; var o = new System.Text.StringBuilder(1024); return SHLoadIndirectString(s, o, 1024, IntPtr.Zero) == 0 ? o.ToString() : ""; }   // "@file,-12" and "@{app?ms-resource...}"
+    public static void Changed() { SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero); }
+}
 // crosshair: one small click-through picture in the middle of a monitor. Everything is in real screen pixels, so display scaling never blurs or moves it.
 // It only draws: nothing here looks at the screen, the game or the mouse.
 public static class Cross {
@@ -1254,14 +1458,30 @@ public static class Discord {
     public static bool Send(string json) { try { if (!Connected) return false; Frame(1, json); return true; } catch { Close(); return false; } }
     public static void Close() { try { if (pipe != null) pipe.Dispose(); } catch { } pipe = null; }
 }
+// frame times of one game session, counted in steps of 0.1 ms: hours of play stay at 80 KB. New frames only count after Keep says the game was in front meanwhile
+public class FrameLog {
+    const int N = 5001; readonly long[] all = new long[N], now = new long[N]; double allMs, nowMs; int pid = -1;
+    internal void Add(int id, double ms) { lock (all) { if (id != pid) return; now[Math.Min(N - 1, (int)(ms * 10))]++; nowMs += ms; } }
+    public void Keep(int id, bool front) {
+        lock (all) { if (front && id == pid) { for (int i = 0; i < N; i++) all[i] += now[i]; allMs += nowMs; } Array.Clear(now, 0, N); nowMs = 0; pid = front ? id : -1; }
+    }
+    // { average FPS, 1% low (the slowest 1% of frames, as in the frame test), minutes measured }; null under a minute
+    public double[] Stats() {
+        lock (all) {
+            if (allMs < 60000) return null; long n = 0; foreach (var c in all) n += c;
+            long want = Math.Max(1, n / 100), left = want; double ms = 0; for (int i = N - 1; i >= 0 && left > 0; i--) { long k = Math.Min(left, all[i]); ms += k * (i + 0.5) / 10; left -= k; }
+            return new[] { Math.Round(1000 * n / allMs, 1), Math.Round(1000 * want / ms, 1), Math.Round(allMs / 60000, 1) };
+        }
+    }
+}
 // Live frame rate from PresentMon's CSV on stdout: per process, the frames of the last second (from their frame times,
 // so output buffering cannot skew it)
 public class FpsStream {
     Process p; readonly object l = new object();
-    readonly Dictionary<int, Queue<double>> q = new Dictionary<int, Queue<double>>();
+    readonly Dictionary<int, Queue<double[]>> q = new Dictionary<int, Queue<double[]>>();   // frame time, ms the graphics card worked on it, V-Sync interval (-1: not known)
     readonly Dictionary<int, double> sum = new Dictionary<int, double>();
     readonly Dictionary<int, int> seen = new Dictionary<int, int>();
-    public volatile string Error; public volatile bool Running;
+    public volatile string Error; public volatile bool Running; public volatile FrameLog Log;
     public bool Start(string exe, string session) {
         try {
             var psi = new ProcessStartInfo(exe, "--output_stdout --no_console_stats --stop_existing_session --session_name " + session + " --exclude dwm.exe");
@@ -1273,8 +1493,8 @@ public class FpsStream {
         } catch (Exception e) { Error = e.Message; Running = false; return false; }
     }
     public void Feed(string header, IEnumerable<string> lines) {   // also used by the self-test
-        var cols = header.Split(','); int pid = -1, ms = -1, busy = -1, wait = -1;
-        for (int i = 0; i < cols.Length; i++) { var c = cols[i].Trim().ToLowerInvariant(); if (c == "processid") pid = i; else if (c == "msbetweenpresents") ms = i; else if (c == "mscpubusy") busy = i; else if (c == "mscpuwait") wait = i; }
+        var cols = header.Split(','); int pid = -1, ms = -1, busy = -1, wait = -1, gpu = -1, sync = -1;
+        for (int i = 0; i < cols.Length; i++) { var c = cols[i].Trim().ToLowerInvariant(); if (c == "processid") pid = i; else if (c == "msbetweenpresents") ms = i; else if (c == "mscpubusy") busy = i; else if (c == "mscpuwait") wait = i; else if (c == "msgpubusy") gpu = i; else if (c == "syncinterval") sync = i; }
         if (pid < 0 || (ms < 0 && (busy < 0 || wait < 0))) { Error = "Unexpected PresentMon output"; return; }
         int need = Math.Max(pid, Math.Max(ms, Math.Max(busy, wait)));
         foreach (var line in lines) {
@@ -1283,10 +1503,11 @@ public class FpsStream {
             if (ms >= 0) { if (!double.TryParse(f[ms], NumberStyles.Float, CultureInfo.InvariantCulture, out v)) continue; }
             else { if (!double.TryParse(f[busy], NumberStyles.Float, CultureInfo.InvariantCulture, out a) || !double.TryParse(f[wait], NumberStyles.Float, CultureInfo.InvariantCulture, out b)) continue; v = a + b; }
             if (v <= 0 || v > 5000) continue;
+            var log = Log; if (log != null) log.Add(id, v);
             lock (l) {
-                Queue<double> qq; if (!q.TryGetValue(id, out qq)) { q[id] = qq = new Queue<double>(); sum[id] = 0; }
-                qq.Enqueue(v); sum[id] += v; seen[id] = Environment.TickCount;
-                while (qq.Count > 1 && sum[id] - qq.Peek() >= 1000) sum[id] -= qq.Dequeue();
+                Queue<double[]> qq; if (!q.TryGetValue(id, out qq)) { q[id] = qq = new Queue<double[]>(); sum[id] = 0; }
+                qq.Enqueue(new[] { v, Num(f, gpu), Num(f, sync) }); sum[id] += v; seen[id] = Environment.TickCount;
+                while (qq.Count > 1 && sum[id] - qq.Peek()[0] >= 1000) sum[id] -= qq.Dequeue()[0];
             }
         }
     }
@@ -1301,7 +1522,16 @@ public class FpsStream {
         lock (l) { int best = -1, n = 0; foreach (var kv in q) { if (kv.Key == exclude || Environment.TickCount - seen[kv.Key] > 2000) continue; if (kv.Value.Count > n) { n = kv.Value.Count; best = kv.Key; } } return best; }
     }
     public double Fps(int id) {   // -1: no frames from this process in the last 2 s
-        lock (l) { Queue<double> qq; if (!q.TryGetValue(id, out qq) || qq.Count < 2 || Environment.TickCount - seen[id] > 2000) return -1; return qq.Count * 1000.0 / sum[id]; }
+        lock (l) { Queue<double[]> qq; if (!q.TryGetValue(id, out qq) || qq.Count < 2 || Environment.TickCount - seen[id] > 2000) return -1; return qq.Count * 1000.0 / sum[id]; }
+    }
+    static double Num(string[] f, int i) { double v; return i >= 0 && i < f.Length && double.TryParse(f[i], NumberStyles.Float, CultureInfo.InvariantCulture, out v) && v >= 0 ? v : -1; }
+    // the last second of a process: FPS, % of the time the graphics card worked on its frames, % of frames with V-Sync (-1: not known); null: no frames
+    public double[] Look(int id) {
+        double fps = Fps(id); if (fps <= 0) return null;
+        lock (l) {
+            double t = 0, g = 0; int n = 0, on = 0; foreach (var x in q[id]) { if (x[1] >= 0) { t += x[0]; g += x[1]; } if (x[2] >= 0) { n++; if (x[2] >= 1) on++; } }
+            return new[] { fps, t > 0 ? Math.Min(100, 100 * g / t) : -1, n > 0 ? 100.0 * on / n : -1 };
+        }
     }
     public void Stop() { try { if (p != null && !p.HasExited) p.Kill(); } catch { } Running = false; }
 }
@@ -1717,6 +1947,85 @@ public class MicTest {
         return new[] { r, Math.Round(Db(peak)).ToString(), Math.Round(voice).ToString(), Math.Round(noise).ToString() };
     }
 }
+// soundboard: Media Foundation (part of Windows) turns a wav or mp3 into samples piece by piece, WASAPI plays them on the chosen device. The s methods are never called, they only hold their place
+[Guid("44AE0FA8-EA31-4109-8D2E-4CAE4997C555"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMFMediaType { void s0(); void s1(); void s2(); void s3(); [PreserveSig] int GetUINT32(ref Guid k, out int v); void s5(); void s6(); void s7(); void s8(); void s9(); void s10(); void s11(); void s12(); void s13(); void s14(); void s15(); void s16(); void s17(); void s18(); void s19(); void s20(); [PreserveSig] int SetGUID(ref Guid k, ref Guid v); }
+[Guid("70AE66F2-C809-4E4F-8915-BDCB406B7993"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMFSourceReader {
+    void s0(); void s1(); void s2(); [PreserveSig] int GetCurrentMediaType(int stream, out IMFMediaType t); [PreserveSig] int SetCurrentMediaType(int stream, IntPtr z, IMFMediaType t); void s5();
+    [PreserveSig] int ReadSample(int stream, int ctl, out int which, out int flags, out long time, out IMFSample s);
+}
+[Guid("C40A00F2-B93A-4D80-AE8C-5A1C634F58E4"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMFSample { void s0(); void s1(); void s2(); void s3(); void s4(); void s5(); void s6(); void s7(); void s8(); void s9(); void s10(); void s11(); void s12(); void s13(); void s14(); void s15(); void s16(); void s17(); void s18(); void s19(); void s20(); void s21(); void s22(); void s23(); void s24(); void s25(); void s26(); void s27(); void s28(); void s29(); void s30(); void s31(); void s32(); void s33(); void s34(); void s35(); void s36(); void s37(); [PreserveSig] int ConvertToContiguousBuffer(out IMFMediaBuffer b); }
+[Guid("045FA593-8799-42B8-BC8D-8968C6453507"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMFMediaBuffer { [PreserveSig] int Lock(out IntPtr p, out int max, out int len); [PreserveSig] int Unlock(); }
+public class SoundFile : IDisposable {
+    [DllImport("mfplat.dll")] static extern int MFStartup(int version, int flags);
+    [DllImport("mfplat.dll")] static extern int MFCreateMediaType(out IMFMediaType t);
+    [DllImport("mfreadwrite.dll", CharSet = CharSet.Unicode)] static extern int MFCreateSourceReaderFromURL(string file, IntPtr attributes, out IMFSourceReader r);
+    const int Audio = -3;   // the first audio stream
+    IMFSourceReader r; public int Rate, Ch;
+    public SoundFile(string file) {
+        int hr; IMFMediaType t;
+        try { hr = MFStartup(0x20070, 1); if (hr == 0) hr = MFCreateSourceReaderFromURL(file, IntPtr.Zero, out r); }
+        catch (DllNotFoundException) { throw new Exception("This Windows has no media support. On Windows N, install the Media Feature Pack under Settings, Optional features."); }
+        if (hr != 0) throw new Exception("Windows cannot read this sound file. It may be damaged or not really a wav or mp3.");
+        Guid major = new Guid("48EBA18E-F8C9-4687-BF11-0A74C9F96A8F"), audio = new Guid("73647561-0000-0010-8000-00AA00389B71"), sub = new Guid("F7E34C9A-42E8-4714-B74B-CB29D72C35E5"), flt = new Guid("00000003-0000-0010-8000-00AA00389B71");
+        Guid rate = new Guid("5FAEEAE7-0290-4C31-9E8A-C534F68D9DBA"), ch = new Guid("37E48BF5-645E-4C5B-89DE-ADA9E29B696A");
+        if (MFCreateMediaType(out t) != 0 || t.SetGUID(ref major, ref audio) != 0 || t.SetGUID(ref sub, ref flt) != 0 || r.SetCurrentMediaType(Audio, IntPtr.Zero, t) != 0 || r.GetCurrentMediaType(Audio, out t) != 0
+            || t.GetUINT32(ref rate, out Rate) != 0 || t.GetUINT32(ref ch, out Ch) != 0 || Rate < 1 || Ch < 1) { Dispose(); throw new Exception("Windows cannot read this sound file. It may be damaged or not really a wav or mp3."); }
+        if (Ch > 2) { Dispose(); throw new Exception("This file has more than two channels. Convert it to stereo first."); }
+    }
+    public float[] Next() {   // the next piece, null at the end
+        while (true) {
+            int which, flags; long time; IMFSample s; if (r.ReadSample(Audio, 0, out which, out flags, out time, out s) != 0 || (flags & 3) != 0) return null;   // 1 = error, 2 = end
+            if (s == null) continue;
+            IMFMediaBuffer b; if (s.ConvertToContiguousBuffer(out b) != 0) return null;
+            IntPtr p; int max, len; if (b.Lock(out p, out max, out len) != 0) return null;
+            var f = new float[len / 4]; Marshal.Copy(p, f, 0, f.Length); b.Unlock(); Marshal.ReleaseComObject(b); Marshal.ReleaseComObject(s);
+            if (f.Length > 0) return f;
+        }
+    }
+    public void Dispose() { if (r != null) { Marshal.ReleaseComObject(r); r = null; } }   // or the file stays locked
+}
+public static class Board {
+    class Voice { public int Id; public volatile float Vol; public volatile bool Stop; }
+    static readonly List<Voice> live = new List<Voice>(); public static volatile string Error;
+    public static bool Playing(int id) { lock (live) return live.Exists(v => v.Id == id && !v.Stop); }
+    public static bool Any { get { lock (live) return live.Count > 0; } }
+    public static void Volume(int id, int pct) { lock (live) foreach (var v in live) if (v.Id == id) v.Vol = pct / 100f; }
+    public static void Stop(int id) { lock (live) foreach (var v in live) if (id == 0 || v.Id == id) v.Stop = true; }   // 0 = all
+    public static void Play(int id, string file, string[] devices, int pct) {
+        Error = null;
+        foreach (var dev in devices) {
+            var v = new Voice { Id = id, Vol = pct / 100f }; string d = dev; lock (live) { if (live.Count >= 16) return; live.Add(v); }
+            var t = new System.Threading.Thread(() => { try { Run(v, file, d); } catch (Exception e) { Error = e.Message; } finally { lock (live) live.Remove(v); } });
+            t.IsBackground = true; t.SetApartmentState(System.Threading.ApartmentState.MTA); t.Start();
+        }
+    }
+    static void Run(Voice v, string file, string device) {
+        IntPtr fmt = Marshal.AllocHGlobal(18); IAudioClient c = null;
+        try {
+            using (var clip = new SoundFile(file)) {
+                int ch = clip.Ch; Marshal.WriteInt16(fmt, 0, 3); Marshal.WriteInt16(fmt, 2, (short)ch); Marshal.WriteInt32(fmt, 4, clip.Rate); Marshal.WriteInt32(fmt, 8, clip.Rate * ch * 4);
+                Marshal.WriteInt16(fmt, 12, (short)(ch * 4)); Marshal.WriteInt16(fmt, 14, 32); Marshal.WriteInt16(fmt, 16, 0);
+                c = EqEngine.Client((IMMDeviceEnumerator)new MMDeviceEnumeratorCom(), device); EqEngine.Check(c.Initialize(0, unchecked((int)0x88000000), 1500000, 0, fmt, IntPtr.Zero), "start playing");   // Windows converts the rate
+                object o; var g = typeof(IAudioRenderClient).GUID; EqEngine.Check(c.GetService(ref g, out o), "start playing"); var ren = (IAudioRenderClient)o;
+                uint size, pad; EqEngine.Check(c.GetBufferSize(out size), "start playing"); var part = clip.Next(); int at = 0; bool on = false;
+                while (!v.Stop) {
+                    EqEngine.Check(c.GetCurrentPadding(out pad), "play"); if (part == null && pad == 0) break;
+                    int n = part == null ? 0 : Math.Min((int)(size - pad), (part.Length - at) / ch);
+                    if (n > 0) {
+                        IntPtr p; EqEngine.Check(ren.GetBuffer((uint)n, out p), "play"); float k = v.Vol; for (int i = at; i < at + n * ch; i++) part[i] *= k;
+                        Marshal.Copy(part, at, p, n * ch); ren.ReleaseBuffer((uint)n, 0); at += n * ch; if (at + ch > part.Length) { part = clip.Next(); at = 0; }
+                    }
+                    if (!on && (n == 0 || part == null)) { on = true; EqEngine.Check(c.Start(), "start playing"); }   // only with a full buffer: no crack at the start
+                    if (n == 0 || part == null) System.Threading.Thread.Sleep(10);
+                }
+            }
+        } finally { try { if (c != null) c.Stop(); } catch { } Marshal.FreeHGlobal(fmt); }
+    }
+}
 public static class Audio {
     static IMMDevice DefDev() { IMMDevice dev; var en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom(); return en.GetDefaultAudioEndpoint(0, 1, out dev) == 0 ? dev : null; }   // eRender, eMultimedia
     static List<IAudioSessionControl2> All() {
@@ -1823,6 +2132,7 @@ public class TaskList {
 
 # Console tools run without a window: the .exe has no console, so each call would otherwise flash one.
 function Invoke-Hidden([string]$Exe, [object[]]$ArgList) {
+    if ($Exe -notmatch '[\\/]') { $sys = "$env:windir\System32\$Exe"; if (Test-Path -LiteralPath $sys) { $Exe = $sys } }   # by name alone, Windows would first run one lying next to the app
     $psi = New-Object Diagnostics.ProcessStartInfo $Exe
     $psi.Arguments = ($ArgList | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } }) -join ' '
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
@@ -1950,8 +2260,8 @@ function Get-PcId {
         $bad = $null
         $parts = @((Get-CimInstance Win32_ComputerSystemProduct -ErrorAction SilentlyContinue -ErrorVariable +bad).UUID, (Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue -ErrorVariable +bad).SerialNumber,
                    @(Get-CimInstance Win32_Processor -Property ProcessorId -ErrorAction SilentlyContinue -ErrorVariable +bad)[0].ProcessorId) | ForEach-Object { "$_".Trim() } | Where-Object { $_ -notmatch $junk }
-        if (-not $bad -or -not $Minimized -or $i -ge 5) { break }
-        Start-Sleep 2   # started at sign-in: WMI may not be up yet, and a different id would look like another PC
+        if (-not $bad -or $i -ge $(if ($Minimized) { 5 } else { 2 })) { break }
+        Start-Sleep 2   # WMI may not be up yet, above all at sign-in, and a different id would look like another PC
     }
     if (@($parts).Count -lt 2) { $parts = @($parts) + (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography' -ErrorAction SilentlyContinue).MachineGuid }
     $script:PcId = (Get-Sha256Hex ('hypetweaks-pc|' + ($parts -join '|'))).Substring(0, 16).ToUpper()
@@ -2065,14 +2375,18 @@ function Read-Backup {
             Copy-Item $BackupFile "$BackupFile.damaged" -Force
             $o = try { Get-Content "$BackupFile.bak" -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop } catch { $null }
         }
-        if ($o) { foreach ($p in $o.PSObject.Properties) { $h[$p.Name] = @($p.Value) } }
-    }
+    } elseif (Test-Path "$BackupFile.bak") { $o = Get-Content "$BackupFile.bak" -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop } else { $o = $null }   # only the copy: the power went out while the new file was put in place
+    if ($o) { foreach ($p in $o.PSObject.Properties) { $h[$p.Name] = @($p.Value) } }
     $h
 }
 function Save-Backup($h) {   # written aside, then swapped in: a crash cannot leave half a file
     if (-not (Test-Path $DataDir)) { New-Item $DataDir -ItemType Directory -Force | Out-Null }
     ConvertTo-Json $h -Depth 6 -ErrorAction Stop | Set-Content "$BackupFile.tmp" -Encoding UTF8 -ErrorAction Stop
     if (Test-Path $BackupFile) { [IO.File]::Replace("$BackupFile.tmp", $BackupFile, "$BackupFile.bak") } else { Move-Item "$BackupFile.tmp" $BackupFile -ErrorAction Stop }
+}
+function Save-Text([string]$File, [string]$Text) {   # the same for the app's other files; throws when it cannot save, and the old file stays
+    Set-Content -LiteralPath "$File.tmp" $Text -Encoding UTF8 -ErrorAction Stop
+    if (Test-Path -LiteralPath $File) { [IO.File]::Replace("$File.tmp", $File, "$File.bak") } else { Move-Item -LiteralPath "$File.tmp" $File -ErrorAction Stop }
 }
 function Reg($Path, $Name, $Value, $Kind = 'DWord') { [pscustomobject]@{ Path = $Path; Name = $Name; Value = $Value; Kind = $Kind } }
 
@@ -2310,7 +2624,8 @@ $Tweaks = @(
            if ($LASTEXITCODE -ne 0) { throw 'This PC (Modern Standby) does not allow custom power plans. Use Settings > Power > Best performance.' }
            $prev
        }
-       Revert={ param($prev) powercfg /setactive $prev | Out-Null } }
+       Revert={ param($prev) powercfg /setactive $prev | Out-Null
+           if ($LASTEXITCODE) { powercfg /setactive 381b4222-f694-41f0-9685-ff5bb260df2e | Out-Null; if ($LASTEXITCODE) { throw 'Windows refused to change the power plan.' } } } }   # the old plan is gone: Balanced
     @{ Id='gamemode'; Cat='Perf'; Rec=$true; Title='Game Mode'
        Desc='Windows gives the game priority and pauses Windows Update installs and notifications while you play.'
        Regs=@((Reg 'HKCU:\Software\Microsoft\GameBar' 'AutoGameModeEnabled' 1), (Reg 'HKCU:\Software\Microsoft\GameBar' 'AllowAutoGameMode' 1)) }
@@ -2829,6 +3144,37 @@ $Tweaks = @(
     @{ Id='cursorjump'; Cat='Mouse'; Restart='Sign out'; Min=22000; Title='Pointer stops at the real screen edge'
        Desc='With several screens, the pointer no longer jumps across corners that do not line up. It can get stuck where one screen is taller, as in Windows 10.'
        Regs=@((Reg 'HKCU:\Control Panel\Cursors' 'CursorDeadzoneJumpingSetting' 0)) }
+    # ---- files, crashes and power
+    @{ Id='defcpu'; Cat='Perf'; Title='Virus scans use less of the processor'
+       Desc='Asks Microsoft Defender to stay near 20% of the processor during a scheduled scan (Windows normally allows 50%). Scans take longer, and it stays just as safe. Does nothing with another antivirus.'
+       Regs=@((Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Scan' 'AvgCPULoadFactor' 20)) }
+    @{ Id='doback'; Cat='Net'; Title='Limit update downloads in the background'
+       Desc='Windows and Store updates that download by themselves may use at most 20% of your internet speed, so they cannot fill the line while you play. Downloads you start yourself stay fast.'
+       Regs=@((Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization' 'DOPercentageMaxBackgroundBandwidth' 20)) }
+    (New-PowerTweak @{ Id='satalink'; Cat='Disk'; Title='Keep SATA drives fully awake'
+       Desc='Turns off link power saving for SATA SSDs and hard disks. It can stop short freezes when a drive wakes up. A little more power; NVMe drives do not use this (applies when plugged in).' } `
+       '0012ee47-9041-4b5d-9b77-535fba8b1442' '0b2d69d7-a2a1-449c-9680-f91c70521c60' 0)
+    @{ Id='smalldump'; Cat='Disk'; Restart='Restart'; Title='Small crash files instead of huge ones'
+       Desc='After a blue screen Windows saves a small file (under 1 MB) instead of a memory copy that can take many gigabytes. The Crash Reports page still works with it. Leave this off if someone asked you for a full memory dump.'
+       Regs=@((Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl' 'CrashDumpEnabled' 3)) }
+    @{ Id='bsodstay'; Cat='Win'; Restart='Restart'; Title='Blue screens stay until you restart'
+       Desc='Windows no longer restarts by itself after a blue screen, so you can read or photograph the error. You restart with the power button. It does not prevent crashes.'
+       Regs=@((Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl' 'AutoReboot' 0)) }
+    (New-PowerTweak @{ Id='waketimers'; Cat='Win'; Title='Updates and tasks do not wake the PC'
+       Desc='A sleeping PC is no longer woken up by updates, maintenance or scheduled tasks. Your mouse, keyboard and power button still wake it (applies when plugged in).' } `
+       '238c9fa8-0aad-41ed-83f4-97be242c8f20' 'bd3b718a-0680-4d9d-8ab2-e1d2b4ac806d' 0)
+    @{ Id='bootsay'; Cat='Win'; Title='Show what Windows does while it starts'
+       Desc='The start and shutdown screens name each step instead of only "Please wait", so you see what makes them slow. It does not make them faster.'
+       Regs=@((Reg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'VerboseStatus' 1)) }
+    (New-PowerTweak @{ Id='screenon'; Cat='Display'; Title='Screen never turns off while plugged in'
+       Desc='Keeps the screen on in cutscenes, videos and while you play with a controller. Leave this off with an OLED screen: a still picture can burn in.' } `
+       '7516b95f-f776-4464-8c53-06167f40cc99' '3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e' 0)
+    @{ Id='padtyping'; Cat='Input'; Restart='Sign out'; Title='Touchpad works while you press keys'
+       Desc='Laptops ignore the touchpad for a moment after a key press, which stops you from looking around while you walk with WASD. This turns that off. Your palm may move the pointer while you type.'
+       Regs=@((Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad' 'AAPThreshold' 0)) }
+    @{ Id='edgetab'; Cat='Priv'; Title='Empty new tabs in Microsoft Edge'
+       Desc='New tabs show no news or ads, and Edge does not load one ahead of time in the background. Your start page and favorites stay. Edge will say it is managed by your organization: that is this setting, and Undo removes it.'
+       Regs=@((Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' 'NewTabPageContentEnabled' 0), (Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' 'NewTabPagePrerenderEnabled' 0)) }
     # services (Start = 4: disabled; Undo restores the original start type)
     (New-SvcTweak 'svcfax' 'Fax' 'Disable Fax' 'Fax machine support. Nobody games with a fax.' $true)
     (New-SvcTweak 'svcmaps' 'MapsBroker' 'Disable Downloaded Maps Manager' 'Keeps offline maps for the Windows Maps app up to date in the background.' $true)
@@ -2974,14 +3320,15 @@ $SensorWork = {
     do {
         try {
             $names = @((New-Object Diagnostics.PerformanceCounterCategory('GPU Engine')).GetInstanceNames() | Where-Object { $_ -like '*engtype_3D' })
-            $perLuid = @{}
+            $perLuid = @{}; $perPid = @{}
             foreach ($n in $names) {
                 if (-not $counters[$n]) { $counters[$n] = New-Object Diagnostics.PerformanceCounter('GPU Engine', 'Utilization Percentage', $n, $true) }
                 $l = [regex]::Match($n, $luidRx).Value
-                $perLuid[$l] = $perLuid[$l] + $counters[$n].NextValue()
+                $v = $counters[$n].NextValue(); $perLuid[$l] = $perLuid[$l] + $v
+                if ($n -match '^pid_(\d+)_') { $id = [int]$Matches[1]; $perPid[$id] = $perPid[$id] + $v }
             }
             foreach ($k in @($counters.Keys)) { if ($names -notcontains $k) { $counters[$k].Dispose(); $counters.Remove($k) } }
-            $S.Gpu = [math]::Min(100, ($perLuid.Values | Measure-Object -Maximum).Maximum)
+            $S.Gpu = [math]::Min(100, ($perLuid.Values | Measure-Object -Maximum).Maximum); $S.GpuPid = $perPid
         } catch { $S.Gpu = $null }
         try {
             $mnames = @((New-Object Diagnostics.PerformanceCounterCategory('GPU Adapter Memory')).GetInstanceNames())
@@ -3007,10 +3354,12 @@ $SensorWork = {
         }
         try {   # the busiest core: a game can be held back by one full core while the whole processor looks half idle
             if (-not $cores) { $cores = New-Object Diagnostics.PerformanceCounterCategory('Processor Information') }
-            $now = $cores.ReadCategory()['% Processor Time']
+            $cat = $cores.ReadCategory(); $now = $cat['% Processor Time']
             $S.CoreMax = if ($was) { ($now.Keys | Where-Object { $_ -notmatch '_Total' -and $was[$_] } | ForEach-Object { [Diagnostics.CounterSample]::Calculate($was[$_].Sample, $now[$_].Sample) } | Measure-Object -Maximum).Maximum }
+            $S.CpuAll = if ($was -and $was['_Total']) { [Diagnostics.CounterSample]::Calculate($was['_Total'].Sample, $now['_Total'].Sample) }
+            $S.CpuLimit = $(if ($cat['% Performance Limit']) { $cat['% Performance Limit']['_Total'].RawValue })   # under 100: Windows or the firmware holds the speed down
             $was = $now
-        } catch { $S.CoreMax = $null }
+        } catch { $S.CoreMax = $S.CpuAll = $S.CpuLimit = $null }
         $S.Tick = $i++
         if (-not $S.Once) { Start-Sleep -Seconds 2 }
     } while ($S.Run -and -not $S.Once)
@@ -3282,6 +3631,7 @@ $CleanWork = {
         foreach ($p in @($t.Paths | ForEach-Object { if ($_ -match '\*') { (Resolve-Path $_ -ErrorAction SilentlyContinue).ProviderPath } else { $_ } })) {   # * = every browser profile
             if (-not $p -or -not (Test-Path -LiteralPath $p -ErrorAction SilentlyContinue)) { continue }   # null = browser not installed; also skips folders we may not read
             if ($p -match '^[A-Za-z]:\\?$') { continue }   # TEMP set to a drive root: never clean a whole drive
+            if ($k -eq 'DrvLeft' -and ((Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue).Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }   # any user can make C:\AMD a link to somewhere else
             $g = @{ LiteralPath = $p; Force = $true; ErrorAction = 'SilentlyContinue' }
             if ($t.Filter) { $g.Filter = $t.Filter }
             $top = @(Get-ChildItem @g | Where-Object { $k -notin 'Temp', 'WinTemp' -or $_.LastWriteTime -lt (Get-Date).AddDays(-1) })   # today's temp files may belong to a running installer
@@ -3526,6 +3876,15 @@ $Xaml = @'
         <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#FF4A62"/></Trigger><Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.85"/></Trigger></ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
+    <!-- one result in Quick actions, and the one Enter runs -->
+    <Style x:Key="QuickRow" TargetType="Button">
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="Bd" CornerRadius="8" Padding="12,7" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"><ContentPresenter/></Border>
+        <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#44444B"/></Trigger></ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="QuickRowOn" TargetType="Button" BasedOn="{StaticResource QuickRow}"><Setter Property="Background" Value="#2A1015"/><Setter Property="BorderBrush" Value="#FF2E4A"/></Style>
     <!-- right-click menus: no shadow (a popup with an effect is drawn in software) -->
     <Style x:Key="MenuRow" TargetType="MenuItem">
       <Setter Property="Foreground" Value="#E2E2E6"/><Setter Property="Cursor" Value="Hand"/>
@@ -3696,9 +4055,10 @@ $Xaml = @'
     </StackPanel>
     <TextBlock x:Name="TxtGroup" Grid.Column="1" VerticalAlignment="Center" Margin="24,0,0,0" FontSize="14" FontWeight="Bold" Visibility="Collapsed" IsHitTestVisible="False"><Run Text="HYPE"/><Run Text=" TWEAKS" Foreground="#FF2E4A"/><Run Text="    /    " Foreground="#3A3A40"/><Run x:Name="RunGroup" Text="Overview" Foreground="#A6A6AE" FontWeight="SemiBold"/></TextBlock>
     <Grid x:Name="SearchBox" Grid.Column="1" Width="320" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="32,0,0,0" WindowChrome.IsHitTestVisibleInChrome="True">
-      <TextBox x:Name="TxtSearch" Height="34" Padding="34,0,10,0"/>
+      <TextBox x:Name="TxtSearch" Height="34" Padding="34,0,66,0" ToolTip="Search all tweaks and pages"/>
       <TextBlock Text="&#xE721;" FontFamily="{StaticResource Icons}" Foreground="#8E8E96" Margin="12,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
       <TextBlock x:Name="TxtSearchHint" Text="Search all tweaks..." Foreground="#8E8E96" Margin="35,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+      <Button x:Name="BtnQuick" Content="Ctrl+K" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,5,0" Padding="7,3" FontSize="11" ToolTip="Quick actions: find and run anything (Ctrl+K)"/>
     </Grid>
     <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
       <Button x:Name="BtnBell" Style="{StaticResource Cap}" ToolTip="Notifications"><Grid Width="28" Height="26">
@@ -3730,6 +4090,7 @@ $Xaml = @'
       <RadioButton x:Name="NavStretch" Style="{StaticResource Nav}" Tag="&#xE740;" Content="Stretched Res"/>
       <RadioButton x:Name="NavColor" Style="{StaticResource Nav}" Tag="&#xE790;" Content="Color &amp; Quality"/>
       <RadioButton x:Name="NavAudio" Style="{StaticResource Nav}" Tag="&#xE767;" Content="Audio"/>
+      <RadioButton x:Name="NavSound" Style="{StaticResource Nav}" Tag="&#xEC4F;" Content="Soundboard"/>
       <TextBlock Tag="INPUT" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
       <RadioButton x:Name="NavInput" Style="{StaticResource Nav}" Tag="&#xE916;" Content="Input &amp; Latency"/>
       <RadioButton x:Name="NavMouse" Style="{StaticResource Nav}" Tag="&#xE962;" Content="Mouse"/>
@@ -3740,8 +4101,10 @@ $Xaml = @'
       <RadioButton x:Name="NavRgb" Style="{StaticResource Nav}" Tag="&#xEA80;" Content="RGB Lighting"/>
       <TextBlock Tag="SYSTEM" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
       <RadioButton x:Name="NavNet" Style="{StaticResource Nav}" Tag="&#xE968;" Content="Network &amp; Wi-Fi"/>
+      <RadioButton x:Name="NavNetTools" Style="{StaticResource Nav}" Tag="&#xE9D9;" Content="Network Tools"/>
       <RadioButton x:Name="NavPriv" Style="{StaticResource Nav}" Tag="&#xE72E;" Content="Privacy &amp; Bloat"/>
       <RadioButton x:Name="NavWin" Style="{StaticResource Nav}" Tag="&#xE770;" Content="Windows &amp; QoL"/>
+      <RadioButton x:Name="NavCtx" Style="{StaticResource Nav}" Tag="&#xE700;" Content="Right-Click Menu"/>
       <RadioButton x:Name="NavDebloat" Style="{StaticResource Nav}" Tag="&#xE7B8;" Content="Debloat Apps"/>
       <RadioButton x:Name="NavStart" Style="{StaticResource Nav}" Tag="&#xE7E8;" Content="Startup Apps"/>
       <TextBlock Tag="CLEANUP &amp; REPAIR" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
@@ -3749,12 +4112,14 @@ $Xaml = @'
       <RadioButton x:Name="NavStorage" Style="{StaticResource Nav}" Tag="&#xEDA2;" Content="Storage"/>
       <RadioButton x:Name="NavFiles" Style="{StaticResource Nav}" Tag="&#xE8B7;" Content="File Tools"/>
       <RadioButton x:Name="NavFixer" Style="{StaticResource Nav}" Tag="&#xE90F;" Content="Fixer"/>
+      <RadioButton x:Name="NavDrivers" Style="{StaticResource Nav}" Tag="&#xE964;" Content="Driver Backup"/>
       <RadioButton x:Name="NavCrash" Style="{StaticResource Nav}" Tag="&#xEBE8;" Content="Crash Reports"/>
       <RadioButton x:Name="NavTasks" Style="{StaticResource Nav}" Tag="&#xE950;" Content="Task Manager"/>
       <RadioButton x:Name="NavSec" Style="{StaticResource Nav}" Tag="&#xEA18;" Content="Security"/>
       <TextBlock Tag="GAMING" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
       <RadioButton x:Name="NavLib" Style="{StaticResource Nav}" Tag="&#xE7FC;" Content="Game Hub"/>
       <RadioButton x:Name="NavSaves" Style="{StaticResource Nav}" Tag="&#xE74E;" Content="Game Saves"/>
+      <RadioButton x:Name="NavSess" Style="{StaticResource Nav}" Tag="&#xE823;" Content="Game Sessions"/>
       <RadioButton x:Name="NavFpsTool" Style="{StaticResource Nav}" Tag="&#xE9D2;" Content="FPS Overlay &amp; Test"/>
       <RadioButton x:Name="NavCross" Style="{StaticResource Nav}" Tag="&#xE81D;" Content="Crosshair"/>
       <RadioButton x:Name="NavSpotify" Style="{StaticResource Nav}" Tag="&#xE8D6;" Content="Spotify"/>
@@ -3767,6 +4132,7 @@ $Xaml = @'
       <RadioButton x:Name="NavTools" Style="{StaticResource Nav}" Tag="&#xE896;" Content="Tools &amp; Downloads"/>
       <RadioButton x:Name="NavToolbox" Style="{StaticResource Nav}" Tag="&#xEC7A;" Content="Toolbox"/>
       <RadioButton x:Name="NavTime" Style="{StaticResource Nav}" Tag="&#xE916;" Content="Timers &amp; Reminders"/>
+      <RadioButton x:Name="NavRoutines" Style="{StaticResource Nav}" Tag="&#xE8EE;" Content="Routines"/>
       <TextBlock Tag="INFO" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
       <RadioButton x:Name="NavHist" Style="{StaticResource Nav}" Tag="&#xE81C;" Content="History"/>
       <RadioButton x:Name="NavHwid" Style="{StaticResource Nav}" Tag="&#xE8EC;" Content="Hardware IDs"/>
@@ -3944,11 +4310,11 @@ $Xaml = @'
             <Grid><StackPanel Margin="0,0,10,0"><TextBlock x:Name="TxtFpsGpu" FontSize="16" FontWeight="SemiBold" Foreground="White" TextTrimming="CharacterEllipsis"/>
                 <TextBlock x:Name="TxtFpsHw" Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel></Grid>
             <WrapPanel Margin="0,12,0,4">
-              <TextBlock Text="RESOLUTION" Style="{StaticResource Label}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+              <TextBlock Text="RESOLUTION" Style="{StaticResource Label}" VerticalAlignment="Center" Margin="0,0,10,6"/>
               <WrapPanel x:Name="FpsRes" Margin="0,0,18,6"/>
-              <TextBlock Text="QUALITY" Style="{StaticResource Label}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+              <TextBlock Text="QUALITY" Style="{StaticResource Label}" VerticalAlignment="Center" Margin="0,0,10,6"/>
               <WrapPanel x:Name="FpsQual" Margin="0,0,18,6"/>
-              <TextBlock Text="UPSCALING (DLSS / FSR)" Style="{StaticResource Label}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+              <TextBlock Text="UPSCALING (DLSS / FSR)" Style="{StaticResource Label}" VerticalAlignment="Center" Margin="0,0,10,6"/>
               <ToggleButton x:Name="SwFpsUp" Style="{StaticResource Switch}" VerticalAlignment="Center" Margin="0,0,0,6"/>
             </WrapPanel>
             <StackPanel x:Name="FpsList" Margin="0,6,0,0"/>
@@ -4194,6 +4560,7 @@ $Xaml = @'
             <Grid><TextBlock x:Name="TxtTrace" Style="{StaticResource Small}" Margin="0,0,330,0" VerticalAlignment="Center" Text="Traces every hop between you and a server and shows which one adds the delay: your own network, your internet provider, or the far end."/>
               <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center"><TextBox x:Name="TxtTraceHost" Width="210" Text="1.1.1.1" Margin="0,0,8,0" ToolTip="A server address or name, e.g. 1.1.1.1 or a game server IP"/>
                 <Button x:Name="BtnTrace" Content="Trace" Style="{StaticResource Btn}" Margin="0"/></StackPanel></Grid>
+            <Button x:Name="BtnTraceGame" Content="Find my game's server" Style="{StaticResource Ghost}" HorizontalAlignment="Left" Margin="0,10,0,0"/>
             <ProgressBar x:Name="TraceBusy" Style="{StaticResource Bar}" IsIndeterminate="True" Height="4" Margin="0,10,0,0" Visibility="Collapsed"/>
             <StackPanel x:Name="TraceList" Margin="0,10,0,0"/>
           </StackPanel></Border>
@@ -4262,6 +4629,44 @@ $Xaml = @'
               <Button x:Name="BtnFlushDns" Content="Flush DNS cache" Style="{StaticResource Ghost}"/>
               <Button x:Name="BtnResetNet" Content="Reset network stack" Style="{StaticResource Danger}" Margin="0"/>
             </StackPanel></Grid></Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- NETWORK TOOLS -->
+      <ScrollViewer x:Name="PageNetTools" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,24,32,28">
+          <TextBlock Text="Network Tools" Style="{StaticResource H1}"/>
+          <TextBlock Text="See which programs use your internet, block the ones that should not, and find the best Wi-Fi channel." Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,4,0,18"/>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <TextBlock Text="Who uses the internet right now" FontWeight="SemiBold"/>
+            <TextBlock Style="{StaticResource Small}" Text="Counts what each program sends and receives, also inside your home network. The last number is the total since you opened this page. With a VPN the same data can show twice. It only runs while this page is open, and Windows does the counting: no game is touched."/>
+            <TextBlock x:Name="TxtUse" FontWeight="SemiBold" Margin="0,12,0,0" TextWrapping="Wrap"/>
+            <StackPanel x:Name="UseList" Margin="0,8,0,0"/>
+          </StackPanel></Border>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <Grid><TextBlock Text="Blocked programs" FontWeight="SemiBold" VerticalAlignment="Center"/><Button x:Name="BtnBlockPick" Content="Block a program..." Style="{StaticResource Btn}" HorizontalAlignment="Right" Margin="0"/></Grid>
+            <TextBlock Style="{StaticResource Small}" Margin="0,6,0,0" Text="Keeps a program off the internet and your home network with a rule in Windows Firewall. The rule stays, also when Hype Tweaks is closed, until you unblock it here. A program that updates into a new folder (Discord does) has to be blocked again."/>
+            <Border x:Name="FwWarn" Style="{StaticResource Card}" Background="#1F1809" BorderBrush="#4A3714" Margin="0,12,0,0" Visibility="Collapsed"><DockPanel><TextBlock Text="&#xE7BA;" FontFamily="{StaticResource Icons}" FontSize="18" Foreground="#FFB648" Margin="0,0,14,0" VerticalAlignment="Center"/><Button x:Name="BtnFwOpen" DockPanel.Dock="Right" Content="Open firewall settings" Style="{StaticResource Ghost}" Margin="14,0,0,0"/><TextBlock x:Name="TxtFwWarn" Style="{StaticResource Small}" Foreground="#C9C9CF" VerticalAlignment="Center"/></DockPanel></Border>
+            <TextBlock x:Name="TxtBlock" Style="{StaticResource Small}" Margin="0,12,0,0"/>
+            <StackPanel x:Name="BlockList" Margin="0,8,0,0"/>
+          </StackPanel></Border>
+          <Border Style="{StaticResource Card}" Margin="0"><StackPanel>
+            <Grid><TextBlock Text="Wi-Fi Analyzer" FontWeight="SemiBold" VerticalAlignment="Center"/><Button x:Name="BtnWifiScan" Content="Scan Wi-Fi" Style="{StaticResource Btn}" HorizontalAlignment="Right" Margin="0"/></Grid>
+            <TextBlock Style="{StaticResource Small}" Margin="0,6,0,0" Text="Shows the Wi-Fi networks around you, how crowded each channel is, and which channel suits your own router. Nothing leaves this PC. A scan takes about 5 seconds and can make Wi-Fi stutter, so not during a match."/>
+            <ProgressBar x:Name="WifiBusy" Style="{StaticResource Bar}" IsIndeterminate="True" Height="4" Margin="0,12,0,0" Visibility="Collapsed"/>
+            <TextBlock x:Name="TxtWifi" Style="{StaticResource Small}" Margin="0,12,0,0" Visibility="Collapsed"/>
+            <Button x:Name="BtnWifiLoc" Content="Open location settings" Style="{StaticResource Ghost}" HorizontalAlignment="Left" Margin="0,10,0,0" Visibility="Collapsed"/>
+            <StackPanel x:Name="WifiOut" Visibility="Collapsed">
+              <StackPanel x:Name="WifiTips" Margin="0,12,0,0"/>
+              <StackPanel x:Name="WifiCharts"/>
+              <TextBlock Text="How to change the channel" FontWeight="SemiBold" Margin="0,16,0,0"/>
+              <TextBlock Style="{StaticResource Small}" Margin="0,4,0,0" Text="Open your router's page and sign in (the password is often on a sticker on the router). Look for Wi-Fi or Wireless, change the channel from Auto to the one above and save. Wi-Fi drops for a few seconds. On 2.4 GHz also pick a width of 20 MHz. No such setting? Then the router picks for itself: restart it and it chooses again."/>
+              <Button x:Name="BtnRouter" Content="Open my router's page" Style="{StaticResource Ghost}" HorizontalAlignment="Left" Margin="0,10,0,0"/>
+              <TextBlock Text="Networks in range" FontWeight="SemiBold" Margin="0,18,0,0"/>
+              <TextBlock Style="{StaticResource Small}" Margin="0,4,0,8" Text="On a cable, or is the wrong network marked? Click Mine next to your own network, so it does not count as a neighbor."/>
+              <StackPanel x:Name="WifiList"/>
+            </StackPanel>
+          </StackPanel></Border>
         </StackPanel>
       </ScrollViewer>
 
@@ -4339,38 +4744,72 @@ $Xaml = @'
           <TextBlock x:Name="TxtTimeOff" Text="Notifications are off in Settings, so the reminders on this page stay silent." Style="{StaticResource Small}" Foreground="#FFB648" Margin="0,0,0,12" Visibility="Collapsed"/>
           <Border Style="{StaticResource Card}"><StackPanel>
             <TextBlock Text="Sleep timer" FontWeight="SemiBold"/>
-            <TextBlock x:Name="TxtOff" Style="{StaticResource Small}"/>
+            <TextBlock x:Name="TxtOff" Style="{StaticResource Small}" Margin="0,3,0,0"/>
             <WrapPanel x:Name="OffKindRow" Margin="0,10,0,0"/>
             <WrapPanel Margin="0,10,0,0"><WrapPanel x:Name="OffRow"/><Button x:Name="BtnOffCancel" Content="Cancel the timer" Style="{StaticResource Danger}" Padding="12,5" Margin="0" Visibility="Collapsed"/></WrapPanel>
           </StackPanel></Border>
           <Border Style="{StaticResource Card}"><StackPanel>
             <Grid><StackPanel Margin="0,0,80,0"><TextBlock Text="Keep the PC awake" FontWeight="SemiBold"/>
-                <TextBlock Style="{StaticResource Small}" Text="While this is on, the PC does not go to sleep by itself (good for downloads). The screen can still turn off. Works while Hype Tweaks runs, also in the tray."/></StackPanel>
+                <TextBlock Style="{StaticResource Small}" Margin="0,3,0,0" Text="While this is on, the PC does not go to sleep by itself (good for downloads). The screen can still turn off. Works while Hype Tweaks runs, also in the tray."/></StackPanel>
               <ToggleButton x:Name="SwAwake" Style="{StaticResource Switch}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
           </StackPanel></Border>
           <Border Style="{StaticResource Card}"><StackPanel>
             <TextBlock Text="Break reminder" FontWeight="SemiBold"/>
-            <TextBlock Style="{StaticResource Small}" Text="A notification when you have played this long without a break. Ten minutes without a game counts as a break."/>
+            <TextBlock Style="{StaticResource Small}" Margin="0,3,0,0" Text="A notification when you have played this long without a break. Ten minutes without a game counts as a break."/>
             <WrapPanel x:Name="BreakRow" Margin="0,10,0,0"/>
           </StackPanel></Border>
           <Border Style="{StaticResource Card}"><StackPanel>
             <TextBlock Text="Play time goal" FontWeight="SemiBold"/>
-            <TextBlock x:Name="TxtGoal" Style="{StaticResource Small}"/>
+            <TextBlock x:Name="TxtGoal" Style="{StaticResource Small}" Margin="0,3,0,0"/>
             <ProgressBar x:Name="BarGoal" Style="{StaticResource Bar}" Height="6" Maximum="100" Margin="0,10,0,0"/>
             <WrapPanel x:Name="GoalRow" Margin="0,10,0,0"/>
           </StackPanel></Border>
           <Border Style="{StaticResource Card}"><StackPanel>
             <Grid><StackPanel Margin="0,0,80,0"><TextBlock Text="Weekly recap" FontWeight="SemiBold"/>
-                <TextBlock x:Name="TxtRecap" Style="{StaticResource Small}" Text=""/></StackPanel>
+                <TextBlock x:Name="TxtRecap" Style="{StaticResource Small}" Margin="0,3,0,0" Text=""/></StackPanel>
               <ToggleButton x:Name="SwRecap" Style="{StaticResource Switch}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
           </StackPanel></Border>
           <Border Style="{StaticResource Card}"><StackPanel>
             <Grid><StackPanel Margin="0,0,80,0"><TextBlock Text="Free games alert" FontWeight="SemiBold"/>
-                <TextBlock x:Name="TxtFree" Style="{StaticResource Small}" Text="Tells you when Epic Games, Steam or GOG gives away a game to keep."/></StackPanel>
+                <TextBlock x:Name="TxtFree" Style="{StaticResource Small}" Margin="0,3,0,0" Text="Tells you when Epic Games, Steam or GOG gives away a game to keep."/></StackPanel>
               <ToggleButton x:Name="SwFree" Style="{StaticResource Switch}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
             <StackPanel x:Name="FreeList" Margin="0,10,0,0"/>
             <Button x:Name="BtnFree" Content="Check now" Style="{StaticResource Ghost}" HorizontalAlignment="Left" Padding="12,5" Margin="0,4,0,0"/>
           </StackPanel></Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- ROUTINES -->
+      <ScrollViewer x:Name="PageRoutines" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,24,32,28">
+          <Grid Margin="0,0,0,18"><StackPanel Margin="0,0,170,0"><TextBlock Text="Routines" Style="{StaticResource H1}"/>
+            <TextBlock Text="When this happens, do that. Works while Hype Tweaks runs, also in the tray. Closing it puts back what a routine switched for a while." Style="{StaticResource Sub}" Margin="0,4,0,0"/></StackPanel>
+            <Button x:Name="BtnRtNew" Content="+ New routine" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
+          <Border x:Name="RtBackBox" Style="{StaticResource Card}" Visibility="Collapsed"><Grid><TextBlock x:Name="TxtRtBack" Style="{StaticResource Small}" Foreground="#C9C9CF" VerticalAlignment="Center" Margin="0,0,160,0"/>
+            <Button x:Name="BtnRtBack" Content="Put all back" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid></Border>
+          <Border x:Name="RtEdit" Style="{StaticResource Card}" Visibility="Collapsed"><StackPanel>
+            <TextBlock x:Name="TxtRtHead" Text="New routine" FontWeight="SemiBold" FontSize="15"/>
+            <TextBlock Text="WHEN" Style="{StaticResource Label}" Margin="0,14,0,8"/>
+            <WrapPanel x:Name="RtWhenRow"/>
+            <StackPanel x:Name="RtTimeBox" Orientation="Horizontal" Margin="0,6,0,6" Visibility="Collapsed"><TextBox x:Name="TxtRtTime" Width="84" MaxLength="5"/><TextBlock Text="24-hour time, like 21:30" Style="{StaticResource Small}" VerticalAlignment="Center" Margin="12,0,0,0"/></StackPanel>
+            <WrapPanel x:Name="RtArgRow" Margin="0,6,0,0"/>
+            <TextBlock Text="DO THIS" Style="{StaticResource Label}" Margin="0,14,0,8"/>
+            <WrapPanel x:Name="RtDoRow"/>
+            <StackPanel x:Name="RtMsgBox" Margin="0,6,0,0" Visibility="Collapsed"><TextBlock Text="Your message" Style="{StaticResource Small}" Margin="0,0,0,4"/><TextBox x:Name="TxtRtMsg" MaxLength="160"/></StackPanel>
+            <WrapPanel x:Name="RtDoArgRow" Margin="0,6,0,0"/>
+            <Grid x:Name="RtBackRow" Margin="0,12,0,0"><StackPanel Margin="0,0,80,0"><TextBlock Text="Put it back afterwards" FontWeight="SemiBold"/>
+                <TextBlock Style="{StaticResource Small}" Text="When the game closes, the charger is back, the PC is cool again or you return." Margin="0,3,0,0"/></StackPanel>
+              <ToggleButton x:Name="SwRtBack" Style="{StaticResource Switch}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
+            <TextBlock x:Name="TxtRtNote" Style="{StaticResource Small}" Foreground="#C9C9CF" Margin="0,12,0,0"/>
+            <StackPanel Orientation="Horizontal" Margin="0,16,0,0"><Button x:Name="BtnRtSave" Content="Save routine" Style="{StaticResource Btn}"/><Button x:Name="BtnRtCancel" Content="Cancel" Style="{StaticResource Ghost}" Margin="0"/></StackPanel>
+          </StackPanel></Border>
+          <TextBlock Text="Your routines" Style="{StaticResource H2}" Margin="0,10,0,10"/>
+          <StackPanel x:Name="RtList"/>
+          <StackPanel x:Name="RtReadyHead"><TextBlock Text="Ready-made" Style="{StaticResource H2}" Margin="0,20,0,2"/>
+            <TextBlock Style="{StaticResource Small}" Text="All off until you turn one on. It then moves to your list, where you can change it." Margin="0,0,0,10"/>
+            <StackPanel x:Name="RtReady"/></StackPanel>
+          <Grid Margin="0,20,0,10"><TextBlock Text="What ran" Style="{StaticResource H2}" Margin="0" VerticalAlignment="Center"/><Button x:Name="BtnRtLog" Content="Clear the list" Style="{StaticResource Ghost}" Padding="12,5" HorizontalAlignment="Right" Margin="0"/></Grid>
+          <Border Style="{StaticResource Card}"><StackPanel><TextBlock x:Name="TxtRtLog" Text="Nothing has run yet." Style="{StaticResource Small}"/><StackPanel x:Name="RtLog"/></StackPanel></Border>
         </StackPanel>
       </ScrollViewer>
 
@@ -4381,6 +4820,30 @@ $Xaml = @'
           <TextBlock Text="One-click repairs for common Windows problems. Run one fix at a time; the result shows in the log." Style="{StaticResource Sub}" Margin="0,4,0,14"/>
           <TextBox x:Name="TxtFixOut" Style="{StaticResource Log}" MinHeight="40" MaxHeight="160" Margin="0,0,0,14" Text="Pick a fix below."/>
           <StackPanel x:Name="FixList"/>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- DRIVER BACKUP -->
+      <ScrollViewer x:Name="PageDrivers" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,24,32,28">
+          <TextBlock Text="Driver Backup" Style="{StaticResource H1}"/>
+          <TextBlock Text="Save every driver that did not come with Windows, and put them back after a reinstall." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
+          <Border Style="{StaticResource Card}" Margin="0,0,0,10"><StackPanel>
+            <TextBlock Text="Back up the drivers of this PC" FontWeight="SemiBold"/>
+            <TextBlock Style="{StaticResource Small}" Margin="0,4,0,0" Text="Good to have before you reinstall Windows: without a network driver a fresh Windows may not get online. It saves the drivers only, not apps like the NVIDIA App. A graphics driver can be over 1 GB."/>
+            <TextBlock x:Name="TxtDbkRoot" FontWeight="SemiBold" Margin="0,12,0,0" TextTrimming="CharacterEllipsis"/>
+            <TextBlock x:Name="TxtDbkWarn" Text="This folder is on the Windows drive. Reinstalling Windows can erase it: pick a USB stick or another drive." Style="{StaticResource Small}" Foreground="#FFB648" Margin="0,4,0,0" Visibility="Collapsed"/>
+            <WrapPanel Margin="0,12,0,0"><Button x:Name="BtnDbkGo" Content="Back up now" Style="{StaticResource Btn}"/><Button x:Name="BtnDbkRoot" Content="Pick a folder..." Style="{StaticResource Ghost}"/><Button x:Name="BtnDbkOpen" Content="Open folder" Style="{StaticResource Ghost}"/><Button x:Name="BtnDbkStop" Content="Cancel" Style="{StaticResource Ghost}" Margin="0" Visibility="Collapsed"/></WrapPanel>
+            <ProgressBar x:Name="DbkBar" Style="{StaticResource Bar}" Maximum="100" Height="4" Margin="0,12,0,0" Visibility="Collapsed"/>
+            <TextBlock x:Name="TxtDbk" Style="{StaticResource Small}" Margin="0,10,0,0"/>
+          </StackPanel></Border>
+          <Border x:Name="DbkUndoBox" Style="{StaticResource Card}" Margin="0,0,0,10" Visibility="Collapsed"><Grid>
+            <StackPanel Margin="0,0,140,0"><TextBlock Text="Drivers were restored from a backup" FontWeight="SemiBold"/>
+              <TextBlock Style="{StaticResource Small}" Margin="0,4,0,0" Text="Something works worse now? Undo takes out the drivers that the backup added."/></StackPanel>
+            <Button x:Name="BtnDbkUndo" Content="Undo" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid></Border>
+          <TextBlock Text="Earlier backups" Style="{StaticResource H2}"/>
+          <TextBlock x:Name="TxtDbkNone" Text="No backups in this folder yet. After a reinstall, press Pick a folder and choose the one with your backup." Style="{StaticResource Small}"/>
+          <StackPanel x:Name="DbkList"/>
         </StackPanel>
       </ScrollViewer>
 
@@ -4619,7 +5082,7 @@ $Xaml = @'
           <TextBlock Text="Tuning tools" Style="{StaticResource H2}"/>
           <Border Style="{StaticResource Card}"><StackPanel>
             <TextBlock Style="{StaticResource Small}" Margin="0,0,0,12" Text="Overclocking and undervolting change clocks and voltages. Hype Tweaks only reads them, so nothing here can harm your card. To tune, use one of these and change a little at a time, testing a game after each step."/>
-            <WrapPanel x:Name="GpuTools"/>
+            <WrapPanel x:Name="GpuTools" Margin="0,0,0,-8"/>
           </StackPanel></Border>
         </StackPanel>
       </ScrollViewer>
@@ -4740,7 +5203,7 @@ $Xaml = @'
       <ScrollViewer x:Name="PageFiles" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
         <StackPanel Margin="32,24,32,28">
           <TextBlock Text="File Tools" Style="{StaticResource H1}"/>
-          <TextBlock Text="Find duplicate files and empty folders, check a download, and make pictures smaller." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
+          <TextBlock Text="Find duplicate files and empty folders, rename many files, check a download, make pictures smaller, and delete files for good." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
           <Border Style="{StaticResource Card}"><StackPanel>
             <TextBlock Text="Duplicate files and empty folders" FontWeight="SemiBold"/>
             <TextBlock Style="{StaticResource Small}" Text="Looks inside your files, so only exact copies count, whatever their name is. Nothing is ticked or deleted by itself. What you delete goes to the Recycle Bin, and one copy always stays. Not for game folders: games need their own copies."/>
@@ -4751,6 +5214,30 @@ $Xaml = @'
             <TextBlock x:Name="TxtFind" Style="{StaticResource Small}" Margin="0,10,0,0" Visibility="Collapsed"/>
             <WrapPanel x:Name="FindActs" Margin="0,12,0,4" Visibility="Collapsed"><Button x:Name="BtnFindDel" Content="Move to the Recycle Bin" Style="{StaticResource Danger}"/><Button x:Name="BtnFindTick" Content="Tick every extra copy" Style="{StaticResource Ghost}"/><Button x:Name="BtnFindNone" Content="Untick all" Style="{StaticResource Ghost}" Margin="0"/></WrapPanel>
             <StackPanel x:Name="FindList"/>
+          </StackPanel></Border>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <TextBlock Text="Rename many files" FontWeight="SemiBold"/>
+            <TextBlock Style="{StaticResource Small}" Text="Pick a folder, set the rules and check the new names below. Nothing changes until you click Rename. The last rename can be undone, also after a restart. The ending of a name (like .jpg) always stays."/>
+            <WrapPanel Margin="0,12,0,0"><Button x:Name="BtnRenPick" Content="Pick a folder..." Style="{StaticResource Btn}"/><Button x:Name="BtnRenUndo" Content="Undo the last rename" Style="{StaticResource Ghost}" Margin="0" Visibility="Collapsed"/></WrapPanel>
+            <StackPanel x:Name="RenBox" Visibility="Collapsed">
+              <TextBlock x:Name="TxtRenRoot" FontWeight="SemiBold" Margin="0,14,0,8" TextTrimming="CharacterEllipsis"/>
+              <WrapPanel x:Name="RenDeep"/>
+              <UniformGrid Columns="2" Margin="0,14,-12,0">
+                <StackPanel Margin="0,0,12,10"><TextBlock Text="Find" Style="{StaticResource Small}" Margin="0,0,0,6"/><TextBox x:Name="TxtRenFind" MaxLength="200"/></StackPanel>
+                <StackPanel Margin="0,0,12,10"><TextBlock Text="Replace with" Style="{StaticResource Small}" Margin="0,0,0,6"/><TextBox x:Name="TxtRenWith" MaxLength="200"/></StackPanel>
+                <StackPanel Margin="0,0,12,10"><TextBlock Text="Add in front" Style="{StaticResource Small}" Margin="0,0,0,6"/><TextBox x:Name="TxtRenFront" MaxLength="200"/></StackPanel>
+                <StackPanel Margin="0,0,12,10"><TextBlock Text="Add at the end" Style="{StaticResource Small}" Margin="0,0,0,6"/><TextBox x:Name="TxtRenBack" MaxLength="200"/></StackPanel>
+                <StackPanel Margin="0,0,12,10"><TextBlock Text="New name for all (empty keeps the old ones)" Style="{StaticResource Small}" Margin="0,0,0,6"/><TextBox x:Name="TxtRenName" MaxLength="200"/></StackPanel>
+                <StackPanel Margin="0,0,12,10"><TextBlock Text="First number" Style="{StaticResource Small}" Margin="0,0,0,6"/><TextBox x:Name="TxtRenFrom" Text="1" MaxLength="6"/></StackPanel>
+              </UniformGrid>
+              <TextBlock Text="Letters" Style="{StaticResource Small}" Margin="0,2,0,6"/><WrapPanel x:Name="RenCase"/>
+              <TextBlock Text="Number the files" Style="{StaticResource Small}" Margin="0,12,0,6"/><WrapPanel x:Name="RenNum"/>
+              <TextBlock Text="Date the file was last changed" Style="{StaticResource Small}" Margin="0,12,0,6"/><WrapPanel x:Name="RenDate"/>
+            </StackPanel>
+            <ProgressBar x:Name="RenBusy" Style="{StaticResource Bar}" Maximum="100" Height="4" Margin="0,14,0,0" Visibility="Collapsed"/>
+            <TextBlock x:Name="TxtRen" Style="{StaticResource Small}" Margin="0,14,0,0" Visibility="Collapsed"/>
+            <WrapPanel Margin="0,12,0,6"><Button x:Name="BtnRenGo" Content="Rename" Style="{StaticResource Btn}" Margin="0" Visibility="Collapsed"/></WrapPanel>
+            <StackPanel x:Name="RenList"/>
           </StackPanel></Border>
           <Border Style="{StaticResource Card}"><StackPanel>
             <TextBlock Text="Check a download" FontWeight="SemiBold"/>
@@ -4772,6 +5259,34 @@ $Xaml = @'
             <ProgressBar x:Name="PicBusy" Style="{StaticResource Bar}" Maximum="100" Height="4" Margin="0,12,0,0" Visibility="Collapsed"/>
             <TextBlock x:Name="TxtPic" Style="{StaticResource Small}" Margin="0,10,0,0" Visibility="Collapsed"/>
           </StackPanel></Border>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <TextBlock Text="Delete files for good" FontWeight="SemiBold"/>
+            <TextBlock Style="{StaticResource Small}" Text="Overwrites the files you pick once with random data, then deletes them without the Recycle Bin. They cannot be restored."/>
+            <TextBlock Style="{StaticResource Small}" Margin="0,8,0,0" Text="Good on a hard drive. On an SSD or USB stick the drive decides where data goes, so old pieces can stay on it: there, only drive encryption (BitLocker) or erasing the whole drive is sure. Copies in the cloud, in backups, in Windows restore points and in other programs are not touched, and the file name can stay in Windows' lists."/>
+            <WrapPanel Margin="0,12,0,0"><Button x:Name="BtnShred" Content="Pick files to delete..." Style="{StaticResource Danger}"/><Button x:Name="BtnShredStop" Content="Stop after this file" Style="{StaticResource Ghost}" Margin="0" Visibility="Collapsed"/></WrapPanel>
+            <ProgressBar x:Name="ShredBusy" Style="{StaticResource Bar}" Maximum="100" Height="4" Margin="0,12,0,0" Visibility="Collapsed"/>
+            <TextBlock x:Name="TxtShred" Style="{StaticResource Small}" Margin="0,10,0,0" Visibility="Collapsed"/>
+          </StackPanel></Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- RIGHT-CLICK MENU -->
+      <ScrollViewer x:Name="PageCtx" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,24,32,28">
+          <TextBlock Text="Right-Click Menu" Style="{StaticResource H1}"/>
+          <TextBlock Text="Switch off the entries that programs added to the Windows right-click menu. Nothing is deleted, and each one can be switched on again." Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,4,0,18"/>
+          <Border x:Name="CtxClassic" Style="{StaticResource Card}"><DockPanel>
+            <Button x:Name="BtnCtxClassic" DockPanel.Dock="Right" Content="Show the switch" Style="{StaticResource Ghost}" Margin="16,0,0,0" VerticalAlignment="Center"/>
+            <StackPanel><TextBlock Text="The full menu right away (Windows 11)" FontWeight="SemiBold"/>
+              <TextBlock Style="{StaticResource Small}" Text="Windows 11 hides many entries behind Show more options. A tweak brings the full menu back."/></StackPanel></DockPanel></Border>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <TextBlock Text="Entries from your programs" FontWeight="SemiBold"/>
+            <TextBlock Style="{StaticResource Small}" Text="Windows' own entries are not listed. If a program has several entries in one group, they switch together. Some programs use the same part for icons or for dragging files; that stops too. A change can need a restart of File Explorer before you see it, and an update of the program can add its entry again."/>
+            <WrapPanel Margin="0,12,0,0"><Button x:Name="BtnCtxRefresh" Content="Refresh" Style="{StaticResource Ghost}"/><Button x:Name="BtnCtxShell" Content="Restart File Explorer" Style="{StaticResource Ghost}"/><Button x:Name="BtnCtxUndo" Content="Put everything back" Style="{StaticResource Danger}" Margin="0" Visibility="Collapsed"/></WrapPanel>
+            <ProgressBar x:Name="CtxBusy" Style="{StaticResource Bar}" IsIndeterminate="True" Height="4" Margin="0,12,0,0" Visibility="Collapsed"/>
+            <TextBlock x:Name="TxtCtx" Style="{StaticResource Small}" Margin="0,10,0,0" Visibility="Collapsed"/>
+          </StackPanel></Border>
+          <StackPanel x:Name="CtxList"/>
         </StackPanel>
       </ScrollViewer>
 
@@ -4779,7 +5294,21 @@ $Xaml = @'
       <ScrollViewer x:Name="PageToolbox" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
         <StackPanel Margin="32,24,32,28">
           <TextBlock Text="Toolbox" Style="{StaticResource H1}"/>
-          <TextBlock Text="A screen color picker, tricks for your windows, and Windows tools most people never find." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
+          <TextBlock Text="Saved texts, a clipboard history, a screen color picker, tricks for your windows, and Windows tools most people never find." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <TextBlock Text="Saved texts" FontWeight="SemiBold"/>
+            <TextBlock Style="{StaticResource Small}" Text="Texts you use often, one click away from the clipboard. The first three also have a hotkey, which you can change in Settings. They are saved encrypted for your Windows account. Do not keep passwords here."/>
+            <TextBox x:Name="TxtSnip" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="60" MaxHeight="160" MaxLength="20000" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" Margin="0,12,0,0" AutomationProperties.HelpText="Type or paste a text"/>
+            <WrapPanel Margin="0,10,0,0"><Button x:Name="BtnSnipSave" Content="Save text" Style="{StaticResource Btn}"/><Button x:Name="BtnSnipNo" Content="Cancel" Style="{StaticResource Ghost}" Margin="0" Visibility="Collapsed"/></WrapPanel>
+            <StackPanel x:Name="SnipList" Margin="0,8,0,0"/>
+          </StackPanel></Border>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <DockPanel><ToggleButton x:Name="SwClip" DockPanel.Dock="Right" Style="{StaticResource Switch}" VerticalAlignment="Top" Margin="16,0,0,0"/>
+              <StackPanel><TextBlock Text="Clipboard history" FontWeight="SemiBold"/>
+              <TextBlock Style="{StaticResource Small}" Text="Off unless you turn it on. Remembers the last 30 texts you copied, only while Hype Tweaks is open and only in memory. Use Keep to save one. Texts that a password manager marks as private are left out, but not every program marks them."/></StackPanel></DockPanel>
+            <WrapPanel Margin="0,10,0,0"><Button x:Name="BtnClipClear" Content="Clear all" Style="{StaticResource Ghost}" Margin="0" Visibility="Collapsed"/></WrapPanel>
+            <StackPanel x:Name="ClipList" Margin="0,6,0,0"/>
+          </StackPanel></Border>
           <Border Style="{StaticResource Card}"><StackPanel>
             <TextBlock Text="Screen color picker" FontWeight="SemiBold"/>
             <TextBlock Style="{StaticResource Small}" Text="Hype Tweaks steps aside and freezes the screen. Click any spot to copy its color code. Esc or a right click cancels."/>
@@ -4897,12 +5426,13 @@ $Xaml = @'
             <Border Style="{StaticResource Card}" Margin="5"><StackPanel>
               <TextBlock Text="SHORTCUTS" Style="{StaticResource Label}"/>
               <Grid Margin="0,8,0,0" TextElement.FontSize="13"><Grid.ColumnDefinitions><ColumnDefinition Width="140"/><ColumnDefinition/></Grid.ColumnDefinitions>
-                <Grid.RowDefinitions><RowDefinition Height="21"/><RowDefinition Height="21"/><RowDefinition Height="21"/><RowDefinition Height="21"/><RowDefinition Height="21"/></Grid.RowDefinitions>
-                <TextBlock Text="Ctrl + F" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas"/><TextBlock Grid.Column="1" Text="Search every tweak and page" Foreground="#D6D6DC"/>
-                <TextBlock Grid.Row="1" Text="Ctrl + Tab" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas"/><TextBlock Grid.Row="1" Grid.Column="1" Text="Next tab (Shift: previous)" Foreground="#D6D6DC"/>
-                <TextBlock Grid.Row="2" Text="Ctrl + 1 to 9" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas"/><TextBlock Grid.Row="2" Grid.Column="1" Text="Jump to a tab in this section" Foreground="#D6D6DC"/>
-                <TextBlock Grid.Row="3" Text="Right-click" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas"/><TextBlock Grid.Row="3" Grid.Column="1" Text="More on any page, card, game or tab" Foreground="#D6D6DC"/>
-                <TextBlock Grid.Row="4" Text="Settings" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas"/><TextBlock Grid.Row="4" Grid.Column="1" Text="Layout: tabs, or a sidebar on any edge" Foreground="#D6D6DC"/>
+                <Grid.RowDefinitions><RowDefinition Height="21"/><RowDefinition Height="21"/><RowDefinition Height="21"/><RowDefinition Height="21"/><RowDefinition Height="21"/><RowDefinition Height="21"/></Grid.RowDefinitions>
+                <TextBlock Text="Ctrl + F" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas" Padding="0,2,0,0"/><TextBlock Grid.Column="1" Text="Search every tweak and page" Foreground="#D6D6DC"/>
+                <TextBlock Grid.Row="1" Text="Ctrl + Tab" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas" Padding="0,2,0,0"/><TextBlock Grid.Row="1" Grid.Column="1" Text="Next tab (Shift: previous)" Foreground="#D6D6DC"/>
+                <TextBlock Grid.Row="2" Text="Ctrl + 1 to 9" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas" Padding="0,2,0,0"/><TextBlock Grid.Row="2" Grid.Column="1" Text="Jump to a tab in this section" Foreground="#D6D6DC"/>
+                <TextBlock Grid.Row="3" Text="Right-click" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas" Padding="0,2,0,0"/><TextBlock Grid.Row="3" Grid.Column="1" Text="More on any page, card, game or tab" Foreground="#D6D6DC"/>
+                <TextBlock Grid.Row="4" Text="Settings" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas" Padding="0,2,0,0"/><TextBlock Grid.Row="4" Grid.Column="1" Text="Layout: tabs, or a sidebar on any edge" Foreground="#D6D6DC"/>
+                <TextBlock Grid.Row="5" Text="Ctrl + K" Foreground="#FF7A8C" FontFamily="Cascadia Mono, Consolas" Padding="0,2,0,0"/><TextBlock Grid.Row="5" Grid.Column="1" Text="Find and run anything" Foreground="#D6D6DC"/>
               </Grid>
             </StackPanel></Border>
           </UniformGrid>
@@ -5050,6 +5580,58 @@ $Xaml = @'
         </StackPanel>
       </ScrollViewer>
 
+      <!-- SOUNDBOARD -->
+      <ScrollViewer x:Name="PageSound" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,24,32,28">
+          <Grid Margin="0,0,0,14"><StackPanel Margin="0,0,250,0"><TextBlock Text="Soundboard" Style="{StaticResource H1}"/>
+            <TextBlock Text="Play your own sounds with a click or a hotkey, also while you are in a game." Style="{StaticResource Sub}"/></StackPanel>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+              <Button x:Name="BtnSoundStop" Content="Stop all" Style="{StaticResource Ghost}" Margin="0,0,8,0"/>
+              <Button x:Name="BtnSoundAdd" Content="Add sounds" Style="{StaticResource Btn}" Margin="0"/></StackPanel></Grid>
+          <TextBlock x:Name="TxtSound" Style="{StaticResource Small}" Foreground="#FFB648" Margin="0,0,0,8" Visibility="Collapsed"/>
+          <UniformGrid x:Name="SoundList" Columns="2" Margin="-5,0"/>
+          <StackPanel x:Name="SoundNone"/>
+          <TextBlock x:Name="TxtSoundHow" Style="{StaticResource Small}" Margin="0,2,0,0" Text="Press a sound again to stop it. Right-click it to rename it or take its hotkey off. Hotkeys work while hotkeys are on in Settings."/>
+          <TextBlock Text="Where the sounds play" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <WrapPanel x:Name="SoundOut"/>
+            <Grid Margin="0,10,0,0"><StackPanel Margin="0,0,70,0"><TextBlock Text="Let me hear them too" FontWeight="SemiBold"/>
+              <TextBlock Style="{StaticResource Small}" Text="Also plays every sound on your normal Windows output. Only matters when you picked another device above."/></StackPanel>
+              <ToggleButton x:Name="SwSoundMe" Style="{StaticResource Switch}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
+          </StackPanel></Border>
+          <Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="So friends hear it in voice chat" FontWeight="SemiBold"/>
+            <TextBlock Style="{StaticResource Small}" Margin="0,4,0,0" Text="Voice chat only sends your microphone, so this needs a virtual cable: a small driver from another maker that acts as a speaker and a microphone at once. Hype Tweaks does not include one. Pick the cable above, then pick the same cable as the microphone in Discord or your game."/>
+            <TextBlock Style="{StaticResource Small}" Margin="0,8,0,0" Text="Your friends then hear the sounds but not your own voice, unless a mixer app sends your microphone into the cable too. Some games and servers do not allow soundboards, so check their rules."/>
+          </StackPanel></Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- GAME SESSIONS -->
+      <ScrollViewer x:Name="PageSess" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,24,32,28">
+          <Grid Margin="0,0,0,14"><StackPanel Margin="0,0,270,0"><TextBlock Text="Game Sessions" Style="{StaticResource H1}"/>
+            <TextBlock Text="Every time you play with Hype Tweaks open, it notes the game, how long you played and how it ran. Saved on this PC only." Style="{StaticResource Sub}"/></StackPanel>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+              <Button x:Name="BtnSessDel" Content="Delete all" Style="{StaticResource Ghost}" Margin="0,0,8,0"/>
+              <Button x:Name="BtnSessCsv" Content="Export to CSV" Style="{StaticResource Btn}" Margin="0"/></StackPanel></Grid>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <TextBlock Text="GAME" Style="{StaticResource Label}" Margin="0,0,0,6"/><WrapPanel x:Name="SessGames"/>
+            <UniformGrid Columns="3" Margin="0,10,0,0">
+              <StackPanel><TextBlock Text="TIME PLAYED" Style="{StaticResource Label}"/><TextBlock x:Name="TxtSessTime" FontSize="24" FontWeight="Bold" Foreground="White"/><TextBlock x:Name="TxtSessTimeSub" Style="{StaticResource Small}"/></StackPanel>
+              <StackPanel><TextBlock Text="AVERAGE FPS" Style="{StaticResource Label}"/><TextBlock x:Name="TxtSessFps" FontSize="24" FontWeight="Bold" Foreground="White"/><TextBlock x:Name="TxtSessFpsSub" Style="{StaticResource Small}"/></StackPanel>
+              <StackPanel><TextBlock Text="HOTTEST" Style="{StaticResource Label}"/><TextBlock x:Name="TxtSessHot" FontSize="24" FontWeight="Bold" Foreground="White"/><TextBlock x:Name="TxtSessHotSub" Style="{StaticResource Small}"/></StackPanel>
+            </UniformGrid>
+            <WrapPanel x:Name="SessShow" Margin="0,14,0,0"/>
+            <Polyline x:Name="SessLine" Height="60" Margin="0,8,0,0" Stretch="Fill" Stroke="{StaticResource AccentBrush}" StrokeThickness="2" StrokeLineJoin="Round"/>
+            <TextBlock x:Name="TxtSessLine" Style="{StaticResource Small}" Margin="0,6,0,0"/>
+          </StackPanel></Border>
+          <TextBlock Style="{StaticResource Small}" Margin="0,4,0,0" Text="FPS is noted while the FPS overlay is on, or when you run a frame test during the game. Temperatures are the highest ones your PC reported. What was not measured is left out."/>
+          <TextBlock Text="Sessions" Style="{StaticResource H2}"/>
+          <TextBlock x:Name="TxtSess" Style="{StaticResource Small}" Margin="0,0,0,8"/>
+          <StackPanel x:Name="SessList"/>
+        </StackPanel>
+      </ScrollViewer>
+
       <!-- FPS OVERLAY & TEST -->
       <ScrollViewer x:Name="PageFpsTool" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
         <StackPanel Margin="32,24,32,28">
@@ -5060,6 +5642,20 @@ $Xaml = @'
               <TextBlock x:Name="TxtPm" FontWeight="SemiBold" Margin="0,4,0,0" TextWrapping="Wrap"/>
               <TextBlock Style="{StaticResource Small}" Margin="0,4,0,0" Text="FPS is read with Intel PresentMon, the free tool reviewers use. It watches frames from outside the game (no injection), so it is safe with anti-cheat."/></StackPanel>
             <Button x:Name="BtnPmGet" Content="Download PresentMon (1 MB)" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid></Border>
+          <TextBlock x:Name="HeadBn" Text="Bottleneck Finder" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}" Margin="0,0,0,10"><StackPanel>
+            <TextBlock Text="What holds my FPS back?" FontWeight="SemiBold"/>
+            <TextBlock Style="{StaticResource Small}" Margin="0,4,0,0" Text="Press Start, go back to your game and play as usual. It watches the frames, graphics card, processor, memory, heat and other programs, then tells you what the limit is and what to do. Nothing touches the game, and nothing leaves your PC."/>
+            <TextBlock Text="LENGTH" Style="{StaticResource Label}" Margin="0,14,0,6"/>
+            <Grid><WrapPanel x:Name="BnDur" Margin="0,0,220,0"/>
+              <Button x:Name="BtnBn" Content="Start" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0"/></Grid>
+            <ProgressBar x:Name="BnBar" Style="{StaticResource Bar}" Height="4" Margin="0,12,0,0" Visibility="Collapsed"/>
+            <TextBlock x:Name="TxtBn" Style="{StaticResource Small}" Margin="0,8,0,0"/>
+            <StackPanel x:Name="BnBox" Visibility="Collapsed">
+              <TextBlock x:Name="TxtBnBig" FontSize="26" FontWeight="Bold" Foreground="White" TextWrapping="Wrap" Margin="0,6,0,4"/>
+              <TextBlock x:Name="TxtBnNums" Style="{StaticResource Small}" TextWrapping="Wrap"/>
+              <StackPanel x:Name="BnList" Margin="0,6,0,0"/></StackPanel>
+          </StackPanel></Border>
           <TextBlock x:Name="HeadClip" Text="Save a clip" Style="{StaticResource H2}"/>
           <Border Style="{StaticResource Card}" Margin="0,0,0,10"><StackPanel>
             <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="Something cool just happened? Ctrl+Alt+V saves the last moments as a video. The recording is done by your PC's own recorder, so turn it on once: on NVIDIA, press Alt+Z and turn on Instant Replay (you pick the length there, like 30 seconds). Without NVIDIA, turn on background recording in the Windows settings. Recording costs a few FPS."/>
@@ -5400,6 +5996,10 @@ $Xaml = @'
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,200,0"><TextBlock Text="Display" Style="{StaticResource H1}"/>
             <TextBlock Text="Monitor and frame presentation settings for smoother motion and lower display latency." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnRecDisplay" Tag="Display" Content="Apply recommended" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
+          <Border x:Name="KeepBar2" Visibility="Collapsed" CornerRadius="10" Padding="18,12" Margin="0,12,0,0" Background="#24161A" BorderBrush="#FF2E4A" BorderThickness="1"><Grid>
+            <TextBlock x:Name="TxtKeep2" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="White" Margin="0,0,200,0" TextWrapping="Wrap"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"><Button x:Name="BtnKeep2" Content="Keep" Style="{StaticResource Btn}"/><Button x:Name="BtnRevert2" Content="Revert" Style="{StaticResource Ghost}" Margin="0"/></StackPanel>
+          </Grid></Border>
           <Border Style="{StaticResource Card}" Margin="0,12,0,0"><Grid>
             <StackPanel Margin="0,0,330,0"><TextBlock Text="SCREEN TESTS" Style="{StaticResource Label}"/>
               <TextBlock Style="{StaticResource Small}" Margin="0,4,0,0" Text="Dead pixel test: full-screen colors; click or press a key for the next color, Esc to stop. Look for dots that stay one color. Motion test: blur and ghosting at your real refresh rate (opens TestUFO in your browser)."/></StackPanel>
@@ -5416,6 +6016,9 @@ $Xaml = @'
           </Grid></Border>
           <TextBlock Text="Your monitors" Style="{StaticResource H2}"/>
           <StackPanel x:Name="MonList"/>
+          <Grid><TextBlock Text="Screen setups" Style="{StaticResource H2}"/><Button x:Name="BtnScreenSave" Content="Save current setup" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
+          <TextBlock Style="{StaticResource Small}" Margin="0,0,0,10" Text="Saves the resolution, refresh rate, position, rotation and HDR of every connected screen, and which one is the main screen. One click switches back to it, or a game does it by itself (Game Hub, right-click a game, Settings for this game). Screens that are off stay off, and the Windows text size (scale) stays as it is: Windows has no official way for apps to change it."/>
+          <StackPanel x:Name="ScreenSets"/>
           <Border Style="{StaticResource Card}"><StackPanel>
             <Grid><StackPanel Margin="0,0,80,0"><TextBlock Text="Dim the other screens while you play" FontWeight="SemiBold"/>
                 <TextBlock x:Name="TxtDim" Style="{StaticResource Small}" Text=""/></StackPanel>
@@ -5927,10 +6530,18 @@ $Xaml = @'
               <Button x:Name="BtnPreAll" Content="Boost all" Style="{StaticResource Ghost}" Padding="12,6" Margin="0"/></StackPanel></Grid>
           <Border Style="{StaticResource Card}"><StackPanel>
             <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,0,0,10" Text="Click a game to boost it with the priority picked above; click again to remove it. Highlighted = boosted. The game does not need to be installed yet."/>
-            <WrapPanel x:Name="BoostPresets"/>
+            <WrapPanel x:Name="BoostPresets" Margin="0,0,0,-8"/>
           </StackPanel></Border>
           <TextBlock Text="Boosted games" Style="{StaticResource H2}"/>
           <StackPanel x:Name="BoostList"/>
+          <TextBlock x:Name="HeadProg" Text="Choices per program" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <TextBlock Text="Graphics card and power for one program" FontWeight="SemiBold"/>
+            <TextBlock Style="{StaticResource Small}" Margin="0,4,0,0" Text="With two graphics cards (most gaming laptops), pick which one a program uses. Windows can also slow programs down to save power, mostly on battery and on processors with small cores; you can forbid that for one program. Windows keeps both choices itself."/>
+            <TextBlock x:Name="TxtProgOne" Style="{StaticResource Small}" Margin="0,6,0,0" Text="Windows sees one graphics card here, so picking a card changes nothing on this PC."/>
+            <WrapPanel Margin="0,12,0,0"><Button x:Name="BtnProgAdd" Content="Add a program..." Style="{StaticResource Btn}"/><Button x:Name="BtnProgWin" Content="Windows graphics settings" Style="{StaticResource Ghost}" Margin="0"/></WrapPanel>
+          </StackPanel></Border>
+          <StackPanel x:Name="ProgList" Margin="0,10,0,0"/>
         </StackPanel>
       </ScrollViewer>
     </Grid>
@@ -5949,6 +6560,27 @@ $Xaml = @'
       <DockPanel><Grid DockPanel.Dock="Top" Margin="0,0,0,4"><TextBlock Text="Notifications" FontSize="16" FontWeight="SemiBold" Foreground="White" VerticalAlignment="Center"/><Button x:Name="BtnNoteClear" Content="Clear all" Style="{StaticResource Ghost}" FontSize="12" Padding="10,4" Margin="0" HorizontalAlignment="Right"/></Grid>
         <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="NoteList"/></ScrollViewer></DockPanel></Border>
 
+    <Grid x:Name="QuickOverlay" Grid.ColumnSpan="2" Grid.RowSpan="3" Visibility="Collapsed" Background="#99000000" KeyboardNavigation.TabNavigation="Cycle">
+      <Border MaxWidth="640" Margin="40,64,40,0" VerticalAlignment="Top" CornerRadius="10" Background="#111113" BorderBrush="#3A3A40" BorderThickness="1" Padding="12">
+        <StackPanel>
+          <Grid><TextBox x:Name="TxtQuick" Height="44" FontSize="15" Padding="40,0,12,0" MaxLength="80"/>
+            <TextBlock Text="&#xE721;" FontFamily="{StaticResource Icons}" FontSize="15" Foreground="#8E8E96" Margin="14,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+            <TextBlock x:Name="TxtQuickHint" Text="Type a page, tweak, game or action" FontSize="15" Foreground="#8E8E96" Margin="42,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/></Grid>
+          <ScrollViewer x:Name="QuickScroll" MaxHeight="352" Margin="0,8,0,0" VerticalScrollBarVisibility="Auto" Focusable="False"><StackPanel x:Name="QuickList"/></ScrollViewer>
+          <TextBlock x:Name="TxtQuickNone" Text="Nothing found. Try a shorter word." Style="{StaticResource Small}" Margin="12,10,0,10" Visibility="Collapsed"/>
+          <TextBlock Text="Enter: run or open   Ctrl+Enter: turn a tweak on or off   Esc: close" Style="{StaticResource Small}" FontSize="11.5" Margin="12,10,12,2"/>
+        </StackPanel>
+      </Border>
+    </Grid>
+    <Grid x:Name="NewsOverlay" Grid.ColumnSpan="2" Grid.RowSpan="3" Visibility="Collapsed" Background="#C0000000" KeyboardNavigation.TabNavigation="Cycle">
+      <Border Width="600" MaxHeight="620" Margin="20,40" HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="10" Background="#111113" BorderBrush="#3A3A40" BorderThickness="1" Padding="28,24">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Top" Margin="0,0,0,20"><TextBlock Text="What's new" Style="{StaticResource H1}"/><TextBlock x:Name="TxtNewsVer" Style="{StaticResource Sub}" Margin="0,2,0,0"/></StackPanel>
+          <Grid DockPanel.Dock="Bottom" Margin="0,8,0,0"><Button x:Name="BtnNewsAll" Content="All releases" Style="{StaticResource Ghost}" HorizontalAlignment="Left" Margin="0"/><Button x:Name="BtnNewsClose" Content="Got it" Style="{StaticResource Btn}" HorizontalAlignment="Right" Margin="0"/></Grid>
+          <ScrollViewer x:Name="NewsScroll" VerticalScrollBarVisibility="Auto" Focusable="False"><StackPanel x:Name="NewsList" Margin="0,0,8,0"/></ScrollViewer>
+        </DockPanel>
+      </Border>
+    </Grid>
     <Grid x:Name="UpdOverlay" Grid.ColumnSpan="2" Grid.RowSpan="3" Visibility="Collapsed" Background="#C0000000">
       <Border x:Name="UpdCard" Width="470" HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="22" BorderBrush="#FF2E4A" BorderThickness="1" Padding="32,28" RenderTransformOrigin="0.5,0.5" Opacity="0">
         <Border.Background>#111113</Border.Background>
@@ -6140,11 +6772,17 @@ function Show-Dialog([string]$Title, [string]$Text, [string[]]$Buttons = @('OK')
 # ---------------------------------------------------------------- app settings (Settings page switches)
 $SettingsFile = Join-Path $DataDir 'settings.json'
 $AppSettings = @{ AutoUpdate = $true; Restore = $true; Confirm = $false }
-if (-not (Test-Path $SettingsFile) -and -not (Test-Path $LicenseFile)) { $AppSettings.Simple = $true }   # new installs start on the simple home screen
-if (Test-Path $SettingsFile) { try { (Get-Content $SettingsFile -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $AppSettings[$_.Name] = $_.Value } } catch { } }
+if (-not (Test-Path $SettingsFile) -and -not (Test-Path "$SettingsFile.bak") -and -not (Test-Path $LicenseFile)) { $AppSettings.Simple = $true }   # new installs start on the simple home screen
+function Read-Settings {   # a damaged file (power cut) falls back to the copy from before the last save
+    foreach ($f in $SettingsFile, "$SettingsFile.bak") {
+        $o = try { Get-Content -LiteralPath $f -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+        if ($o -is [Management.Automation.PSCustomObject]) { foreach ($p in $o.PSObject.Properties) { $AppSettings[$p.Name] = $p.Value }; return }
+    }
+}
+if ((Test-Path $SettingsFile) -or (Test-Path "$SettingsFile.bak")) { Read-Settings }
 function Set-AppSetting([string]$Name, $Value) {
     $AppSettings[$Name] = $Value
-    New-Item $DataDir -ItemType Directory -Force | Out-Null; $AppSettings | ConvertTo-Json | Set-Content $SettingsFile -Encoding UTF8
+    New-Item $DataDir -ItemType Directory -Force | Out-Null; try { Save-Text $SettingsFile ($AppSettings | ConvertTo-Json) } catch { }
 }
 function Get-RealCpu([string]$Name) {   # LARP Specs renames leak into Win32_Processor.Name; tips and estimates must use the real chip
     $o = if ($AppSettings.SpecOrig) { $AppSettings.SpecOrig.'Registry::HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor|ProcessorNameString' }
@@ -6209,6 +6847,221 @@ Uninstaller	Desinstalador	Desinstalador
 Recommended Apps	Apps recomendadas	Apps recomendados
 Tools & Downloads	Herramientas y descargas	Ferramentas e downloads
 Timers & Reminders	Temporizadores y avisos	Timers e lembretes
+Press Start, play a few minutes, and it tells you what holds your FPS back and what to do.	Pulsa Iniciar, juega unos minutos y te dice qué frena tus FPS y qué hacer.	Aperte Iniciar, jogue alguns minutos e ele diz o que segura seu FPS e o que fazer.
+See which program uses your internet right now, block one with a click, and find the best Wi-Fi channel.	Mira qué programa usa tu internet ahora, bloquea uno con un clic y encuentra el mejor canal de Wi-Fi.	Veja qual programa usa sua internet agora, bloqueie um com um clique e ache o melhor canal de Wi-Fi.
+A log of every time you play, with FPS and temperatures when they were measured.	Un registro de cada vez que juegas, con FPS y temperaturas cuando se midieron.	Um registro de cada vez que você joga, com FPS e temperaturas quando foram medidos.
+Save your screens the way they are now and switch with one click, or for one game.	Guarda tus pantallas como están ahora y cambia con un clic, o solo para un juego.	Salve suas telas como estão agora e troque com um clique, ou só para um jogo.
+Your own sounds as buttons, each with its own hotkey and volume.	Tus propios sonidos como botones, cada uno con su atajo y su volumen.	Seus próprios sons como botões, cada um com seu atalho e volume.
+Overwatch 2, Marvel Rivals, GTA V and FiveM	Overwatch 2, Marvel Rivals, GTA V y FiveM	Overwatch 2, Marvel Rivals, GTA V e FiveM
+Their settings have a page under Game Profiles, with a one-click setup and Restore.	Sus ajustes tienen una página en Perfiles de juego, con configuración en un clic y Restaurar.	As configurações deles têm uma página em Perfis de jogo, com ajuste em um clique e Restaurar.
+Save your drivers before you reinstall Windows, and put one or all of them back.	Guarda tus controladores antes de reinstalar Windows y recupera uno o todos.	Salve seus drivers antes de reinstalar o Windows e recupere um ou todos.
+Switch off the entries that programs added to the Windows right-click menu.	Quita las entradas que los programas añadieron al menú contextual de Windows.	Desligue os itens que os programas colocaram no menu do botão direito do Windows.
+Give many files new names at once with a preview and undo, or delete files for good.	Cambia el nombre de muchos archivos a la vez con vista previa y deshacer, o borra archivos para siempre.	Renomeie vários arquivos de uma vez com prévia e desfazer, ou apague arquivos de vez.
+Copy a text you use often with a click or a hotkey. A clipboard history is there too, off until you turn it on.	Copia un texto que usas mucho con un clic o un atajo. También hay un historial del portapapeles, apagado hasta que lo actives.	Copie um texto que você usa muito com um clique ou atalho. Também há um histórico da área de transferência, desligado até você ligar.
+Windows keeps a newer driver when it has one.	Windows conserva un controlador más nuevo si lo tiene.	O Windows mantém um driver mais novo quando tem um.
+To go back to an older one, use Roll Back Driver in Device Manager.	Para volver a uno anterior, usa Revertir al controlador anterior en el Administrador de dispositivos.	Para voltar a um mais antigo, use Reverter Driver no Gerenciador de Dispositivos.
+The undo file was not made by Hype Tweaks.	El archivo para deshacer no lo creó Hype Tweaks.	O arquivo para desfazer não foi criado pelo Hype Tweaks.
+If the backup brought your only network driver, the internet stops working.	Si la copia trajo tu único controlador de red, internet deja de funcionar.	Se o backup trouxe seu único driver de rede, a internet para de funcionar.
+Something is still running in the app. Try again when it is finished.	Todavía hay algo en marcha en la app. Inténtalo de nuevo cuando termine.	Ainda há algo rodando no app. Tente de novo quando terminar.
+the folder is not there right now	la carpeta no está ahí ahora	a pasta não está lá agora
+it was changed since	se cambió desde entonces	foi alterado desde então
+The texts could not be saved: Another program is using the file. Try again.	No se pudieron guardar los textos: otro programa está usando el archivo. Inténtalo de nuevo.	Não foi possível salvar os textos: outro programa está usando o arquivo. Tente de novo.
+Watching a video without touching the mouse or keyboard counts too, and so does playing with a controller in a game Hype Tweaks does not know.	Ver un vídeo sin tocar el ratón ni el teclado también cuenta, igual que jugar con mando a un juego que Hype Tweaks no conoce.	Ver um vídeo sem tocar no mouse ou teclado também conta, assim como jogar com controle um jogo que o Hype Tweaks não conhece.
+Answer the question about your screens first: Keep or Revert.	Responde primero a la pregunta sobre tus pantallas: Conservar o Revertir.	Responda primeiro à pergunta sobre suas telas: Manter ou Reverter.
+Windows did not take the old setup back. Restart the PC to get it.	Windows no aceptó la configuración anterior. Reinicia el PC para recuperarla.	O Windows não aceitou a configuração anterior. Reinicie o PC para recuperá-la.
+Your screens are switched, but HDR stayed as it was.	Tus pantallas cambiaron, pero el HDR quedó como estaba.	Suas telas mudaram, mas o HDR ficou como estava.
+Routines	Rutinas	Rotinas
+When this happens, do that. Works while Hype Tweaks runs, also in the tray. Closing it puts back what a routine switched for a while.	Cuando pase esto, haz aquello. Funciona mientras Hype Tweaks está abierto, también en la bandeja. Al cerrarlo, lo que una rutina cambió por un rato vuelve a como estaba.	Quando isto acontecer, faça aquilo. Funciona enquanto o Hype Tweaks está aberto, também na bandeja. Ao fechar, o que uma rotina mudou por um tempo volta ao que era.
++ New routine	+ Nueva rutina	+ Nova rotina
+New routine	Nueva rutina	Nova rotina
+Change the routine	Cambiar la rutina	Mudar a rotina
+WHEN	CUÁNDO	QUANDO
+DO THIS	HACER ESTO	FAZER ISTO
+Put it back afterwards	Dejarlo como estaba después	Voltar ao que era depois
+When the game closes, the charger is back, the PC is cool again or you return.	Cuando se cierra el juego, vuelve el cargador, el PC se enfría o tú regresas.	Quando o jogo fecha, o carregador volta, o PC esfria ou você retorna.
+24-hour time, like 21:30	Hora de 24 horas, como 21:30	Horário de 24 horas, como 21:30
+Your message	Tu mensaje	Sua mensagem
+Save routine	Guardar rutina	Salvar rotina
+Your routines	Tus rutinas	Suas rotinas
+All off until you turn one on. It then moves to your list, where you can change it.	Todas apagadas hasta que enciendas una. Entonces pasa a tu lista, donde puedes cambiarla.	Todas desligadas até você ligar uma. Então ela vai para a sua lista, onde você pode mudá-la.
+What ran	Qué se ejecutó	O que rodou
+Nothing has run yet.	Aún no se ha ejecutado nada.	Nada rodou ainda.
+Clear the list	Vaciar la lista	Limpar a lista
+Changed by a routine right now: {1}.	Cambiado ahora por una rutina: {1}.	Mudado agora por uma rotina: {1}.
+power plan	plan de energía	plano de energia
+dark or light Windows	Windows oscuro o claro	Windows escuro ou claro
+microphone	micrófono	microfone
+screen brightness	brillo de la pantalla	brilho da tela
+sleep timer	temporizador de apagado	timer para desligar
+A program or game starts	Se abre un programa o juego	Um programa ou jogo abre
+A program or game closes	Se cierra un programa o juego	Um programa ou jogo fecha
+At a time of day	A una hora del día	Em um horário do dia
+Laptop goes on battery	El portátil pasa a batería	O notebook passa para a bateria
+Laptop goes on the charger	El portátil se enchufa al cargador	O notebook vai para o carregador
+Processor gets hot	El procesador se calienta	O processador esquenta
+Graphics card gets hot	La tarjeta gráfica se calienta	A placa de vídeo esquenta
+Nobody uses the PC	Nadie usa el PC	Ninguém usa o PC
+Change the power plan	Cambiar el plan de energía	Mudar o plano de energia
+Dark or light Windows	Windows oscuro o claro	Windows escuro ou claro
+Mute the microphone	Silenciar el micrófono	Silenciar o microfone
+Dim the screens	Oscurecer las pantallas	Escurecer as telas
+Start the sleep timer	Iniciar el temporizador de apagado	Iniciar o timer para desligar
+Show a message	Mostrar un mensaje	Mostrar uma mensagem
+Clean caches	Limpiar cachés	Limpar caches
+Open a program	Abrir un programa	Abrir um programa
+Power saver	Ahorro de energía	Economia de energia
+Dark	Oscuro	Escuro
+Light	Claro	Claro
+Mon	lun	seg
+Tue	mar	ter
+Wed	mié	qua
+Thu	jue	qui
+Fri	vie	sex
+Sat	sáb	sáb
+Sun	dom	dom
+It is late. One last round, then bed.	Es tarde. Una última partida y a dormir.	Está tarde. Uma última partida e cama.
+Your graphics card is hot. Check the fans and the dust filters.	Tu tarjeta gráfica está caliente. Revisa los ventiladores y los filtros de polvo.	Sua placa de vídeo está quente. Confira as ventoinhas e os filtros de poeira.
+Pick when it runs and what it does.	Elige cuándo se ejecuta y qué hace.	Escolha quando roda e o que faz.
+Pick a game or a program first.	Elige primero un juego o un programa.	Escolha primeiro um jogo ou um programa.
+Type the time like 21:30.	Escribe la hora como 21:30.	Digite o horário como 21:30.
+Pick at least one day.	Elige al menos un día.	Escolha pelo menos um dia.
+Pick one of the choices.	Elige una de las opciones.	Escolha uma das opções.
+Type the message, up to 160 letters.	Escribe el mensaje, hasta 160 letras.	Digite a mensagem, até 160 letras.
+Pick the program to open.	Elige el programa que se abrirá.	Escolha o programa que vai abrir.
+Dimming needs a moment that ends again, like a game that closes. Pick another one.	Oscurecer necesita un momento que termine, como un juego que se cierra. Elige otro.	Escurecer precisa de um momento que termine, como um jogo que fecha. Escolha outro.
+You could never close that program again.	Nunca más podrías cerrar ese programa.	Você nunca mais conseguiria fechar esse programa.
+You have 30 routines. Delete one first.	Tienes 30 rutinas. Borra una primero.	Você tem 30 rotinas. Apague uma primeiro.
+When any game starts	Cuando empieza cualquier juego	Quando qualquer jogo abre
+When any game closes	Cuando se cierra cualquier juego	Quando qualquer jogo fecha
+When {1} starts	Cuando se abre {1}	Quando {1} abre
+When {1} closes	Cuando se cierra {1}	Quando {1} fecha
+At {1} every day	A las {1} todos los días	Às {1} todos os dias
+At {1} from Monday to Friday	A las {1} de lunes a viernes	Às {1} de segunda a sexta
+At {1} on weekends	A las {1} los fines de semana	Às {1} nos fins de semana
+At {1} on {2}	A las {1}: {2}	Às {1}: {2}
+When the laptop goes on battery	Cuando el portátil pasa a batería	Quando o notebook passa para a bateria
+When the laptop goes on the charger	Cuando el portátil se enchufa al cargador	Quando o notebook vai para o carregador
+When the processor reaches {1}	Cuando el procesador llega a {1}	Quando o processador chega a {1}
+When the graphics card reaches {1}	Cuando la tarjeta gráfica llega a {1}	Quando a placa de vídeo chega a {1}
+When nobody uses the PC for {1} minutes	Cuando nadie usa el PC durante {1} minutos	Quando ninguém usa o PC por {1} minutos
+Windows goes dark	Windows se pone oscuro	O Windows fica escuro
+Windows goes light	Windows se pone claro	O Windows fica claro
+Dim every screen	Oscurecer todas las pantallas	Escurecer todas as telas
+Dim every screen except the main one	Oscurecer todas las pantallas menos la principal	Escurecer todas as telas menos a principal
+Auto Game Mode: {1}	Modo de juego automático: {1}	Modo Jogo automático: {1}
+Start the sleep timer: {1} min	Iniciar el temporizador de apagado: {1} min	Iniciar o timer para desligar: {1} min
+Show the message: {1}	Mostrar el mensaje: {1}	Mostrar a mensagem: {1}
+{1}. Goes back by itself afterwards.	{1}. Después vuelve solo a como estaba.	{1}. Depois volta sozinho ao que era.
+Power plan: {1}.	Plan de energía: {1}.	Plano de energia: {1}.
+Windows goes dark.	Windows se pone oscuro.	O Windows fica escuro.
+Windows goes light.	Windows se pone claro.	O Windows fica claro.
+Mute the microphone.	Silenciar el micrófono.	Silenciar o microfone.
+Auto Game Mode: {1}.	Modo de juego automático: {1}.	Modo Jogo automático: {1}.
+Start the sleep timer: {1} min.	Iniciar el temporizador de apagado: {1} min.	Iniciar o timer para desligar: {1} min.
+Show the message: {1}.	Mostrar el mensaje: {1}.	Mostrar a mensagem: {1}.
+Clean caches.	Limpiar cachés.	Limpar caches.
+Open {1}.	Abrir {1}.	Abrir {1}.
+This PC has no battery	Este PC no tiene batería	Este PC não tem bateria
+This PC does not report its processor temperature	Este PC no informa la temperatura del procesador	Este PC não informa a temperatura do processador
+The temperature is only reported for NVIDIA cards	Solo hay temperatura para tarjetas NVIDIA	Só há temperatura para placas NVIDIA
+Only one screen is connected	Solo hay una pantalla conectada	Só há uma tela conectada
+The PC goes to sleep, as picked on the Timers page.	El PC se suspende, como elegiste en la página Temporizadores.	O PC é suspenso, como escolhido na página Timers.
+The PC shuts down, as picked on the Timers page. Open apps are closed without asking. You get a warning 5 minutes before.	El PC se apaga, como elegiste en la página Temporizadores. Las apps abiertas se cierran sin preguntar. Recibes un aviso 5 minutos antes.	O PC desliga, como escolhido na página Timers. Os apps abertos fecham sem perguntar. Você recebe um aviso 5 minutos antes.
+Clears browser, app and Windows Update caches. You stay logged in. It waits while a game runs, and files in use are skipped.	Limpia las cachés del navegador, las apps y Windows Update. Tus sesiones siguen abiertas. No lo hace mientras juegas y salta los archivos en uso.	Limpa os caches do navegador, dos apps e do Windows Update. Você continua conectado. Não faz isso enquanto um jogo roda e pula arquivos em uso.
+It counts from the next game you start.	Vale desde el próximo juego que abras.	Vale a partir do próximo jogo que você abrir.
+Clears by itself afterwards. You can still click through. The Display page sets how dark.	Se quita solo después. Los clics siguen pasando. La página Pantalla define cuánto oscurece.	Some sozinho depois. Os cliques continuam passando. A página Tela define o quanto escurece.
+The microphone goes back on by itself afterwards, if this moment ends, and always when Hype Tweaks closes.	El micrófono se enciende solo cuando termina ese momento, y siempre al cerrar Hype Tweaks.	O microfone volta sozinho quando esse momento termina, e sempre ao fechar o Hype Tweaks.
+Any game	Cualquier juego	Qualquer jogo
+Pick a game or program...	Elegir un juego o programa...	Escolher um jogo ou programa...
+Pick a program...	Elegir un programa...	Escolher um programa...
+Edit	Editar	Editar
+Delete	Borrar	Apagar
+No routines yet	Aún no hay rutinas	Nenhuma rotina ainda
+Turn on a ready-made one below, or make your own with New routine.	Enciende una de las listas de abajo, o crea la tuya con Nueva rutina.	Ligue uma das prontas abaixo, ou crie a sua com Nova rotina.
+Routine deleted.	Rutina borrada.	Rotina apagada.
+Routine on. It runs the next time this happens.	Rutina encendida. Se ejecuta la próxima vez que pase.	Rotina ligada. Roda na próxima vez que isso acontecer.
+Routine off.	Rutina apagada.	Rotina desligada.
+Routine saved. It runs the next time this happens.	Rutina guardada. Se ejecuta la próxima vez que pase.	Rotina salva. Roda na próxima vez que isso acontecer.
+Put back.	Devuelto.	Voltou ao que era.
+Routine: {1}	Rutina: {1}	Rotina: {1}
+Your routine	Tu rutina	Sua rotina
+Started	Iniciado	Iniciado
+It was already open	Ya estaba abierto	Já estava aberto
+Nothing to do, it was already so	Nada que hacer, ya estaba así	Nada a fazer, já estava assim
+Skipped: a game is running	Omitido: hay un juego abierto	Pulado: há um jogo aberto
+Skipped: the Cleaner is already busy	Omitido: el Limpiador ya está trabajando	Pulado: a Limpeza já está trabalhando
+Skipped: a sleep timer is already running	Omitido: ya hay un temporizador en marcha	Pulado: já há um timer rodando
+Did not work: {1}	No funcionó: {1}	Não funcionou: {1}
+the program is not there any more	el programa ya no está ahí	o programa não está mais lá
+Windows did not take the timer	Windows no aceptó el temporizador	O Windows não aceitou o timer
+Windows did not take it	Windows no lo aceptó	O Windows não aceitou
+Windows does not say what is set now	Windows no dice qué está puesto ahora	O Windows não diz o que está definido agora
+no microphone is connected	no hay ningún micrófono conectado	nenhum microfone está conectado
+Turned off: it ran 5 times in 10 minutes	Apagada: se ejecutó 5 veces en 10 minutos	Desligada: rodou 5 vezes em 10 minutos
+A routine was turned off	Se apagó una rutina	Uma rotina foi desligada
+It ran 5 times in 10 minutes. {1}.	Se ejecutó 5 veces en 10 minutos. {1}.	Rodou 5 vezes em 10 minutos. {1}.
+Open Routines	Abrir Rutinas	Abrir Rotinas
+A routine started the sleep timer	Una rutina inició el temporizador de apagado	Uma rotina iniciou o timer para desligar
+"When this happens, do that" rules: change the power plan, dim the screens, mute the mic, clean caches or show a message when a game starts, at a time of day, on battery, when the PC is hot or when nobody uses it.	Reglas "cuando pase esto, haz aquello": cambia el plan de energía, oscurece las pantallas, silencia el micrófono, limpia cachés o muestra un mensaje al abrir un juego, a una hora, con batería, con el PC caliente o cuando nadie lo usa.	Regras "quando isto acontecer, faça aquilo": muda o plano de energia, escurece as telas, silencia o microfone, limpa caches ou mostra uma mensagem ao abrir um jogo, em um horário, na bateria, com o PC quente ou quando ninguém o usa.
+Quick actions	Acciones rápidas	Ações rápidas
+Quick actions: find and run anything (Ctrl+K)	Acciones rápidas: busca y ejecuta cualquier cosa (Ctrl+K)	Ações rápidas: encontre e rode qualquer coisa (Ctrl+K)
+Search   (Ctrl+F)	Buscar   (Ctrl+F)	Buscar   (Ctrl+F)
+Type a page, tweak, game or action	Escribe una página, ajuste, juego o acción	Digite uma página, ajuste, jogo ou ação
+Enter: run or open   Ctrl+Enter: turn a tweak on or off   Esc: close	Intro: ejecutar o abrir   Ctrl+Intro: encender o apagar un ajuste   Esc: cerrar	Enter: rodar ou abrir   Ctrl+Enter: ligar ou desligar um ajuste   Esc: fechar
+Nothing found. Try a shorter word.	No se encontró nada. Prueba una palabra más corta.	Nada encontrado. Tente uma palavra mais curta.
+Find and run anything	Busca y ejecuta cualquier cosa	Encontre e rode qualquer coisa
+Action	Acción	Ação
+Page	Página	Página
+Game	Juego	Jogo
+Tweak, on	Ajuste, activado	Ajuste, ligado
+Tweak, off	Ajuste, apagado	Ajuste, desligado
+That is busy right now. Try again in a moment.	Eso está ocupado ahora. Prueba en un momento.	Isso está ocupado agora. Tente daqui a pouco.
+The safe, recommended tweaks for this PC. It asks first.	Los ajustes seguros y recomendados para este PC. Pregunta antes.	Os ajustes seguros e recomendados para este PC. Pergunta antes.
+Browser, app and Windows Update caches. You stay logged in.	Cachés del navegador, las apps y Windows Update. Tus sesiones siguen abiertas.	Caches do navegador, dos apps e do Windows Update. Você continua conectado.
+Mute or unmute the microphone	Silenciar o activar el micrófono	Silenciar ou ligar o microfone
+For every app at once.	Para todas las apps a la vez.	Para todos os apps de uma vez.
+Changes the sound device Windows plays on.	Cambia el dispositivo de sonido que usa Windows.	Muda o dispositivo de som que o Windows usa.
+FPS overlay on or off	Contador de FPS: encender o apagar	Overlay de FPS: ligar ou desligar
+Your live numbers on top of the game.	Tus datos en vivo encima del juego.	Seus números ao vivo por cima do jogo.
+Crosshair on or off	Mira: encender o apagar	Mira: ligar ou desligar
+A dot or cross in the middle of the screen.	Un punto o cruz en el centro de la pantalla.	Um ponto ou cruz no centro da tela.
+Stretched resolution on or off	Resolución estirada: encender o apagar	Resolução esticada: ligar ou desligar
+Switches your screen between stretched and normal.	Cambia la pantalla entre estirada y normal.	Alterna a tela entre esticada e normal.
+Auto Game Mode on or off	Modo de juego automático: encender o apagar	Modo Jogo automático: ligar ou desligar
+What Hype Tweaks switches by itself while you play.	Lo que Hype Tweaks cambia solo mientras juegas.	O que o Hype Tweaks muda sozinho enquanto você joga.
+Dark mode on or off	Modo oscuro: encender o apagar	Modo escuro: ligar ou desligar
+For Windows and its apps.	Para Windows y sus apps.	Para o Windows e seus apps.
+Pick a color from the screen	Tomar un color de la pantalla	Pegar uma cor da tela
+Click any spot to copy its color code.	Haz clic en cualquier punto para copiar su código de color.	Clique em qualquer ponto para copiar o código da cor.
+Presses the save key of NVIDIA or Windows recording.	Pulsa la tecla de guardar de la grabación de NVIDIA o Windows.	Aperta a tecla de salvar da gravação da NVIDIA ou do Windows.
+Cancel the sleep timer	Cancelar el temporizador de apagado	Cancelar o timer para desligar
+The PC stays on.	El PC sigue encendido.	O PC continua ligado.
+Keep the PC awake on or off	Mantener el PC despierto: encender o apagar	Manter o PC acordado: ligar ou desligar
+Stops the PC from going to sleep by itself.	Evita que el PC se suspenda solo.	Impede que o PC seja suspenso sozinho.
+Run a speed test	Hacer una prueba de velocidad	Fazer um teste de velocidade
+Measures your download, upload and ping. Uses some data.	Mide tu bajada, subida y ping. Gasta algunos datos.	Mede seu download, upload e ping. Usa alguns dados.
+Create a restore point	Crear un punto de restauración	Criar um ponto de restauração
+Lets Windows go back to how it is now.	Permite que Windows vuelva a como está ahora.	Permite que o Windows volte a como está agora.
+Puts back what every tweak changed. It asks first.	Devuelve lo que cambió cada ajuste. Pregunta antes.	Desfaz o que cada ajuste mudou. Pergunta antes.
+Looks for a newer Hype Tweaks.	Busca un Hype Tweaks más nuevo.	Procura um Hype Tweaks mais novo.
+The newest things in Hype Tweaks.	Lo más nuevo en Hype Tweaks.	O que há de mais novo no Hype Tweaks.
+Fullscreen on or off	Pantalla completa: encender o apagar	Tela cheia: ligar ou desligar
+The same as F11.	Lo mismo que F11.	O mesmo que F11.
+Restart Hype Tweaks	Reiniciar Hype Tweaks	Reiniciar o Hype Tweaks
+Closes the app and opens it again.	Cierra la app y la vuelve a abrir.	Fecha o app e abre de novo.
+Sleep timer: {1} min	Temporizador de apagado: {1} min	Timer para desligar: {1} min
+The PC goes to sleep. Your apps stay open.	El PC se suspende. Tus apps siguen abiertas.	O PC é suspenso. Seus apps continuam abertos.
+The PC shuts down. Open apps are closed without asking, so save your work.	El PC se apaga. Las apps abiertas se cierran sin preguntar, así que guarda tu trabajo.	O PC desliga. Os apps abertos fecham sem perguntar, então salve seu trabalho.
+Theme: {1}	Tema: {1}	Tema: {1}
+Changes how Hype Tweaks looks. It restarts for that, and asks first.	Cambia el aspecto de Hype Tweaks. Se reinicia para ello y pregunta antes.	Muda o visual do Hype Tweaks. Ele reinicia para isso e pergunta antes.
+Change the theme?	¿Cambiar el tema?	Mudar o tema?
+Hype Tweaks restarts to switch to {1}.	Hype Tweaks se reinicia para cambiar a {1}.	O Hype Tweaks reinicia para mudar para {1}.
+Starts the game.	Abre el juego.	Abre o jogo.
+Press Ctrl+K anywhere in the app, type a few letters and press Enter. It finds pages, tweaks, games and actions like cleaning caches or muting your mic.	Pulsa Ctrl+K en cualquier parte de la app, escribe unas letras y pulsa Intro. Encuentra páginas, ajustes, juegos y acciones como limpiar cachés o silenciar el micrófono.	Aperte Ctrl+K em qualquer lugar do app, digite algumas letras e aperte Enter. Encontra páginas, ajustes, jogos e ações como limpar caches ou silenciar o microfone.
+When this happens, do that: dim the screens when you walk away, save power on battery, or change the power plan when a game starts. All off until you turn one on.	Cuando pase esto, haz aquello: oscurece las pantallas cuando te vas, ahorra energía con batería o cambia el plan de energía al abrir un juego. Todo apagado hasta que enciendas una.	Quando isto acontecer, faça aquilo: escureça as telas quando você sai, economize energia na bateria ou mude o plano de energia quando um jogo abre. Tudo desligado até você ligar uma.
+Four new themes	Cuatro temas nuevos	Quatro temas novos
+Midnight, Gold, Mono and Sakura. Pick one under Themes, or type its name in Quick actions.	Midnight, Gold, Mono y Sakura. Elige uno en Temas, o escribe su nombre en Acciones rápidas.	Midnight, Gold, Mono e Sakura. Escolha um em Temas, ou digite o nome em Ações rápidas.
+Got it	Entendido	Entendi
 History	Historial	Histórico
 Hardware IDs	IDs de hardware	IDs de hardware
 About	Acerca de	Sobre
@@ -6349,6 +7202,91 @@ Repair	Reparar	Reparar
 Fixes most "connected but no internet", slow lookup and odd lag problems. A network reset needs a restart.	Arregla casi todos los "conectado sin internet", búsquedas lentas y lag raro. Restablecer la red pide reiniciar.	Resolve a maioria dos "conectado sem internet", buscas lentas e lag estranho. Redefinir a rede pede reinício.
 Flush DNS cache	Vaciar caché DNS	Limpar cache DNS
 Reset network stack	Restablecer la red	Redefinir a rede
+Network Tools	Herramientas de red	Ferramentas de rede
+See which programs use your internet, block the ones that should not, and find the best Wi-Fi channel.	Mira qué programas usan tu internet, bloquea los que no deberían y encuentra el mejor canal Wi-Fi.	Veja quais programas usam sua internet, bloqueie os que não deveriam e ache o melhor canal de Wi-Fi.
+Who uses the internet right now	Quién usa internet ahora mismo	Quem usa a internet agora
+Counts what each program sends and receives, also inside your home network. The last number is the total since you opened this page. With a VPN the same data can show twice. It only runs while this page is open, and Windows does the counting: no game is touched.	Cuenta lo que cada programa envía y recibe, también dentro de tu red de casa. El último número es el total desde que abriste esta página. Con una VPN, los mismos datos pueden salir dos veces. Solo funciona con esta página abierta y cuenta Windows: no se toca ningún juego.	Conta o que cada programa envia e recebe, também dentro da sua rede de casa. O último número é o total desde que você abriu esta página. Com uma VPN, os mesmos dados podem aparecer duas vezes. Só funciona com esta página aberta e quem conta é o Windows: nenhum jogo é tocado.
+Listening...	Escuchando...	Ouvindo...
+Windows did not allow it. Start Hype Tweaks as administrator.	Windows no lo permitió. Abre Hype Tweaks como administrador.	O Windows não permitiu. Abra o Hype Tweaks como administrador.
+Windows could not count the traffic ({1}).	Windows no pudo contar el tráfico ({1}).	O Windows não conseguiu contar o tráfego ({1}).
+Nothing uses the internet right now.	Nada usa internet ahora mismo.	Nada usa a internet agora.
+All programs: {1} down, {2} up.	Todos los programas: {1} de bajada, {2} de subida.	Todos os programas: {1} de download, {2} de upload.
+Uses the most: {1}. If your game lags, pause that first.	El que más usa: {1}. Si tu juego va con lag, páusalo primero.	O que mais usa: {1}. Se o jogo estiver com lag, pause isso primeiro.
+File sharing, VPN and drivers	Archivos compartidos, VPN y controladores	Compartilhamento de arquivos, VPN e drivers
+Closed or protected program	Programa cerrado o protegido	Programa fechado ou protegido
+Windows service	Servicio de Windows	Serviço do Windows
+Part of Windows	Parte de Windows	Parte do Windows
+Finds where the lag starts on the way to the server this program talks to most	Busca dónde empieza el lag camino del servidor con el que más habla este programa	Descobre onde o lag começa no caminho até o servidor com que este programa mais fala
+Block	Bloquear	Bloquear
+Unblock	Desbloquear	Desbloquear
+Blocked programs	Programas bloqueados	Programas bloqueados
+Block a program...	Bloquear un programa...	Bloquear um programa...
+Keeps a program off the internet and your home network with a rule in Windows Firewall. The rule stays, also when Hype Tweaks is closed, until you unblock it here. A program that updates into a new folder (Discord does) has to be blocked again.	Deja a un programa sin internet ni red de casa con una regla en el Firewall de Windows. La regla sigue, también con Hype Tweaks cerrado, hasta que lo desbloquees aquí. Un programa que se actualiza en otra carpeta (como Discord) hay que bloquearlo otra vez.	Deixa um programa sem internet nem rede de casa com uma regra no Firewall do Windows. A regra continua, também com o Hype Tweaks fechado, até você desbloquear aqui. Um programa que se atualiza em outra pasta (como o Discord) precisa ser bloqueado de novo.
+Open firewall settings	Abrir ajustes del firewall	Abrir opções do firewall
+Pick a program (.exe) on this PC.	Elige un programa (.exe) de este PC.	Escolha um programa (.exe) deste PC.
+Hype Tweaks cannot block itself: it needs the internet to check your key and update.	Hype Tweaks no puede bloquearse a sí mismo: necesita internet para comprobar tu clave y actualizarse.	O Hype Tweaks não pode bloquear a si mesmo: ele precisa da internet para verificar sua chave e se atualizar.
+That is part of Windows. Blocking it could break updates, sign-in or your virus protection.	Eso es parte de Windows. Bloquearlo podría romper las actualizaciones, el inicio de sesión o el antivirus.	Isso faz parte do Windows. Bloquear pode quebrar as atualizações, o login ou o antivírus.
+That program is not there anymore.	Ese programa ya no está ahí.	Esse programa não está mais lá.
+Wait until the last change is done.	Espera a que termine el último cambio.	Espere a última mudança terminar.
+Windows Firewall refused it: {1}	El Firewall de Windows lo rechazó: {1}	O Firewall do Windows recusou: {1}
+{1} is blocked. If it was already online, restart it.	{1} está bloqueado. Si ya estaba conectado, reinícialo.	{1} está bloqueado. Se já estava online, reinicie-o.
+{1} may use the internet again.	{1} puede volver a usar internet.	{1} pode usar a internet de novo.
+Block an online game?	¿Bloquear un juego online?	Bloquear um jogo online?
+{1} looks like an online game or belongs to one. Without internet it will not start or not find a match. You can unblock it here at any time.	{1} parece un juego online o parte de uno. Sin internet no arrancará o no encontrará partida. Puedes desbloquearlo aquí cuando quieras.	{1} parece um jogo online ou parte de um. Sem internet ele não abre ou não acha partida. Você pode desbloquear aqui quando quiser.
+Program is gone	El programa ya no está	O programa sumiu
+Only partly blocked: block it again	Bloqueado a medias: bloquéalo otra vez	Bloqueado pela metade: bloqueie de novo
+{1} blocked. Only blocks made with Hype Tweaks are listed.	{1} bloqueados. Solo salen los bloqueos hechos con Hype Tweaks.	{1} bloqueados. Só aparecem os bloqueios feitos com o Hype Tweaks.
+Nothing is blocked. Pick a program, or click Block in the list above.	No hay nada bloqueado. Elige un programa o pulsa Bloquear en la lista de arriba.	Nada está bloqueado. Escolha um programa ou clique em Bloquear na lista acima.
+Could not read Windows Firewall.	No se pudo leer el Firewall de Windows.	Não foi possível ler o Firewall do Windows.
+Windows Firewall is off, so blocks do nothing until you turn it on. If another security program runs your firewall, block programs there.	El Firewall de Windows está apagado, así que los bloqueos no hacen nada hasta que lo actives. Si otro programa de seguridad lleva tu firewall, bloquea allí.	O Firewall do Windows está desligado, então os bloqueios não fazem nada até você ligar. Se outro programa de segurança cuida do firewall, bloqueie por lá.
+Your company or school controls the firewall of this PC, so blocks may do nothing.	Tu empresa o escuela controla el firewall de este PC, así que los bloqueos pueden no hacer nada.	Sua empresa ou escola controla o firewall deste PC, então os bloqueios podem não fazer nada.
+Wi-Fi Analyzer	Analizador de Wi-Fi	Analisador de Wi-Fi
+Scan Wi-Fi	Buscar redes Wi-Fi	Procurar redes Wi-Fi
+Shows the Wi-Fi networks around you, how crowded each channel is, and which channel suits your own router. Nothing leaves this PC. A scan takes about 5 seconds and can make Wi-Fi stutter, so not during a match.	Muestra las redes Wi-Fi a tu alrededor, lo lleno que está cada canal y cuál le va mejor a tu router. Nada sale de este PC. Tarda unos 5 segundos y puede cortar un poco el Wi-Fi, así que no en plena partida.	Mostra as redes Wi-Fi ao redor, quão cheio está cada canal e qual serve melhor para o seu roteador. Nada sai deste PC. Leva uns 5 segundos e pode engasgar o Wi-Fi, então não durante uma partida.
+Open location settings	Abrir ajustes de ubicación	Abrir opções de localização
+How to change the channel	Cómo cambiar el canal	Como mudar o canal
+Open your router's page and sign in (the password is often on a sticker on the router). Look for Wi-Fi or Wireless, change the channel from Auto to the one above and save. Wi-Fi drops for a few seconds. On 2.4 GHz also pick a width of 20 MHz. No such setting? Then the router picks for itself: restart it and it chooses again.	Abre la página de tu router e inicia sesión (la contraseña suele estar en una pegatina del router). Busca Wi-Fi o Inalámbrico, cambia el canal de Auto al de arriba y guarda. El Wi-Fi se corta unos segundos. En 2,4 GHz elige también un ancho de 20 MHz. ¿No existe ese ajuste? Entonces el router elige solo: reinícialo y volverá a elegir.	Abra a página do seu roteador e entre (a senha costuma estar em um adesivo no roteador). Procure Wi-Fi ou Wireless, mude o canal de Auto para o de cima e salve. O Wi-Fi cai por alguns segundos. Em 2,4 GHz escolha também a largura de 20 MHz. Não tem essa opção? Então o roteador escolhe sozinho: reinicie e ele escolhe de novo.
+Open my router's page	Abrir la página de mi router	Abrir a página do meu roteador
+No router found. Connect to your network first.	No se encontró ningún router. Conéctate antes a tu red.	Nenhum roteador encontrado. Conecte-se à sua rede primeiro.
+Networks in range	Redes al alcance	Redes ao alcance
+On a cable, or is the wrong network marked? Click Mine next to your own network, so it does not count as a neighbor.	¿Usas cable o está marcada otra red? Pulsa Mía junto a tu propia red para que no cuente como vecina.	Usa cabo ou a rede errada está marcada? Clique em Minha ao lado da sua rede, para ela não contar como vizinha.
+Mine	Mía	Minha
+Hidden network	Red oculta	Rede oculta
+And {1} weaker ones.	Y {1} más débiles.	E mais {1} mais fracas.
+Very strong ({1} dBm)	Muy fuerte ({1} dBm)	Muito forte ({1} dBm)
+Strong ({1} dBm)	Fuerte ({1} dBm)	Forte ({1} dBm)
+Fair ({1} dBm)	Normal ({1} dBm)	Razoável ({1} dBm)
+Weak ({1} dBm)	Débil ({1} dBm)	Fraco ({1} dBm)
+{1} GHz, channel {2}	{1} GHz, canal {2}	{1} GHz, canal {2}
+{1} MHz wide	{1} MHz de ancho	{1} MHz de largura
+{1} MHz wide, {2}% busy	{1} MHz de ancho, {2}% ocupado	{1} MHz de largura, {2}% ocupado
+{1} GHz: other networks per channel	{1} GHz: otras redes por canal	{1} GHz: outras redes por canal
+Channel {1}: {2} networks	Canal {1}: {2} redes	Canal {1}: {2} redes
+{1} GHz: no networks in range, so any channel is fine.	{1} GHz: no hay redes al alcance, así que cualquier canal vale.	{1} GHz: nenhuma rede ao alcance, então qualquer canal serve.
+{1} GHz: your channel {2} is a good one. Leave it.	{1} GHz: tu canal {2} es bueno. Déjalo así.	{1} GHz: seu canal {2} é bom. Deixe assim.
+{1} GHz: your router is on channel {2}. Channel {3} is calmer here.	{1} GHz: tu router está en el canal {2}. El canal {3} está más tranquilo aquí.	{1} GHz: seu roteador está no canal {2}. O canal {3} está mais tranquilo aqui.
+{1} GHz: channel {2} is the calmest here.	{1} GHz: el canal {2} es el más tranquilo aquí.	{1} GHz: o canal {2} é o mais tranquilo aqui.
+Channel {1} is calmer still, but radar can use it: your router then has to leave it at once and Wi-Fi drops for a moment.	El canal {1} está aún más tranquilo, pero lo puede usar un radar: entonces tu router tiene que dejarlo al instante y el Wi-Fi se corta un momento.	O canal {1} é ainda mais tranquilo, mas um radar pode usá-lo: aí o roteador precisa sair na hora e o Wi-Fi cai por um momento.
+6 GHz: there is a lot of room. Leave the channel on automatic.	6 GHz: hay mucho sitio. Deja el canal en automático.	6 GHz: há muito espaço. Deixe o canal no automático.
+You are connected on 2.4 GHz, but your router also has a faster band in good range. Reconnect, or turn on "Wi-Fi: prefer the 5 GHz band" on the Network page.	Estás conectado en 2,4 GHz, pero tu router también tiene una banda más rápida a buen alcance. Vuelve a conectarte o activa "Wi-Fi: preferir la banda de 5 GHz" en la página de Red.	Você está conectado em 2,4 GHz, mas seu roteador também tem uma banda mais rápida com bom alcance. Reconecte ou ligue "Wi-Fi: preferir a banda de 5 GHz" na página de Rede.
+Open, encrypted	Abierta, cifrada	Aberta, cifrada
+WPA (old)	WPA (antiguo)	WPA (antigo)
+WEP (not safe)	WEP (no seguro)	WEP (não seguro)
+WPA2 (company)	WPA2 (empresa)	WPA2 (empresa)
+WPA3 (company)	WPA3 (empresa)	WPA3 (empresa)
+No Wi-Fi networks in range.	No hay redes Wi-Fi al alcance.	Nenhuma rede Wi-Fi ao alcance.
+Windows keeps the list of Wi-Fi networks back, because it can show where you are. Turn on "Location services" and "Let desktop apps access your location", then scan again. If you used the Hype Tweaks setting "Disable location access", undo it first. You can turn it all off again afterwards.	Windows no da la lista de redes Wi-Fi porque puede mostrar dónde estás. Activa "Servicios de ubicación" y "Permitir que las aplicaciones de escritorio accedan a tu ubicación" y busca otra vez. Si usaste el ajuste de Hype Tweaks que quita el acceso a la ubicación, deshazlo antes. Después puedes apagarlo todo de nuevo.	O Windows não entrega a lista de redes Wi-Fi porque ela pode mostrar onde você está. Ligue "Serviços de localização" e "Permitir que aplicativos da área de trabalho acessem sua localização" e procure de novo. Se você usou o ajuste do Hype Tweaks que tira o acesso à localização, desfaça antes. Depois você pode desligar tudo de novo.
+This PC has no Wi-Fi adapter, or it is unplugged or disabled. On a cable you do not need this: a cable beats Wi-Fi.	Este PC no tiene adaptador Wi-Fi, o está desconectado o desactivado. Con cable no lo necesitas: el cable gana al Wi-Fi.	Este PC não tem adaptador Wi-Fi, ou ele está desconectado ou desativado. No cabo você não precisa disso: o cabo ganha do Wi-Fi.
+The Windows Wi-Fi service (WLAN AutoConfig) is off. Turn it on in the Services app of Windows, then scan again.	El servicio Wi-Fi de Windows (WLAN AutoConfig) está apagado. Actívalo en la app Servicios de Windows y busca otra vez.	O serviço Wi-Fi do Windows (WLAN AutoConfig) está desligado. Ligue no app Serviços do Windows e procure de novo.
+Wi-Fi is switched off. Turn it on in the Windows settings (or turn off airplane mode), then scan again.	El Wi-Fi está apagado. Actívalo en la configuración de Windows (o quita el modo avión) y busca otra vez.	O Wi-Fi está desligado. Ligue nas configurações do Windows (ou desligue o modo avião) e procure de novo.
+The scan did not work ({1}). Turn Wi-Fi off and on, then try again.	La búsqueda no funcionó ({1}). Apaga y enciende el Wi-Fi e inténtalo otra vez.	A procura não funcionou ({1}). Desligue e ligue o Wi-Fi e tente de novo.
+Find my game's server	Buscar el servidor de mi juego	Achar o servidor do meu jogo
+Start your game and join a match. Then come back here and click Trace next to it.	Abre tu juego y entra en una partida. Luego vuelve aquí y pulsa Rastrear a su lado.	Abra o jogo e entre em uma partida. Depois volte aqui e clique em Rastrear ao lado dele.
+A trace is already running. Wait until it is done.	Ya hay un rastreo en marcha. Espera a que termine.	Já há um rastreio em andamento. Espere terminar.
+The last stops do not answer, which is normal for game servers, so the end of the way is not measured.	Las últimas paradas no responden, algo normal en servidores de juegos, así que el final del camino no se mide.	As últimas paradas não respondem, o que é normal em servidores de jogos, então o fim do caminho não é medido.
+Shows live which programs use your internet, traces the way to your game's server, blocks programs from going online, and finds the calmest Wi-Fi channel for your router.	Muestra en directo qué programas usan tu internet, rastrea el camino al servidor de tu juego, bloquea programas y encuentra el canal Wi-Fi más tranquilo para tu router.	Mostra ao vivo quais programas usam sua internet, rastreia o caminho até o servidor do jogo, bloqueia programas e acha o canal de Wi-Fi mais tranquilo para o seu roteador.
+Wi-Fi scan progress	Progreso de la búsqueda de Wi-Fi	Progresso da procura de Wi-Fi
+Internet blocked: {1}	Internet bloqueado: {1}	Internet bloqueada: {1}
 Turn off tracking, ads and background services that take CPU, RAM and bandwidth.	Apaga rastreo, anuncios y servicios de fondo que gastan CPU, RAM y ancho de banda.	Desligue rastreamento, anúncios e serviços em segundo plano que gastam CPU, RAM e banda.
 Live CPU, GPU, memory, disk, network, clocks and temperatures over the last 2 minutes, plus driver and Windows Update checks and driver installs.	CPU, GPU, memoria, disco, red, relojes y temperaturas en vivo de los últimos 2 minutos, más revisión e instalación de drivers y Windows Update.	CPU, GPU, memória, disco, rede, clocks e temperaturas ao vivo dos últimos 2 minutos, mais verificação e instalação de drivers e do Windows Update.
 Temperature history	Historial de temperatura	Histórico de temperatura
@@ -7229,7 +8167,6 @@ Cleanup	Limpieza	Limpeza
 Gaming	Juegos	Jogos
 Input	Entrada	Entrada
 System	Sistema	Sistema
-Search all tweaks and pages   (Ctrl+F)	Buscar ajustes y páginas   (Ctrl+F)	Buscar ajustes e páginas   (Ctrl+F)
 Type	Tipo	Tipo
 Desktop	Sobremesa	Desktop
 Graphics	Gráfica	Placa de vídeo
@@ -8474,7 +9411,7 @@ Plugged in.	Enchufado.	Na tomada.
 Windows reports this drive as {1}. Back up your files.	Windows dice que este disco está {1}. Haz una copia de tus archivos.	O Windows diz que este disco está {1}. Faça backup dos seus arquivos.
 Windows on a spinning hard disk makes everything slow. An SSD is the best upgrade you can buy.	Windows en un disco duro mecánico hace lento todo. Un SSD es la mejor mejora que puedes comprar.	O Windows em um HD deixa tudo lento. Um SSD é o melhor upgrade que você pode comprar.
 {1}% of base {2} GHz	{1}% de la base de {2} GHz	{1}% da base de {2} GHz
-Download above, upload {1} Mbps	Arriba la bajada, subida {1} Mbps	Acima o download, upload {1} Mbps
+Download. Upload: {1} Mbps	Bajada. Subida: {1} Mbps	Download. Upload: {1} Mbps
 avg {1} ms over the last {2} pings	media {1} ms en los últimos {2} pings	média {1} ms nos últimos {2} pings
 Available on NVIDIA GPUs	Disponible en gráficas NVIDIA	Disponível em placas NVIDIA
 of {1} GB dedicated	de {1} GB dedicados	de {1} GB dedicados
@@ -8865,14 +9802,12 @@ Test your controller live, check stick drift and polling rate.	Prueba tu mando e
 Volume mixer for every app, a booster and 10-band EQ that run inside Hype Tweaks, and sound tweaks.	Mezclador por app, refuerzo y ecualizador de 10 bandas dentro de Hype Tweaks, y ajustes de sonido.	Mixer por app, reforço e equalizador de 10 bandas dentro do Hype Tweaks, e ajustes de som.
 Windows services you can safely switch off if you do not use them.	Servicios de Windows que puedes apagar sin riesgo si no los usas.	Serviços do Windows que você pode desligar com segurança se não usa.
 All your games and launchers in one place: play, playtime, news and updates, verify files, screenshots and clips, Auto Game Mode and stretched res per game.	Todos tus juegos y lanzadores en un sitio: jugar, tiempo, novedades, verificar archivos, capturas y clips, modo de juego y resolución estirada por juego.	Todos os seus jogos e launchers em um lugar: jogar, tempo, novidades, verificar arquivos, capturas e clipes, modo de jogo e resolução esticada por jogo.
-An FPS overlay that works in your games, a before and after test for your tweaks, and what made your last game lag.	FPS en pantalla en tus juegos, una prueba de antes y después, y qué causó lag en tu último juego.	FPS na tela nos seus jogos, um teste de antes e depois, e o que causou lag no último jogo.
 Play, pause, skip, shuffle, repeat, seek and set Spotify's volume without leaving the app.	Reproduce, pausa, salta, mezcla, repite y ajusta el volumen de Spotify sin salir de la app.	Toque, pause, pule, embaralhe, repita e ajuste o volume do Spotify sem sair do app.
 Frees disk space safely: temp files, caches and leftovers, with the size of each shown first. Also deletes files that are stuck because a program has them open.	Libera espacio sin riesgo: temporales, cachés y restos, con el tamaño de cada uno antes. También borra archivos bloqueados por un programa.	Libera espaço com segurança: temporários, caches e restos, com o tamanho de cada um antes. Também apaga arquivos presos por um programa.
 One-click repairs for common Windows problems (network, sound, search, Bluetooth, Windows files).	Reparaciones de un clic para problemas comunes de Windows (red, sonido, búsqueda, Bluetooth, archivos).	Reparos de um clique para problemas comuns do Windows (rede, som, busca, Bluetooth, arquivos).
 A fast task manager: see what uses CPU and RAM, end it or change its priority.	Un administrador de tareas rápido: mira qué usa CPU y RAM, ciérralo o cambia su prioridad.	Um gerenciador de tarefas rápido: veja o que usa CPU e RAM, encerre ou mude a prioridade.
 Update your programs and uninstall the ones you do not need, through winget.	Actualiza tus programas y desinstala los que no necesites, con winget.	Atualize seus programas e desinstale os que não precisa, com o winget.
 Apps that start with Windows (turn them off for a faster boot) and how long your last boots took.	Apps que inician con Windows (apágalas para arrancar antes) y cuánto tardaron tus últimos arranques.	Apps que iniciam com o Windows (desligue para iniciar mais rápido) e quanto levaram as últimas inicializações.
-Games you add always start with higher CPU priority.	Los juegos que añadas inician siempre con más prioridad de CPU.	Os jogos que você adicionar sempre iniciam com mais prioridade de CPU.
 Remove preinstalled Windows apps you never use, in one go.	Quita de una vez las apps preinstaladas de Windows que no usas.	Remova de uma vez os apps pré-instalados do Windows que não usa.
 Benchmark before and after tweaking to see what really changed, and share a report card.	Prueba antes y después para ver qué cambió de verdad, y comparte tu tarjeta.	Teste antes e depois para ver o que mudou de verdade, e compartilhe seu cartão.
 A quick check of what keeps your PC safe, and what anti-cheat games need.	Un vistazo a lo que protege tu PC y a lo que piden los juegos con antitrampas.	Uma olhada no que protege seu PC e no que os jogos com anti-cheat pedem.
@@ -9321,8 +10256,145 @@ Display mode	Modo de pantalla	Modo de tela
 Fullscreen has the lowest input delay.	Pantalla completa tiene el menor retraso.	Tela cheia tem o menor atraso.
 V-Sync	V-Sync	V-Sync
 Adds input delay. Leave it off unless tearing bothers you.	Añade retraso. Déjalo apagado salvo que te moleste el tearing.	Adiciona atraso. Deixe desligado, a menos que o tearing incomode.
+Screen setups	Configuraciones de pantalla	Configurações de tela
+Saves the resolution, refresh rate, position, rotation and HDR of every connected screen, and which one is the main screen. One click switches back to it, or a game does it by itself (Game Hub, right-click a game, Settings for this game). Screens that are off stay off, and the Windows text size (scale) stays as it is: Windows has no official way for apps to change it.	Guarda la resolución, frecuencia, posición, rotación y HDR de cada pantalla conectada, y cuál es la principal. Un clic vuelve a ella, o un juego lo hace solo (Game Hub, clic derecho en un juego, Ajustes de este juego). Las pantallas apagadas siguen apagadas, y el tamaño del texto de Windows (escala) no cambia: Windows no tiene una forma oficial para que las apps lo cambien.	Salva a resolução, taxa de atualização, posição, rotação e HDR de cada tela conectada, e qual é a principal. Um clique volta para ela, ou um jogo faz isso sozinho (Game Hub, clique direito em um jogo, Configurações deste jogo). Telas desligadas continuam desligadas, e o tamanho do texto do Windows (escala) não muda: o Windows não tem um jeito oficial para apps mudarem isso.
+Keep these screen settings? Going back in {1} s.	¿Mantener estos ajustes de pantalla? Vuelve atrás en {1} s.	Manter estes ajustes de tela? Voltando em {1} s.
+No setups yet	Aún no hay configuraciones	Ainda não há configurações
+Set your screens up the way you like in Windows, then press Save current setup.	Pon tus pantallas como quieras en Windows y pulsa Guardar la configuración actual.	Ajuste suas telas como quiser no Windows e pressione Salvar a configuração atual.
+Other screens	Otras pantallas	Outras telas
+{1} x {2} at {3} Hz (main)	{1} x {2} a {3} Hz (principal)	{1} x {2} a {3} Hz (principal)
+{1} x {2} at {3} Hz (main), HDR on	{1} x {2} a {3} Hz (principal), HDR encendido	{1} x {2} a {3} Hz (principal), HDR ligado
+{1} x {2} at {3} Hz, HDR on	{1} x {2} a {3} Hz, HDR encendido	{1} x {2} a {3} Hz, HDR ligado
+This setup was saved with other screens. Connect the same screens and turn them on, then try again.	Esta configuración se guardó con otras pantallas. Conecta y enciende las mismas pantallas y prueba otra vez.	Esta configuração foi salva com outras telas. Conecte e ligue as mesmas telas e tente de novo.
+This saved setup is damaged. Delete it and save it again.	Esta configuración guardada está dañada. Bórrala y guárdala otra vez.	Esta configuração salva está danificada. Apague e salve de novo.
+Windows or your graphics driver does not accept this setup (code {1}). Nothing was changed.	Windows o tu controlador gráfico no acepta esta configuración (código {1}). No se cambió nada.	O Windows ou o driver de vídeo não aceita esta configuração (código {1}). Nada foi mudado.
+Not switched: the helper that puts your screens back if something goes wrong did not start.	No se cambió: el ayudante que restaura tus pantallas si algo falla no se inició.	Não mudou: o ajudante que restaura suas telas se algo der errado não iniciou.
+Not switched: {1}	No se cambió: {1}	Não mudou: {1}
+Windows picked other values than the saved ones, so your screens were put back.	Windows eligió otros valores que los guardados, así que tus pantallas volvieron a como estaban.	O Windows escolheu valores diferentes dos salvos, então suas telas voltaram ao que eram.
+The setup is on, but Windows did not save it: after a restart the old one is back.	La configuración está puesta, pero Windows no la guardó: al reiniciar vuelve la anterior.	A configuração está ativa, mas o Windows não a salvou: ao reiniciar, a antiga volta.
+Answer the question at the top first: Keep or Revert.	Responde primero la pregunta de arriba: Mantener o Revertir.	Responda primeiro a pergunta no topo: Manter ou Reverter.
+Windows does not tell this PC's screen setup, or two screens show the same picture. Use "Extend these displays" in Windows.	Windows no informa la configuración de pantallas de este PC, o dos pantallas muestran lo mismo. Usa "Extender estas pantallas" en Windows.	O Windows não informa a configuração de telas deste PC, ou duas telas mostram a mesma imagem. Use "Estender estes vídeos" no Windows.
+{1} is already on.	{1} ya está puesta.	{1} já está ativa.
+Switching your screens in a moment...	Cambiando tus pantallas en un momento...	Mudando suas telas em um instante...
+Save this screen setup	Guardar esta configuración de pantalla	Salvar esta configuração de tela
+My setup	Mi configuración	Minha configuração
+Give the setup a name.	Pon un nombre a la configuración.	Dê um nome à configuração.
+A setup with this name is already saved.	Ya hay una configuración guardada con este nombre.	Já existe uma configuração salva com este nome.
+Replace	Reemplazar	Substituir
+Replace {1}?	¿Reemplazar {1}?	Substituir {1}?
+{1} saved.	{1} guardada.	{1} salva.
+Screen setup	Configuración de pantalla	Configuração de tela
+screen setup {1}	configuración de pantalla {1}	configuração de tela {1}
+Its screen setup {1} was deleted.	Su configuración de pantalla {1} se borró.	Sua configuração de tela {1} foi apagada.
+All your screens at once, saved on the Display page. Goes back when the game closes.	Todas tus pantallas a la vez, guardadas en la página Pantalla. Vuelve atrás cuando el juego se cierra.	Todas as suas telas de uma vez, salvas na página Tela. Volta quando o jogo fecha.
+All your screens at once. Save a setup on the Display page first, then pick it here.	Todas tus pantallas a la vez. Guarda antes una configuración en la página Pantalla y elígela aquí.	Todas as suas telas de uma vez. Salve antes uma configuração na página Tela e escolha aqui.
+Soundboard	Tablero de sonidos	Painel de sons
+Play your own sounds with a click or a hotkey, also while you are in a game.	Reproduce tus propios sonidos con un clic o una tecla rápida, también dentro de un juego.	Toque seus próprios sons com um clique ou uma tecla de atalho, também dentro de um jogo.
+Stop all	Parar todo	Parar tudo
+Add sounds	Añadir sonidos	Adicionar sons
+Press a sound again to stop it. Right-click it to rename it or take its hotkey off. Hotkeys work while hotkeys are on in Settings.	Pulsa un sonido otra vez para pararlo. Haz clic derecho para cambiarle el nombre o quitarle la tecla. Las teclas funcionan si están encendidas en Ajustes.	Pressione um som de novo para parar. Clique com o botão direito para renomear ou tirar o atalho. Os atalhos funcionam se estiverem ligados nas Configurações.
+Where the sounds play	Dónde suenan	Onde os sons tocam
+Let me hear them too	Quiero oírlos también	Quero ouvir também
+Also plays every sound on your normal Windows output. Only matters when you picked another device above.	También reproduce cada sonido en tu salida normal de Windows. Solo importa si elegiste otro dispositivo arriba.	Também toca cada som na sua saída normal do Windows. Só importa se você escolheu outro dispositivo acima.
+So friends hear it in voice chat	Para que tus amigos lo oigan en el chat de voz	Para os amigos ouvirem no chat de voz
+Voice chat only sends your microphone, so this needs a virtual cable: a small driver from another maker that acts as a speaker and a microphone at once. Hype Tweaks does not include one. Pick the cable above, then pick the same cable as the microphone in Discord or your game.	El chat de voz solo envía tu micrófono, así que necesitas un cable virtual: un pequeño controlador de otro fabricante que hace de altavoz y micrófono a la vez. Hype Tweaks no incluye uno. Elige el cable arriba y luego el mismo cable como micrófono en Discord o en tu juego.	O chat de voz só envia seu microfone, então é preciso um cabo virtual: um pequeno driver de outro fabricante que funciona como alto-falante e microfone ao mesmo tempo. O Hype Tweaks não inclui um. Escolha o cabo acima e depois o mesmo cabo como microfone no Discord ou no jogo.
+Your friends then hear the sounds but not your own voice, unless a mixer app sends your microphone into the cable too. Some games and servers do not allow soundboards, so check their rules.	Tus amigos oyen entonces los sonidos pero no tu voz, salvo que una app de mezcla envíe también tu micrófono al cable. Algunos juegos y servidores no permiten tableros de sonidos: mira sus reglas.	Seus amigos então ouvem os sons, mas não a sua voz, a menos que um app de mixagem também envie seu microfone para o cabo. Alguns jogos e servidores não permitem painéis de sons: veja as regras.
+Play your own wav and mp3 files with a click or a hotkey, each with its own volume, on the output device you pick.	Reproduce tus archivos wav y mp3 con un clic o una tecla rápida, cada uno con su volumen, en el dispositivo que elijas.	Toque seus arquivos wav e mp3 com um clique ou atalho, cada um com seu volume, no dispositivo que você escolher.
+Set hotkey	Poner tecla	Definir atalho
+Take the hotkey off	Quitar la tecla	Tirar o atalho
+Rename	Cambiar nombre	Renomear
+Rename sound	Cambiar nombre del sonido	Renomear som
+Remove	Quitar	Remover
+No sounds yet	Aún no hay sonidos	Ainda não há sons
+Press Add sounds and pick wav or mp3 files from your PC.	Pulsa Añadir sonidos y elige archivos wav o mp3 de tu PC.	Pressione Adicionar sons e escolha arquivos wav ou mp3 do seu PC.
+Not connected now	No conectado ahora	Não conectado agora
+{1} sound(s) added.	{1} sonido(s) añadido(s).	{1} som(ns) adicionado(s).
+Nothing added: those are already here, not wav or mp3, or the board is full (60).	No se añadió nada: ya están aquí, no son wav o mp3, o el tablero está lleno (60).	Nada adicionado: já estão aqui, não são wav ou mp3, ou o painel está cheio (60).
+Removed from the soundboard. The file itself is still there.	Quitado del tablero. El archivo sigue en su sitio.	Removido do painel. O arquivo continua no lugar.
+{1}: the file is gone or was moved ({2}).	{1}: el archivo ya no está o se movió ({2}).	{1}: o arquivo sumiu ou foi movido ({2}).
+Windows has no sound output right now.	Windows no tiene salida de sonido ahora.	O Windows não tem saída de som agora.
+Windows cannot read this sound file. It may be damaged or not really a wav or mp3.	Windows no puede leer este archivo de sonido. Puede estar dañado o no ser wav o mp3 de verdad.	O Windows não consegue ler este arquivo de som. Pode estar danificado ou não ser wav ou mp3 de verdade.
+This file has more than two channels. Convert it to stereo first.	Este archivo tiene más de dos canales. Conviértelo a estéreo primero.	Este arquivo tem mais de dois canais. Converta para estéreo primeiro.
+This Windows has no media support. On Windows N, install the Media Feature Pack under Settings, Optional features.	Este Windows no tiene soporte multimedia. En Windows N, instala el Media Feature Pack en Configuración, Características opcionales.	Este Windows não tem suporte a mídia. No Windows N, instale o Media Feature Pack em Configurações, Recursos opcionais.
+Game Sessions	Sesiones de juego	Sessões de jogo
+Every time you play with Hype Tweaks open, it notes the game, how long you played and how it ran. Saved on this PC only.	Cada vez que juegas con Hype Tweaks abierto, anota el juego, cuánto jugaste y cómo funcionó. Se guarda solo en este PC.	Sempre que você joga com o Hype Tweaks aberto, ele anota o jogo, quanto tempo você jogou e como rodou. Fica salvo só neste PC.
+Delete all	Borrar todo	Apagar tudo
+Export to CSV	Exportar a CSV	Exportar para CSV
+TIME PLAYED	TIEMPO JUGADO	TEMPO JOGADO
+AVERAGE FPS	FPS PROMEDIO	FPS MÉDIO
+HOTTEST	MÁS CALIENTE	MAIS QUENTE
+FPS is noted while the FPS overlay is on, or when you run a frame test during the game. Temperatures are the highest ones your PC reported. What was not measured is left out.	Los FPS se anotan mientras el overlay de FPS está encendido, o cuando haces una prueba de fotogramas durante el juego. Las temperaturas son las más altas que informó tu PC. Lo que no se midió no aparece.	O FPS é anotado enquanto o overlay de FPS está ligado, ou quando você faz um teste de quadros durante o jogo. As temperaturas são as mais altas que o PC informou. O que não foi medido não aparece.
+Sessions	Sesiones	Sessões
+A log of every time you played: how long, and the FPS and temperatures when they were measured, with a graph per game and an export to CSV.	Un registro de cada vez que jugaste: cuánto tiempo, y los FPS y temperaturas cuando se midieron, con un gráfico por juego y exportación a CSV.	Um registro de cada vez que você jogou: quanto tempo, e o FPS e as temperaturas quando foram medidos, com um gráfico por jogo e exportação para CSV.
+All games	Todos los juegos	Todos os jogos
+{1} sessions	{1} sesiones	{1} sessões
+Pick a game to see it	Elige un juego para verlo	Escolha um jogo para ver
+Measured in {1} of {2} sessions	Medido en {1} de {2} sesiones	Medido em {1} de {2} sessões
+Not measured yet	Aún no medido	Ainda não medido
+Time played	Tiempo jugado	Tempo jogado
+Average FPS	FPS promedio	FPS médio
+1% low	1% low	1% low
+CPU temperature	Temperatura del procesador	Temperatura do processador
+GPU temperature	Temperatura de la gráfica	Temperatura da placa de vídeo
+{1} FPS average, 1% low {2}, measured for {3} min	{1} FPS de promedio, 1% low {2}, medido durante {3} min	{1} FPS em média, 1% low {2}, medido por {3} min
+CPU up to {1}	CPU hasta {1}	CPU até {1}
+GPU up to {1}	GPU hasta {1}	GPU até {1}
+Your last {1} sessions, newest on the right. Lowest {2}, highest {3}.	Tus últimas {1} sesiones, la más nueva a la derecha. Mínimo {2}, máximo {3}.	Suas últimas {1} sessões, a mais nova à direita. Mínimo {2}, máximo {3}.
+The graph needs two sessions where this was measured.	El gráfico necesita dos sesiones donde se haya medido.	O gráfico precisa de duas sessões em que isso foi medido.
+You are playing {1} now. It is added here when you close it.	Estás jugando {1} ahora. Se añade aquí cuando lo cierres.	Você está jogando {1} agora. É adicionado aqui quando você fechar.
+The newest 50 of {1} are shown. The export has all of them.	Se muestran las 50 más nuevas de {1}. La exportación las tiene todas.	São mostradas as 50 mais novas de {1}. A exportação tem todas.
+No sessions yet	Aún no hay sesiones	Ainda não há sessões
+Play a game with Hype Tweaks open (the tray is fine). Every session of a minute or longer shows up here.	Juega con Hype Tweaks abierto (en la bandeja vale). Cada sesión de un minuto o más aparece aquí.	Jogue com o Hype Tweaks aberto (na bandeja serve). Cada sessão de um minuto ou mais aparece aqui.
+Could not delete it: {1}	No se pudo borrar: {1}	Não foi possível apagar: {1}
+{1} sessions saved to {2}.	{1} sesiones guardadas en {2}.	{1} sessões salvas em {2}.
+Delete sessions?	¿Borrar sesiones?	Apagar sessões?
+This deletes {1}. It cannot be undone. Your playtime in the Game Hub stays.	Esto borra {1}. No se puede deshacer. Tu tiempo de juego en el Game Hub se queda.	Isso apaga {1}. Não dá para desfazer. Seu tempo de jogo no Game Hub fica.
+all sessions of {1}	todas las sesiones de {1}	todas as sessões de {1}
+all sessions of all games	todas las sesiones de todos los juegos	todas as sessões de todos os jogos
+The game session could not be saved: {1}	No se pudo guardar la sesión de juego: {1}	Não foi possível salvar a sessão de jogo: {1}
+The game sessions could not be read: {1}	No se pudieron leer las sesiones de juego: {1}	Não foi possível ler as sessões de jogo: {1}
 NVIDIA Reflex	NVIDIA Reflex	NVIDIA Reflex
 Lowers input delay on NVIDIA cards.	Reduce el retraso en tarjetas NVIDIA.	Reduz o atraso em placas NVIDIA.
+Pause when you switch windows	Pausar al cambiar de ventana	Pausar ao trocar de janela
+Off keeps the game running when you Alt+Tab.	Apagado deja el juego funcionando al usar Alt+Tab.	Desligado mantém o jogo rodando ao usar Alt+Tab.
+Off is fastest. 8x costs a lot of FPS.	Apagado es lo más rápido. 8x cuesta muchos FPS.	Desligado é o mais rápido. 8x custa muito FPS.
+FXAA	FXAA	FXAA
+Smooths edges for almost no FPS, but makes the picture a little softer.	Suaviza los bordes casi sin costar FPS, pero la imagen queda algo menos nítida.	Suaviza as bordas quase sem custar FPS, mas deixa a imagem um pouco menos nítida.
+Blurs the picture when you turn. 0 is off, 1 is the most.	Desenfoca la imagen al girar. 0 es apagado, 1 es el máximo.	Desfoca a imagem ao virar. 0 é desligado, 1 é o máximo.
+Low is fastest. Very high costs a lot.	Bajo es lo más rápido. Muy alto cuesta mucho.	Baixo é o mais rápido. Muito alto custa muito.
+Water	Agua	Água
+Waves and ripples.	Olas y ondas.	Ondas e ondulações.
+The biggest FPS cost outside the city.	Lo que más FPS cuesta fuera de la ciudad.	O que mais custa FPS fora da cidade.
+Tessellation	Teselación	Tesselação
+Rounder trees and rocks.	Árboles y rocas más redondos.	Árvores e pedras mais redondas.
+Long shadows	Sombras largas	Sombras longas
+Longer shadows when the sun is low.	Sombras más largas cuando el sol está bajo.	Sombras mais longas quando o sol está baixo.
+People and cars	Gente y coches	Pessoas e carros
+How busy the streets are, from 0 to 1. Lower helps a slow processor.	Cuánta gente hay en las calles, de 0 a 1. Menos ayuda a un procesador lento.	Quão cheias as ruas ficam, de 0 a 1. Menos ajuda um processador lento.
+Distance scaling	Detalle a distancia	Detalhe à distância
+How far away things keep their detail, from 0 to 1. Lower helps a slow processor.	Hasta qué distancia se mantiene el detalle, de 0 a 1. Menos ayuda a un procesador lento.	Até que distância o detalhe é mantido, de 0 a 1. Menos ajuda um processador lento.
+Triple buffering	Triple búfer	Buffer triplo
+Only useful together with V-Sync. Adds input delay.	Solo sirve junto con V-Sync. Añade retraso.	Só serve junto com V-Sync. Adiciona atraso.
+Show ping	Mostrar ping	Mostrar ping
+The delay to the game server, at the top of the screen.	El retraso hasta el servidor del juego, arriba en la pantalla.	O atraso até o servidor do jogo, no topo da tela.
+80 to 103. Higher shows more around you, but everything looks smaller.	De 80 a 103. Más alto muestra más alrededor, pero todo se ve más pequeño.	De 80 a 103. Mais alto mostra mais ao redor, mas tudo parece menor.
+Detail of the map and of things that break.	Detalle del mapa y de las cosas que se rompen.	Detalhe do mapa e das coisas que quebram.
+Light quality	Calidad de la luz	Qualidade da luz
+How detailed light and glow are.	El detalle de la luz y el brillo.	O detalhe da luz e do brilho.
+Intro video	Vídeo de introducción	Vídeo de abertura
+Off skips the video when the game starts.	Apagado salta el vídeo al iniciar el juego.	Desligado pula o vídeo ao iniciar o jogo.
+AMD Anti-Lag 2	AMD Anti-Lag 2	AMD Anti-Lag 2
+Lowers input delay on AMD Radeon cards.	Reduce el retraso en tarjetas AMD Radeon.	Reduz o atraso em placas AMD Radeon.
+Intel low latency	Baja latencia de Intel	Baixa latência da Intel
+Lowers input delay on Intel Arc cards.	Reduce el retraso en tarjetas Intel Arc.	Reduz o atraso em placas Intel Arc.
+Shows a higher FPS number, but adds input delay. Off is best for fast games.	Muestra un número de FPS más alto, pero añade retraso. Apagado es mejor para juegos rápidos.	Mostra um número de FPS maior, mas adiciona atraso. Desligado é melhor para jogos rápidos.
+DLSS (NVIDIA)	DLSS (NVIDIA)	DLSS (NVIDIA)
+FSR (all cards)	FSR (todas las tarjetas)	FSR (todas as placas)
+Makes the smoothed picture crisper. 0 to 1.	Hace más nítida la imagen suavizada. De 0 a 1.	Deixa a imagem suavizada mais nítida. De 0 a 1.
+Smooths edges.	Suaviza los bordes.	Suaviza as bordas.
+How light bounces. One of the biggest FPS costs in this game.	Cómo rebota la luz. Una de las cosas que más FPS cuesta en este juego.	Como a luz reflete. Uma das coisas que mais custam FPS neste jogo.
+Low is fastest.	Bajo es lo más rápido.	Baixo é o mais rápido.
+Ultra	Ultra	Ultra
 Anti-aliasing	Suavizado de bordes	Suavização de bordas
 Smooths edges. CMAA2 is cheap; 8x costs the most.	Suaviza los bordes. CMAA2 cuesta poco; 8x es lo que más cuesta.	Suaviza as bordas. CMAA2 custa pouco; 8x é o que mais custa.
 Smooths edges. Off is sharpest and fastest.	Suaviza los bordes. Apagado es lo más nítido y rápido.	Suaviza as bordas. Desligado é o mais nítido e rápido.
@@ -9423,7 +10495,7 @@ Windowed	Ventana	Janela
 Windowed fullscreen	Pantalla completa en ventana	Tela cheia em janela
 File Tools	Archivos	Arquivos
 Toolbox	Caja de herramientas	Caixa de ferramentas
-Find duplicate files and empty folders, check a download, and make pictures smaller.	Encuentra archivos duplicados y carpetas vacías, comprueba una descarga y haz fotos más pequeñas.	Encontre arquivos duplicados e pastas vazias, confira um download e deixe fotos menores.
+Find duplicate files and empty folders, rename many files, check a download, make pictures smaller, and delete files for good.	Encuentra archivos duplicados y carpetas vacías, renombra muchos archivos, comprueba una descarga, haz fotos más pequeñas y borra archivos para siempre.	Encontre arquivos duplicados e pastas vazias, renomeie vários arquivos, confira um download, deixe fotos menores e apague arquivos de vez.
 Duplicate files and empty folders	Archivos duplicados y carpetas vacías	Arquivos duplicados e pastas vazias
 Looks inside your files, so only exact copies count, whatever their name is. Nothing is ticked or deleted by itself. What you delete goes to the Recycle Bin, and one copy always stays. Not for game folders: games need their own copies.	Mira dentro de tus archivos, así que solo cuentan las copias exactas, sin importar el nombre. Nada se marca ni se borra solo. Lo que borras va a la papelera, y siempre queda una copia. No es para carpetas de juegos: los juegos necesitan sus propias copias.	Olha dentro dos seus arquivos, então só cópias exatas contam, seja qual for o nome. Nada é marcado ou apagado sozinho. O que você apaga vai para a Lixeira, e uma cópia sempre fica. Não use em pastas de jogos: os jogos precisam das próprias cópias.
 Find duplicates	Buscar duplicados	Procurar duplicados
@@ -9488,8 +10560,129 @@ This folder is in OneDrive, so they also go away on your other devices.	Esta car
 {1}: something is in it now	{1}: ahora tiene algo dentro	{1}: agora tem algo dentro
 New pictures: {1}. {2} became {3}.	Fotos nuevas: {1}. {2} pasaron a {3}.	Fotos novas: {1}. {2} viraram {3}.
 No new pictures were made.	No se creó ninguna foto nueva.	Nenhuma foto nova foi criada.
+Right-Click Menu	Menú contextual	Menu do botão direito
+Switch off the entries that programs added to the Windows right-click menu. Nothing is deleted, and each one can be switched on again.	Apaga las entradas que los programas añadieron al menú del clic derecho de Windows. No se borra nada y cada una se puede volver a encender.	Desligue os itens que os programas colocaram no menu do botão direito do Windows. Nada é apagado e cada um pode ser ligado de novo.
+Switch the entries that programs added to the Windows right-click menu off and on again.	Apaga y vuelve a encender las entradas que los programas añadieron al menú del clic derecho de Windows.	Desligue e ligue de novo os itens que os programas colocaram no menu do botão direito do Windows.
+The full menu right away (Windows 11)	El menú completo directamente (Windows 11)	O menu completo direto (Windows 11)
+Windows 11 hides many entries behind Show more options. A tweak brings the full menu back.	Windows 11 esconde muchas entradas detrás de Mostrar más opciones. Un ajuste devuelve el menú completo.	O Windows 11 esconde muitos itens em Mostrar mais opções. Um ajuste traz o menu completo de volta.
+Show the switch	Ver el ajuste	Ver o ajuste
+Entries from your programs	Entradas de tus programas	Itens dos seus programas
+Windows' own entries are not listed. If a program has several entries in one group, they switch together. Some programs use the same part for icons or for dragging files; that stops too. A change can need a restart of File Explorer before you see it, and an update of the program can add its entry again.	Las entradas propias de Windows no salen. Si un programa tiene varias entradas en un grupo, cambian juntas. Algunos programas usan la misma parte para iconos o para arrastrar archivos; eso también se apaga. A veces hay que reiniciar el Explorador de archivos para ver el cambio, y una actualización del programa puede volver a añadir su entrada.	Os itens do próprio Windows não aparecem. Se um programa tem vários itens em um grupo, eles mudam juntos. Alguns programas usam a mesma parte para ícones ou para arrastar arquivos; isso também para. Às vezes é preciso reiniciar o Explorador de Arquivos para ver a mudança, e uma atualização do programa pode colocar o item de volta.
+Put everything back	Devolver todo a como estaba	Voltar tudo como era
+Files	Archivos	Arquivos
+Files and folders	Archivos y carpetas	Arquivos e pastas
+Folders	Carpetas	Pastas
+Empty space	Espacio vacío	Espaço vazio
+Some file types	Algunos tipos de archivo	Alguns tipos de arquivo
+{1} entries from programs, {2} switched off.	{1} entradas de programas, {2} apagadas.	{1} itens de programas, {2} desligados.
+No program added an entry to the right-click menu.	Ningún programa añadió una entrada al menú del clic derecho.	Nenhum programa colocou um item no menu do botão direito.
+The list could not be read. Click Refresh.	No se pudo leer la lista. Haz clic en Actualizar.	Não foi possível ler a lista. Clique em Atualizar.
+{1}: back in the menu.	{1}: de vuelta en el menú.	{1}: de volta no menu.
+{1}: off. If you still see it, restart File Explorer.	{1}: apagado. Si todavía lo ves, reinicia el Explorador de archivos.	{1}: desligado. Se ainda aparecer, reinicie o Explorador de Arquivos.
+Windows did not allow this change: {1}	Windows no permitió este cambio: {1}	O Windows não permitiu esta mudança: {1}
+This entry is no longer there. Click Refresh.	Esta entrada ya no está. Haz clic en Actualizar.	Este item não está mais lá. Clique em Atualizar.
+Put the right-click menu back?	¿Devolver el menú del clic derecho?	Voltar o menu do botão direito?
+Every entry you switched here goes back to how it was before.	Cada entrada que cambiaste aquí vuelve a como estaba antes.	Cada item que você mudou aqui volta a ser como era antes.
+{1} entries could not be put back.	{1} entradas no se pudieron devolver.	{1} itens não puderam ser devolvidos.
+The right-click menu is back to how it was. If an entry is still missing, restart File Explorer.	El menú del clic derecho está como antes. Si aún falta una entrada, reinicia el Explorador de archivos.	O menu do botão direito voltou a ser como era. Se ainda faltar um item, reinicie o Explorador de Arquivos.
+Restart File Explorer?	¿Reiniciar el Explorador de archivos?	Reiniciar o Explorador de Arquivos?
+The taskbar goes away for a few seconds and open folder windows close. Your programs and games keep running.	La barra de tareas desaparece unos segundos y se cierran las ventanas de carpetas. Tus programas y juegos siguen abiertos.	A barra de tarefas some por alguns segundos e as janelas de pastas fecham. Seus programas e jogos continuam abertos.
+Your changes to the right-click menu go back too.	Tus cambios en el menú del clic derecho también se deshacen.	Suas mudanças no menu do botão direito também voltam.
+Rename many files	Renombrar muchos archivos	Renomear vários arquivos
+Pick a folder, set the rules and check the new names below. Nothing changes until you click Rename. The last rename can be undone, also after a restart. The ending of a name (like .jpg) always stays.	Elige una carpeta, pon las reglas y revisa abajo los nombres nuevos. Nada cambia hasta que pulses Renombrar. El último cambio se puede deshacer, también después de reiniciar. El final del nombre (como .jpg) siempre se queda.	Escolha uma pasta, defina as regras e confira os nomes novos abaixo. Nada muda até você clicar em Renomear. A última mudança pode ser desfeita, mesmo depois de reiniciar. O final do nome (como .jpg) sempre fica.
+Undo the last rename	Deshacer el último cambio de nombres	Desfazer a última mudança de nomes
+Undo the last rename ({1})	Deshacer el último cambio de nombres ({1})	Desfazer a última mudança de nomes ({1})
+Only this folder	Solo esta carpeta	Só esta pasta
+Folders inside it too	También las carpetas de dentro	Também as pastas de dentro
+Find	Buscar	Procurar
+Replace with	Cambiar por	Trocar por
+Add in front	Añadir delante	Adicionar no começo
+Add at the end	Añadir al final	Adicionar no final
+New name for all (empty keeps the old ones)	Nombre nuevo para todos (vacío deja los de antes)	Nome novo para todos (vazio mantém os antigos)
+First number	Primer número	Primeiro número
+Letters	Letras	Letras
+As they are	Como están	Como estão
+lower case	minúsculas	minúsculas
+UPPER CASE	MAYÚSCULAS	MAIÚSCULAS
+Every Word	Cada Palabra	Cada Palavra
+Number the files	Numerar los archivos	Numerar os arquivos
+No numbers	Sin números	Sem números
+In front	Delante	No começo
+At the end	Al final	No final
+Date the file was last changed	Fecha del último cambio del archivo	Data da última mudança do arquivo
+No date	Sin fecha	Sem data
+Rename {1}	Renombrar {1}	Renomear {1}
+Reading the folder...	Leyendo la carpeta...	Lendo a pasta...
+The folder could not be read: {1}	No se pudo leer la carpeta: {1}	Não foi possível ler a pasta: {1}
+Files in this folder are not renamed: {1}.	Los archivos de esta carpeta no se renombran: {1}.	Os arquivos desta pasta não são renomeados: {1}.
+The first number has to be 0 or higher, without other characters.	El primer número tiene que ser 0 o más, sin otros caracteres.	O primeiro número tem que ser 0 ou mais, sem outros caracteres.
+There are no files in this folder. Hidden files are left out.	No hay archivos en esta carpeta. Los archivos ocultos no cuentan.	Não há arquivos nesta pasta. Arquivos ocultos ficam de fora.
+{1} files, {2} get a new name.	{1} archivos, {2} reciben un nombre nuevo.	{1} arquivos, {2} ganham um nome novo.
+Only the first {1} files are used. Pick a smaller folder for the rest.	Solo se usan los primeros {1} archivos. Elige una carpeta más pequeña para el resto.	Só os primeiros {1} arquivos são usados. Escolha uma pasta menor para o resto.
+{1} cannot be renamed like this and stay as they are (shown first).	{1} no se pueden renombrar así y se quedan como están (salen primero).	{1} não podem ser renomeados assim e ficam como estão (aparecem primeiro).
+The first {1} are shown.	Se muestran los primeros {1}.	Os primeiros {1} são mostrados.
+{1} old names are back.	{1} nombres de antes han vuelto.	{1} nomes antigos voltaram.
+{1} files renamed. Undo is above.	{1} archivos renombrados. Deshacer está arriba.	{1} arquivos renomeados. Desfazer está acima.
+No file was renamed.	No se renombró ningún archivo.	Nenhum arquivo foi renomeado.
+{1} could not be renamed:	{1} no se pudieron renombrar:	{1} não puderam ser renomeados:
+The rename stopped: {1}	El cambio de nombres se detuvo: {1}	A mudança de nomes parou: {1}
+Undo the last rename?	¿Deshacer el último cambio de nombres?	Desfazer a última mudança de nomes?
+{1} files get their old names back in this folder.	{1} archivos recuperan su nombre de antes en esta carpeta.	{1} arquivos voltam ao nome antigo nesta pasta.
+the name would be empty	el nombre quedaría vacío	o nome ficaria vazio
+it has a character Windows does not allow in a name	tiene un carácter que Windows no permite en un nombre	tem um caractere que o Windows não permite em um nome
+it would end with a dot or a space	terminaría en un punto o un espacio	terminaria com ponto ou espaço
+Windows keeps this name for itself	Windows se reserva este nombre	o Windows reserva este nome
+the name would be too long	el nombre sería demasiado largo	o nome ficaria longo demais
+the whole path would be too long	la ruta completa sería demasiado larga	o caminho completo ficaria longo demais
+another file or folder has this name now	otro archivo o carpeta tiene ahora este nombre	outro arquivo ou pasta tem este nome agora
+more than one file would get this name	más de un archivo recibiría este nombre	mais de um arquivo ganharia este nome
+it is no longer there	ya no está ahí	não está mais lá
+its folder is now a link to another place	su carpeta es ahora un enlace a otro lugar	a pasta agora é um link para outro lugar
+Delete files for good	Borrar archivos para siempre	Apagar arquivos de vez
+Overwrites the files you pick once with random data, then deletes them without the Recycle Bin. They cannot be restored.	Escribe una vez datos al azar encima de los archivos que elijas y los borra sin pasar por la papelera. No se pueden recuperar.	Grava dados aleatórios uma vez por cima dos arquivos escolhidos e os apaga sem passar pela Lixeira. Eles não podem ser recuperados.
+Good on a hard drive. On an SSD or USB stick the drive decides where data goes, so old pieces can stay on it: there, only drive encryption (BitLocker) or erasing the whole drive is sure. Copies in the cloud, in backups, in Windows restore points and in other programs are not touched, and the file name can stay in Windows' lists.	Funciona bien en un disco duro. En un SSD o memoria USB la unidad decide dónde guarda los datos y pueden quedar restos: ahí solo es seguro cifrar la unidad (BitLocker) o borrarla entera. Las copias en la nube, en copias de seguridad, en puntos de restauración de Windows y en otros programas no se tocan, y el nombre del archivo puede quedar en listas de Windows.	Funciona bem em um HD. Em um SSD ou pen drive a unidade decide onde grava os dados, e restos podem ficar: ali, só criptografar a unidade (BitLocker) ou apagar ela inteira é seguro. Cópias na nuvem, em backups, em pontos de restauração do Windows e em outros programas não são tocadas, e o nome do arquivo pode ficar em listas do Windows.
+Pick files to delete...	Elegir archivos para borrar...	Escolher arquivos para apagar...
+Stop after this file	Parar después de este archivo	Parar depois deste arquivo
+Overwriting {1} of {2}...	Sobrescribiendo {1} de {2}...	Sobrescrevendo {1} de {2}...
+Overwritten and deleted: {1}.	Sobrescritos y borrados: {1}.	Sobrescritos e apagados: {1}.
+No file was deleted.	No se borró ningún archivo.	Nenhum arquivo foi apagado.
+Delete {1} for good?	¿Borrar {1} para siempre?	Apagar {1} de vez?
+Overwrite and delete	Sobrescribir y borrar	Sobrescrever e apagar
+They are overwritten and deleted now. There is no Undo and no Recycle Bin. SSDs, cloud copies and backups can still hold old data.	Se sobrescriben y se borran ahora. No hay Deshacer ni papelera. Los SSD, las copias en la nube y las copias de seguridad aún pueden tener datos viejos.	Eles são sobrescritos e apagados agora. Não há Desfazer nem Lixeira. SSDs, cópias na nuvem e backups ainda podem ter dados antigos.
+Some are in OneDrive: they also go away on your other devices, but OneDrive can keep copies online.	Algunos están en OneDrive: también desaparecen en tus otros dispositivos, pero OneDrive puede guardar copias en línea.	Alguns estão no OneDrive: também somem nos seus outros dispositivos, mas o OneDrive pode guardar cópias online.
+it is not on a drive of this PC	no está en una unidad de este PC	não está em uma unidade deste PC
+it belongs to Windows	es de Windows	é do Windows
+it is only online, not on this PC	solo está en línea, no en este PC	só está online, não neste PC
+Windows keeps it compressed, so the old data would not be overwritten	Windows lo guarda comprimido, así que los datos viejos no se sobrescribirían	o Windows o guarda comprimido, então os dados antigos não seriam sobrescritos
+it shares its data with another file name, which would lose it too	comparte sus datos con otro nombre de archivo, que también los perdería	divide os dados com outro nome de arquivo, que também os perderia
+it was partly overwritten and is still there. {1}	quedó sobrescrito en parte y sigue ahí. {1}	foi sobrescrito em parte e ainda está lá. {1}
+Saved texts	Textos guardados	Textos salvos
+Texts you use often, one click away from the clipboard. The first three also have a hotkey, which you can change in Settings. They are saved encrypted for your Windows account. Do not keep passwords here.	Textos que usas a menudo, a un clic del portapapeles. Los tres primeros también tienen un atajo de teclado, que puedes cambiar en Ajustes. Se guardan cifrados para tu cuenta de Windows. No guardes contraseñas aquí.	Textos que você usa sempre, a um clique da área de transferência. Os três primeiros também têm um atalho, que você pode mudar em Configurações. Eles são salvos criptografados para a sua conta do Windows. Não guarde senhas aqui.
+Type or paste a text	Escribe o pega un texto	Digite ou cole um texto
+Text to save	Texto para guardar	Texto para salvar
+Save text	Guardar texto	Salvar texto
+Delete this text?	¿Borrar este texto?	Apagar este texto?
+It is removed from your saved texts.	Se quita de tus textos guardados.	Ele sai dos seus textos salvos.
+Type a text first.	Primero escribe un texto.	Digite um texto primeiro.
+This text is too long to save (20,000 characters at most).	Este texto es demasiado largo para guardarlo (máximo 20 000 caracteres).	Este texto é longo demais para salvar (no máximo 20.000 caracteres).
+This text is already saved.	Este texto ya está guardado.	Este texto já está salvo.
+You have 100 saved texts. Delete one first.	Tienes 100 textos guardados. Borra uno primero.	Você tem 100 textos salvos. Apague um primeiro.
+Text saved.	Texto guardado.	Texto salvo.
+The texts could not be saved: {1}	No se pudieron guardar los textos: {1}	Não foi possível salvar os textos: {1}
+Saved text {1} copied.	Texto guardado {1} copiado.	Texto salvo {1} copiado.
+Copy saved text {1}	Copiar texto guardado {1}	Copiar texto salvo {1}
+Clipboard history	Historial del portapapeles	Histórico da área de transferência
+Off unless you turn it on. Remembers the last 30 texts you copied, only while Hype Tweaks is open and only in memory. Use Keep to save one. Texts that a password manager marks as private are left out, but not every program marks them.	Apagado hasta que lo enciendas. Recuerda los últimos 30 textos que copiaste, solo mientras Hype Tweaks está abierto y solo en memoria. Usa Mantener para guardar uno. Los textos que un gestor de contraseñas marca como privados no entran, pero no todos los programas los marcan.	Desligado até você ligar. Lembra os últimos 30 textos que você copiou, só enquanto o Hype Tweaks está aberto e só na memória. Use Manter para salvar um. Textos que um gerenciador de senhas marca como privados ficam de fora, mas nem todo programa marca.
+Nothing copied yet. Copy a text anywhere and it shows up here.	Aún no hay nada copiado. Copia un texto en cualquier sitio y aparecerá aquí.	Nada copiado ainda. Copie um texto em qualquer lugar e ele aparece aqui.
+The clipboard history is empty.	El historial del portapapeles está vacío.	O histórico da área de transferência está vazio.
+Windows did not allow the clipboard history.	Windows no permitió el historial del portapapeles.	O Windows não permitiu o histórico da área de transferência.
+Rename progress	Progreso del cambio de nombres	Progresso da mudança de nomes
+Pick the files to delete for good	Elige los archivos para borrar para siempre	Escolha os arquivos para apagar de vez
+Search progress	Progreso de la búsqueda	Progresso da busca
+Delete progress	Progreso del borrado	Progresso da exclusão
+Pick the folder with the files to rename.	Elige la carpeta con los archivos para renombrar.	Escolha a pasta com os arquivos para renomear.
 {1} could not be made:	{1} no se pudieron crear:	{1} não puderam ser criadas:
-A screen color picker, tricks for your windows, and Windows tools most people never find.	Un selector de color de pantalla, trucos para tus ventanas y herramientas de Windows que casi nadie encuentra.	Um seletor de cor da tela, truques para suas janelas e ferramentas do Windows que quase ninguém encontra.
+Saved texts, a clipboard history, a screen color picker, tricks for your windows, and Windows tools most people never find.	Textos guardados, un historial del portapapeles, un selector de color de pantalla, trucos para tus ventanas y herramientas de Windows que casi nadie encuentra.	Textos salvos, um histórico da área de transferência, um seletor de cor da tela, truques para suas janelas e ferramentas do Windows que quase ninguém acha.
 Screen color picker	Selector de color de pantalla	Seletor de cor da tela
 Hype Tweaks steps aside and freezes the screen. Click any spot to copy its color code. Esc or a right click cancels.	Hype Tweaks se aparta y congela la pantalla. Haz clic en cualquier punto para copiar su código de color. Esc o clic derecho cancela.	O Hype Tweaks sai da frente e congela a tela. Clique em qualquer ponto para copiar o código da cor. Esc ou clique direito cancela.
 Pick from the screen	Elegir en la pantalla	Escolher na tela
@@ -9534,8 +10727,8 @@ Takes a picture of every click, to show someone what goes wrong. Microsoft is go
 Making the battery report...	Creando el informe de batería...	Criando o relatório da bateria...
 The battery report opens in your browser.	El informe de batería se abre en tu navegador.	O relatório da bateria abre no seu navegador.
 Windows could not make a battery report.	Windows no pudo crear el informe de batería.	O Windows não conseguiu criar o relatório da bateria.
-Finds files you have twice and empty folders, checks a download against its checksum, and makes pictures smaller.	Encuentra archivos repetidos y carpetas vacías, compara una descarga con su suma de verificación y hace fotos más pequeñas.	Encontra arquivos repetidos e pastas vazias, compara um download com sua soma de verificação e deixa fotos menores.
-Pick any color on the screen, keep a window on top, make it see-through or borderless, and open Windows tools most people never find.	Toma cualquier color de la pantalla, deja una ventana encima, hazla transparente o sin bordes y abre herramientas de Windows que casi nadie encuentra.	Pegue qualquer cor da tela, deixe uma janela por cima, transparente ou sem bordas, e abra ferramentas do Windows que quase ninguém encontra.
+Finds files you have twice and empty folders, renames many files at once with a preview and Undo, checks a download, makes pictures smaller, and deletes files for good.	Encuentra archivos repetidos y carpetas vacías, renombra muchos archivos a la vez con vista previa y Deshacer, comprueba una descarga, hace fotos más pequeñas y borra archivos para siempre.	Encontra arquivos repetidos e pastas vazias, renomeia vários arquivos de uma vez com prévia e Desfazer, confere um download, deixa fotos menores e apaga arquivos de vez.
+Saved texts and a clipboard history, a color picker for the screen, windows on top, see-through or borderless, and Windows tools most people never find.	Textos guardados y un historial del portapapeles, un selector de color para la pantalla, ventanas encima, transparentes o sin bordes, y herramientas de Windows que casi nadie encuentra.	Textos salvos e um histórico da área de transferência, um seletor de cor para a tela, janelas por cima, transparentes ou sem borda, e ferramentas do Windows que quase ninguém acha.
 Scan progress	Progreso del análisis	Progresso da verificação
 Check progress	Progreso de la comprobación	Progresso da conferência
 Picture progress	Progreso de las fotos	Progresso das fotos
@@ -9699,6 +10892,141 @@ Roblox: saved. Restart Roblox to use it.	Roblox: guardado. Reinicia Roblox para 
 Selected	Seleccionado	Selecionado
 Not reported	No informado	Não informado
 RAM + page file	RAM + paginación	RAM + paginação
+Virus scans use less of the processor	Los análisis de virus usan menos procesador	Verificações de vírus usam menos processador
+Asks Microsoft Defender to stay near 20% of the processor during a scheduled scan (Windows normally allows 50%). Scans take longer, and it stays just as safe. Does nothing with another antivirus.	Pide a Microsoft Defender que use cerca del 20% del procesador en un análisis programado (Windows permite el 50%). Tarda más y es igual de seguro. No hace nada con otro antivirus.	Pede ao Microsoft Defender para ficar perto de 20% do processador na verificação agendada (o Windows permite 50%). Demora mais e continua seguro. Não faz nada com outro antivírus.
+Limit update downloads in the background	Limitar descargas de actualizaciones en segundo plano	Limitar downloads de atualizações em segundo plano
+Windows and Store updates that download by themselves may use at most 20% of your internet speed, so they cannot fill the line while you play. Downloads you start yourself stay fast.	Las actualizaciones de Windows y la Store que se descargan solas usan como máximo el 20% de tu internet, para no llenar la línea mientras juegas. Lo que descargas tú sigue rápido.	As atualizações do Windows e da Store que baixam sozinhas usam no máximo 20% da sua internet, sem encher a linha enquanto você joga. O que você baixa continua rápido.
+Keep SATA drives fully awake	Mantener despiertas las unidades SATA	Manter as unidades SATA acordadas
+Turns off link power saving for SATA SSDs and hard disks. It can stop short freezes when a drive wakes up. A little more power; NVMe drives do not use this (applies when plugged in).	Apaga el ahorro de energía del enlace en SSD y discos SATA. Puede evitar pequeños tirones cuando una unidad despierta. Gasta algo más; los NVMe no usan esto (vale con el cargador puesto).	Desliga a economia de energia do link em SSDs e HDs SATA. Pode evitar pequenas travadas quando a unidade acorda. Gasta um pouco mais; NVMe não usa isto (vale na tomada).
+Small crash files instead of huge ones	Archivos de fallo pequeños en vez de enormes	Arquivos de falha pequenos em vez de enormes
+After a blue screen Windows saves a small file (under 1 MB) instead of a memory copy that can take many gigabytes. The Crash Reports page still works with it. Leave this off if someone asked you for a full memory dump.	Tras una pantalla azul Windows guarda un archivo pequeño (menos de 1 MB) en vez de una copia de memoria de muchos gigas. La página Fallos sigue funcionando. No lo uses si alguien te pidió un volcado completo.	Depois de uma tela azul o Windows salva um arquivo pequeno (menos de 1 MB) em vez de uma cópia da memória de vários gigas. A página Falhas continua funcionando. Não use se alguém pediu um despejo completo.
+Blue screens stay until you restart	La pantalla azul queda hasta que reinicies	A tela azul fica até você reiniciar
+Windows no longer restarts by itself after a blue screen, so you can read or photograph the error. You restart with the power button. It does not prevent crashes.	Windows ya no se reinicia solo tras una pantalla azul, así puedes leer o fotografiar el error. Reinicias con el botón de encendido. No evita los fallos.	O Windows não reinicia mais sozinho depois de uma tela azul, então dá para ler ou fotografar o erro. Você reinicia no botão de energia. Não evita falhas.
+Updates and tasks do not wake the PC	Actualizaciones y tareas no despiertan el PC	Atualizações e tarefas não acordam o PC
+A sleeping PC is no longer woken up by updates, maintenance or scheduled tasks. Your mouse, keyboard and power button still wake it (applies when plugged in).	Un PC en suspensión ya no se despierta por actualizaciones, mantenimiento o tareas programadas. El ratón, el teclado y el botón de encendido sí lo despiertan (vale con el cargador puesto).	Um PC suspenso não é mais acordado por atualizações, manutenção ou tarefas agendadas. O mouse, o teclado e o botão de energia ainda acordam (vale na tomada).
+Show what Windows does while it starts	Mostrar qué hace Windows al arrancar	Mostrar o que o Windows faz ao iniciar
+The start and shutdown screens name each step instead of only "Please wait", so you see what makes them slow. It does not make them faster.	Las pantallas de inicio y apagado dicen cada paso en vez de solo "Espera", así ves qué las hace lentas. No las hace más rápidas.	As telas de início e desligamento mostram cada passo em vez de só "Aguarde", então você vê o que deixa lento. Não fica mais rápido.
+Screen never turns off while plugged in	La pantalla no se apaga con el cargador puesto	A tela nunca desliga na tomada
+Keeps the screen on in cutscenes, videos and while you play with a controller. Leave this off with an OLED screen: a still picture can burn in.	Deja la pantalla encendida en escenas, vídeos y cuando juegas con mando. No lo uses con una pantalla OLED: una imagen fija puede quedar marcada.	Mantém a tela ligada em cenas, vídeos e quando você joga com controle. Não use com tela OLED: uma imagem parada pode ficar marcada.
+Touchpad works while you press keys	El panel táctil funciona mientras pulsas teclas	O touchpad funciona enquanto você aperta teclas
+Laptops ignore the touchpad for a moment after a key press, which stops you from looking around while you walk with WASD. This turns that off. Your palm may move the pointer while you type.	Los portátiles ignoran el panel táctil un momento tras pulsar una tecla, y no puedes mirar mientras andas con WASD. Esto lo quita. La palma puede mover el puntero al escribir.	Notebooks ignoram o touchpad por um momento depois de uma tecla, e você não consegue olhar em volta andando com WASD. Isto desliga isso. A palma pode mover o ponteiro ao digitar.
+Empty new tabs in Microsoft Edge	Pestañas nuevas vacías en Microsoft Edge	Novas guias vazias no Microsoft Edge
+New tabs show no news or ads, and Edge does not load one ahead of time in the background. Your start page and favorites stay. Edge will say it is managed by your organization: that is this setting, and Undo removes it.	Las pestañas nuevas no muestran noticias ni anuncios, y Edge no carga una de antemano. Tu página de inicio y tus favoritos se quedan. Edge dirá que lo administra tu organización: es por este ajuste, y Deshacer lo quita.	Novas guias não mostram notícias nem anúncios, e o Edge não carrega uma antes da hora. Sua página inicial e seus favoritos ficam. O Edge vai dizer que é gerenciado pela sua organização: é por causa deste ajuste, e Desfazer remove isso.
+Bottleneck Finder	Buscador de cuellos de botella	Localizador de gargalos
+What holds my FPS back?	¿Qué frena mis FPS?	O que segura meu FPS?
+Press Start, go back to your game and play as usual. It watches the frames, graphics card, processor, memory, heat and other programs, then tells you what the limit is and what to do. Nothing touches the game, and nothing leaves your PC.	Pulsa Empezar, vuelve al juego y juega normal. Vigila los fotogramas, la gráfica, el procesador, la memoria, el calor y otros programas, y luego te dice cuál es el límite y qué hacer. No toca el juego y nada sale de tu PC.	Aperte Iniciar, volte ao jogo e jogue normalmente. Ele observa os quadros, a placa de vídeo, o processador, a memória, o calor e outros programas, e depois diz qual é o limite e o que fazer. Nada toca no jogo e nada sai do seu PC.
+Stop and show the answer	Parar y ver la respuesta	Parar e ver a resposta
+Now go to your game and play. It counts only while the game is in front.	Ahora ve al juego y juega. Solo cuenta mientras el juego está delante.	Agora vá ao jogo e jogue. Só conta enquanto o jogo está na frente.
+Watching {1}. {2} s left. Keep playing.	Vigilando {1}. Quedan {2} s. Sigue jugando.	Observando {1}. Faltam {2} s. Continue jogando.
+Not enough to say. The game has to be in front for at least a minute.	No hay datos suficientes. El juego debe estar delante al menos un minuto.	Não dá para dizer. O jogo precisa ficar na frente por pelo menos um minuto.
+Your answer is ready: {1}.	Tu respuesta está lista: {1}.	Sua resposta está pronta: {1}.
+Not measured on this PC: {1}.	No se midió en este PC: {1}.	Não medido neste PC: {1}.
+Open page: {1}	Abrir página: {1}	Abrir página: {1}
+Processor held back	Procesador frenado	Processador limitado
+FPS cap or V-Sync	Límite de FPS o V-Sync	Limite de FPS ou V-Sync
+FPS cap: Reflex or G-Sync	Límite de FPS: Reflex o G-Sync	Limite de FPS: Reflex ou G-Sync
+FPS cap	Límite de FPS	Limite de FPS
+Probably the processor	Probablemente el procesador	Provavelmente o processador
+Not sure	No está claro	Não dá para ter certeza
+Background program: {1}	Programa en segundo plano: {1}	Programa em segundo plano: {1}
+the processor	el procesador	o processador
+the graphics card	la tarjeta gráfica	a placa de vídeo
+The NVIDIA driver slowed the card down because of heat for {1}% of the time. Clean the dust filters, raise the fan curve or cap your FPS.	El controlador de NVIDIA frenó la gráfica por calor el {1}% del tiempo. Limpia los filtros, sube la curva del ventilador o limita los FPS.	O driver da NVIDIA freou a placa por calor em {1}% do tempo. Limpe os filtros, aumente a curva da ventoinha ou limite o FPS.
+Windows reported a speed limit on the processor for {1}% of the time. Heat, a weak charger or a power-saving plan can cause that. Plug in the charger, pick a faster power plan and check the cooler.	Windows avisó de un límite de velocidad en el procesador el {1}% del tiempo. Puede ser calor, un cargador débil o un plan de ahorro. Enchufa el cargador, elige un plan más rápido y revisa el disipador.	O Windows informou um limite de velocidade no processador em {1}% do tempo. Pode ser calor, carregador fraco ou plano de economia. Ligue o carregador, escolha um plano mais rápido e verifique o cooler.
+The FPS stayed at {1}, the same as your screen's {2} Hz, while the graphics card still had room. Your PC is fast enough.{3} For more FPS turn off V-Sync and FPS caps in the game.	Los FPS se quedaron en {1}, igual que los {2} Hz de tu pantalla, y a la gráfica le sobraba margen. Tu PC es bastante rápido.{3} Para más FPS apaga V-Sync y los límites en el juego.	O FPS ficou em {1}, igual aos {2} Hz da sua tela, e a placa ainda tinha folga. Seu PC é rápido o bastante.{3} Para mais FPS desligue V-Sync e limites no jogo.
+The FPS stayed at {1}, the same as your screen's {2} Hz, while the graphics card still had room. Your PC is fast enough.{3} Your screen can do {4} Hz but runs at {5} Hz: raise it on the Display page.	Los FPS se quedaron en {1}, igual que los {2} Hz de tu pantalla, y a la gráfica le sobraba margen. Tu PC es bastante rápido.{3} Tu pantalla puede ir a {4} Hz pero va a {5} Hz: súbelo en la página Pantalla.	O FPS ficou em {1}, igual aos {2} Hz da sua tela, e a placa ainda tinha folga. Seu PC é rápido o bastante.{3} Sua tela chega a {4} Hz mas está em {5} Hz: aumente na página Tela.
+ The game had V-Sync on.	 El juego tenía V-Sync activado.	 O jogo estava com V-Sync ligado.
+The FPS stayed at {1}, just under your screen's {2} Hz. NVIDIA Reflex with G-Sync and V-Sync does this on purpose for the lowest input delay. Leave it like this.	Los FPS se quedaron en {1}, justo por debajo de los {2} Hz de tu pantalla. NVIDIA Reflex con G-Sync y V-Sync lo hace a propósito para el menor retraso. Déjalo así.	O FPS ficou em {1}, logo abaixo dos {2} Hz da sua tela. O NVIDIA Reflex com G-Sync e V-Sync faz isso de propósito para o menor atraso. Deixe assim.
+The FPS stayed at {1}, half of your screen's {2} Hz. V-Sync does that when the PC just misses the full rate. Turn V-Sync off in the game or lower the graphics settings.	Los FPS se quedaron en {1}, la mitad de los {2} Hz de tu pantalla. V-Sync hace eso cuando el PC no llega por poco. Apaga V-Sync en el juego o baja los gráficos.	O FPS ficou em {1}, metade dos {2} Hz da sua tela. O V-Sync faz isso quando o PC quase alcança. Desligue o V-Sync no jogo ou baixe os gráficos.
+The FPS stayed at {1} for {2}% of the time while the graphics card still had room. That looks like an FPS cap in the game, its launcher or the graphics driver. Raise or turn off the cap for more FPS.	Los FPS se quedaron en {1} el {2}% del tiempo y a la gráfica le sobraba margen. Parece un límite de FPS en el juego, su lanzador o el controlador gráfico. Súbelo o apágalo para tener más FPS.	O FPS ficou em {1} por {2}% do tempo e a placa ainda tinha folga. Parece um limite de FPS no jogo, no launcher ou no driver de vídeo. Aumente ou desligue o limite para ter mais FPS.
+The whole processor was full for {1}% of the time while the graphics card was only {2}% busy. Close background apps, and turn down view distance, crowds, shadows and physics. A lower resolution will not help.	Todo el procesador estuvo lleno el {1}% del tiempo con la gráfica solo al {2}%. Cierra apps de fondo y baja distancia de visión, multitudes, sombras y física. Bajar la resolución no ayuda.	O processador inteiro ficou cheio em {1}% do tempo com a placa só em {2}%. Feche apps em segundo plano e baixe distância de visão, multidões, sombras e física. Baixar a resolução não ajuda.
+The graphics card worked for only {1}% of each frame, and the FPS was not steady enough for a cap. Most likely the game waited for its own work on the processor: Windows moves that work between cores, so no single core looks full. Turn down view distance, crowds and physics.	La gráfica trabajó solo el {1}% de cada fotograma, y los FPS no eran tan estables como con un límite. Lo más probable es que el juego esperara al procesador: Windows mueve ese trabajo entre núcleos y ninguno parece lleno. Baja distancia de visión, multitudes y física.	A placa trabalhou só {1}% de cada quadro, e o FPS não estava estável como em um limite. O mais provável é que o jogo esperou o processador: o Windows move esse trabalho entre núcleos e nenhum parece cheio. Baixe distância de visão, multidões e física.
+It used about {1}% of {2} for {3}% of the time. Close it while you play, or let it finish first.	Usó cerca del {1}% de {2} el {3}% del tiempo. Ciérralo mientras juegas o deja que termine antes.	Usou cerca de {1}% de {2} em {3}% do tempo. Feche enquanto joga ou deixe terminar antes.
+Nothing was full or hot for long enough to blame, and the FPS moved between {1} and {2}, so it does not look like a cap. Test again for longer, in the part of the game that feels slow. The game server or the game itself can also be the cause.	Nada estuvo lleno o caliente el tiempo suficiente para culparlo, y los FPS variaron entre {1} y {2}, así que no parece un límite. Prueba más tiempo en la parte del juego que va lenta. También puede ser el servidor o el propio juego.	Nada ficou cheio ou quente tempo bastante para levar a culpa, e o FPS variou entre {1} e {2}, então não parece um limite. Teste por mais tempo na parte lenta do jogo. Também pode ser o servidor ou o próprio jogo.
+No frames could be read, and nothing was full or hot for long enough to blame. Test again for longer, in the part of the game that feels slow. The game server or the game itself can also be the cause.	No se pudieron leer fotogramas, y nada estuvo lleno o caliente el tiempo suficiente. Prueba más tiempo en la parte del juego que va lenta. También puede ser el servidor o el propio juego.	Não deu para ler quadros, e nada ficou cheio ou quente tempo bastante. Teste por mais tempo na parte lenta do jogo. Também pode ser o servidor ou o próprio jogo.
+processor {1}	procesador {1}	processador {1}
+fullest core {1}	núcleo más lleno {1}	núcleo mais cheio {1}
+memory {1}	memoria {1}	memória {1}
+video memory {1}	memoria de vídeo {1}	memória de vídeo {1}
+Test progress	Progreso de la prueba	Progresso do teste
+Backup progress	Progreso de la copia	Progresso do backup
+Choices per program	Opciones por programa	Opções por programa
+Graphics card and power for one program	Gráfica y energía para un programa	Placa de vídeo e energia para um programa
+With two graphics cards (most gaming laptops), pick which one a program uses. Windows can also slow programs down to save power, mostly on battery and on processors with small cores; you can forbid that for one program. Windows keeps both choices itself.	Con dos tarjetas gráficas (la mayoría de portátiles para jugar), elige cuál usa un programa. Windows también puede frenar programas para ahorrar energía, sobre todo con batería y en procesadores con núcleos pequeños; puedes prohibirlo para un programa. Windows guarda las dos opciones.	Com duas placas de vídeo (a maioria dos notebooks gamer), escolha qual um programa usa. O Windows também pode frear programas para economizar energia, mais na bateria e em processadores com núcleos pequenos; você pode proibir isso para um programa. O próprio Windows guarda as duas escolhas.
+Windows sees one graphics card here, so picking a card changes nothing on this PC.	Windows ve una sola tarjeta gráfica aquí, así que elegir una no cambia nada en este PC.	O Windows vê uma só placa de vídeo aqui, então escolher uma não muda nada neste PC.
+Add a program...	Añadir un programa...	Adicionar um programa...
+Windows graphics settings	Ajustes de gráficos de Windows	Configurações de vídeo do Windows
+Windows decides	Windows decide	O Windows decide
+Power saving	Ahorro de energía	Economia de energia
+Never slow down to save power	Nunca frenar para ahorrar energía	Nunca frear para economizar energia
+One exact graphics card is picked for it in the Windows settings.	En los ajustes de Windows tiene elegida una tarjeta gráfica concreta.	Nas configurações do Windows há uma placa de vídeo exata escolhida para ele.
+{1}: saved. Restart the program to use it.	{1}: guardado. Reinicia el programa para usarlo.	{1}: salvo. Reinicie o programa para usar.
+{1}: your old choices are back.	{1}: vuelven tus opciones de antes.	{1}: suas escolhas antigas voltaram.
+It was fully busy for {1}% of the time. That is normal without an FPS cap; for more FPS turn down shadows and effects, or turn on DLSS or FSR.	Estuvo a tope el {1}% del tiempo. Es normal sin límite de FPS; para más FPS baja sombras y efectos, o activa DLSS o FSR.	Ficou no máximo em {1}% do tempo. É normal sem limite de FPS; para mais FPS baixe sombras e efeitos, ou ligue DLSS ou FSR.
+It was over 92% full for {1}% of the time, so Windows used the slow drive instead. That causes freezes. Close your browser and other apps; more RAM fixes it for good.	Estuvo llena a más del 92% el {1}% del tiempo, y Windows usó la unidad, que es lenta. Eso causa tirones. Cierra el navegador y otras apps; más RAM lo arregla del todo.	Ficou mais de 92% cheia em {1}% do tempo, então o Windows usou a unidade, que é lenta. Isso causa travadas. Feche o navegador e outros apps; mais RAM resolve de vez.
+Heat: graphics card	Calor: tarjeta gráfica	Calor: placa de vídeo
+Heat: processor	Calor: procesador	Calor: processador
+Memory (RAM) full	Memoria (RAM) llena	Memória (RAM) cheia
+Video memory full	Memoria de vídeo llena	Memória de vídeo cheia
+{1} added. Now pick what Windows should do with it.	{1} añadido. Ahora elige qué debe hacer Windows con él.	{1} adicionado. Agora escolha o que o Windows deve fazer com ele.
+Pick a program first.	Elige primero un programa.	Escolha um programa primeiro.
+Pick an .exe file on this PC.	Elige un archivo .exe de este PC.	Escolha um arquivo .exe deste PC.
+Driver Backup	Copia de controladores	Backup de drivers
+Save every driver that did not come with Windows, and put them back after a reinstall.	Guarda todos los controladores que no vienen con Windows y recupéralos tras reinstalar.	Salve todos os drivers que não vêm com o Windows e coloque de volta depois de reinstalar.
+Back up the drivers of this PC	Copiar los controladores de este PC	Fazer backup dos drivers deste PC
+Good to have before you reinstall Windows: without a network driver a fresh Windows may not get online. It saves the drivers only, not apps like the NVIDIA App. A graphics driver can be over 1 GB.	Útil antes de reinstalar Windows: sin controlador de red, un Windows nuevo quizá no tenga internet. Guarda solo los controladores, no apps como NVIDIA App. Uno de gráficos puede pasar de 1 GB.	Bom ter antes de reinstalar o Windows: sem driver de rede, um Windows novo pode ficar sem internet. Salva só os drivers, não apps como o NVIDIA App. Um driver de vídeo pode passar de 1 GB.
+This folder is on the Windows drive. Reinstalling Windows can erase it: pick a USB stick or another drive.	Esta carpeta está en la unidad de Windows. Reinstalar Windows puede borrarla: elige un USB u otra unidad.	Esta pasta está na unidade do Windows. Reinstalar o Windows pode apagá-la: escolha um pendrive ou outra unidade.
+No folder picked yet.	Aún no hay carpeta elegida.	Nenhuma pasta escolhida ainda.
+Drivers were restored from a backup	Se restauraron controladores de una copia	Drivers foram restaurados de um backup
+Something works worse now? Undo takes out the drivers that the backup added.	¿Algo va peor ahora? Deshacer quita los controladores que añadió la copia.	Algo piorou? Desfazer remove os drivers que o backup adicionou.
+Earlier backups	Copias anteriores	Backups anteriores
+No backups in this folder yet. After a reinstall, press Pick a folder and choose the one with your backup.	Aún no hay copias en esta carpeta. Tras reinstalar, pulsa Elegir carpeta y elige la que tiene tu copia.	Ainda não há backups nesta pasta. Depois de reinstalar, aperte Escolher pasta e escolha a que tem seu backup.
+Restore all...	Restaurar todo...	Restaurar tudo...
+Show drivers	Ver controladores	Mostrar drivers
+Hide drivers	Ocultar controladores	Ocultar drivers
+{1} drivers, {2}	{1} controladores, {2}	{1} drivers, {2}
+Looking for drivers...	Buscando controladores...	Procurando drivers...
+Making a restore point...	Creando un punto de restauración...	Criando um ponto de restauração...
+Removing the added drivers...	Quitando los controladores añadidos...	Removendo os drivers adicionados...
+Saving driver...	Guardando controlador...	Salvando driver...
+Installing driver...	Instalando controlador...	Instalando driver...
+Saving driver {1} of {2}: {3}	Guardando controlador {1} de {2}: {3}	Salvando driver {1} de {2}: {3}
+Installing driver {1} of {2}: {3}	Instalando controlador {1} de {2}: {3}	Instalando driver {1} de {2}: {3}
+Stopping after this driver...	Se para tras este controlador...	Parando depois deste driver...
+Stopped. Nothing was saved.	Detenido. No se guardó nada.	Parado. Nada foi salvo.
+Stopped. Nothing was changed.	Detenido. No se cambió nada.	Parado. Nada foi mudado.
+Saved in {1}.	Guardado en {1}.	Salvo em {1}.
+Saved in {1}. Could not be saved: {2}.	Guardado en {1}. No se pudieron guardar: {2}.	Salvo em {1}. Não puderam ser salvos: {2}.
+Windows could not list the drivers: {1}	Windows no pudo listar los controladores: {1}	O Windows não conseguiu listar os drivers: {1}
+No drivers to save: this PC only uses drivers that come with Windows.	No hay nada que guardar: este PC solo usa controladores que vienen con Windows.	Nada para salvar: este PC só usa drivers que vêm com o Windows.
+Windows did not export any driver.	Windows no exportó ningún controlador.	O Windows não exportou nenhum driver.
+The folder is not there anymore.	La carpeta ya no está ahí.	A pasta não está mais lá.
+Not enough free space. It needs {1} MB, there are {2} MB.	Falta espacio. Necesita {1} MB y hay {2} MB.	Falta espaço. Precisa de {1} MB e há {2} MB.
+Done: {1} installed, {2} already here or not needed.	Listo: {1} instalados, {2} ya estaban o no hacían falta.	Pronto: {1} instalados, {2} já estavam aqui ou não eram necessários.
+Undone: {1} removed.	Deshecho: {1} quitados.	Desfeito: {1} removidos.
+{1} failed.	{1} fallaron.	{1} falharam.
+Restart your PC to finish.	Reinicia el PC para terminar.	Reinicie o PC para terminar.
+Windows could not make a restore point; Undo on this page still works.	Windows no pudo crear un punto de restauración; Deshacer en esta página sí funciona.	O Windows não conseguiu criar um ponto de restauração; Desfazer nesta página ainda funciona.
+That folder is not there. Is the drive plugged in?	Esa carpeta no está. ¿Está conectada la unidad?	Essa pasta não está aí. A unidade está conectada?
+Restore all drivers?	¿Restaurar todos los controladores?	Restaurar todos os drivers?
+Restore the {1} driver?	¿Restaurar el controlador de {1}?	Restaurar o driver da {1}?
+Windows installs this driver from your backup. Only do this with a backup from this PC. It keeps a newer driver when it already has one.	Windows instala este controlador desde tu copia. Hazlo solo con una copia de este PC. Si ya tiene uno más nuevo, lo conserva.	O Windows instala este driver do seu backup. Só faça isso com um backup deste PC. Se já tiver um mais novo, ele fica.
+Windows installs these {1} drivers from your backup. Only do this with a backup from this PC. It keeps a newer driver when it already has one.	Windows instala estos {1} controladores desde tu copia. Hazlo solo con una copia de este PC. Si ya tiene uno más nuevo, lo conserva.	O Windows instala estes {1} drivers do seu backup. Só faça isso com um backup deste PC. Se já tiver um mais novo, ele fica.
+The screen can go black for a moment, and sound, internet or a mouse can drop out while its driver changes. Close your games first. The app first asks Windows for a restore point, and Undo on this page takes the added drivers out again.	La pantalla puede quedar negra un momento, y el sonido, internet o el ratón pueden cortarse mientras cambia su controlador. Cierra antes tus juegos. La app pide primero un punto de restauración, y Deshacer en esta página quita los controladores añadidos.	A tela pode ficar preta por um momento, e som, internet ou mouse podem cair enquanto o driver muda. Feche seus jogos antes. O app pede primeiro um ponto de restauração, e Desfazer nesta página remove os drivers adicionados.
+Undo the driver restore?	¿Deshacer la restauración de controladores?	Desfazer a restauração de drivers?
+This removes the drivers that came from the backup and were not on this PC before. Windows then uses the best driver it still has.	Esto quita los controladores que vinieron de la copia y no estaban antes en este PC. Windows usa entonces el mejor que le quede.	Isto remove os drivers que vieram do backup e não estavam neste PC antes. O Windows usa então o melhor que ainda tiver.
+The screen can go black for a moment.	La pantalla puede quedar negra un momento.	A tela pode ficar preta por um momento.
+Drivers restored from a backup	Controladores restaurados de una copia	Drivers restaurados de um backup
+Motherboard and chips	Placa base y chips	Placa-mãe e chips
+Mouse, keyboard, controller	Ratón, teclado, mando	Mouse, teclado, controle
+Camera or scanner	Cámara o escáner	Câmera ou scanner
+Fingerprint or face sign-in	Huella o rostro	Digital ou rosto
+Printer	Impresora	Impressora
+Camera	Cámara	Câmera
+Device	Dispositivo	Dispositivo
+Saves the drivers of this PC to a folder, for a Windows reinstall, and puts one or all of them back.	Guarda los controladores de este PC en una carpeta, para una reinstalación de Windows, y recupera uno o todos.	Salva os drivers deste PC em uma pasta, para uma reinstalação do Windows, e coloca um ou todos de volta.
+Games you add always start with higher CPU priority. Also which graphics card a program uses, and no power saving for it.	Los juegos que añades siempre arrancan con más prioridad. También qué gráfica usa un programa, y sin ahorro de energía para él.	Os jogos que você adiciona sempre iniciam com mais prioridade. Também qual placa de vídeo um programa usa, e sem economia de energia para ele.
+An FPS overlay that works in your games, the Bottleneck Finder that tells you what holds your FPS back, a before and after test for your tweaks, and what made your last game lag.	Un contador de FPS sobre tus juegos, el buscador que te dice qué frena tus FPS, una prueba de antes y después de tus ajustes, y qué hizo ir lento tu último juego.	Um contador de FPS sobre seus jogos, o localizador que diz o que segura seu FPS, um teste de antes e depois dos seus ajustes, e o que fez seu último jogo travar.
 Long code of letters and numbers	Código largo de letras y números	Código longo de letras e números
 '@
 $Langs = [ordered]@{ '' = 'English'; es = "Espa$([char]0xF1)ol"; pt = "Portugu$([char]0xEA)s" }
@@ -9721,19 +11049,24 @@ $AxNames = @{ BtnMin = 'Minimize'; BtnFull = 'Fullscreen'; BtnBell = 'Notificati
     SlBoost = 'Volume booster'; SlOcPl = 'Graphics card power limit'; SlDz = 'Deadzone check'; SlRumble = 'Vibration strength'; SlCurve = 'Stick curve'; SlAntiDz = 'Anti-deadzone'; SlOuterDz = 'Outer deadzone'; SlTrigDz = 'Trigger deadzone'; SlTrigCurve = 'Trigger curve' }
 $AxNames.TxtRgbHex = 'Lighting color as a hex code'; $AxNames.SlRgbBright = 'Lighting brightness'; $AxNames.SlRgbSpeed = 'Lighting effect speed'; $AxNames.RgbBusy = 'Search progress'
 $AxNames.TxtTipFind = 'Search tips'; $AxNames.BtnTipHide = 'Hide the tip of the day'
-$AxNames.MicBar = 'Microphone level'; $AxNames.StuckBusy = 'Delete progress'; $AxNames.BigBusy = 'Scan progress'
+$AxNames.MicBar = 'Microphone level'; $AxNames.SwSoundMe = 'Let me hear them too'; $AxNames.StuckBusy = 'Delete progress'; $AxNames.BigBusy = 'Scan progress'
 $AxNames.SwCross = 'Show the crosshair'; $AxNames.SwCrossGame = 'Show the crosshair only while a game runs'; $AxNames.TxtCrossHex = 'Crosshair color as a hex code'; $AxNames.AimPad = 'Test area'
 $AxNames.SwAchPop = 'Show a popup when I earn one'; $AxNames.BarAch = 'Progress to the next level'; $AxNames.SwDesk = 'Show live numbers on my desktop'; $AxNames.SwDeskLock = 'Lock its position'; $AxNames.SlDeskSee = 'See-through'
 $AxNames.SwAwake = 'Keep the PC awake'; $AxNames.SwRecap = 'Weekly recap'; $AxNames.SwFree = 'Free games alert'; $AxNames.SwMicMute = 'Mute the microphone everywhere'; $AxNames.SwDim = 'Dim the other screens while you play'; $AxNames.SlDim = 'Darkness'
+$AxNames.SwRtBack = 'Put it back afterwards'; $AxNames.TxtRtTime = 'At a time of day'; $AxNames.TxtRtMsg = 'Your message'; $AxNames.TxtQuick = 'Type a page, tweak, game or action'; $AxNames.BtnQuick = 'Quick actions'
 $AxNames.BtnLookBase = 'Pick the back color'; $AxNames.BtnLookInk = 'Pick the text color'; $AxNames.BtnLookBaseNo = 'Normal back color'; $AxNames.BtnLookInkNo = 'Normal text color'
+$AxNames.WifiBusy = 'Wi-Fi scan progress'
 $AxNames.FindBusy = 'Scan progress'; $AxNames.SumBusy = 'Check progress'; $AxNames.PicBusy = 'Picture progress'; $AxNames.TxtSumWant = 'Checksum from the website'; $AxNames.TxtSums = 'Checksums of the file'; $AxNames.SlPicQ = 'Picture quality'
+$AxNames.BnBar = 'Test progress'; $AxNames.DbkBar = 'Backup progress'
+$AxNames.TxtRenFind = 'Find'; $AxNames.TxtRenWith = 'Replace with'; $AxNames.TxtRenFront = 'Add in front'; $AxNames.TxtRenBack = 'Add at the end'; $AxNames.TxtRenName = 'New name for all (empty keeps the old ones)'; $AxNames.TxtRenFrom = 'First number'; $AxNames.RenBusy = 'Rename progress'
+$AxNames.ShredBusy = 'Delete progress'; $AxNames.TxtSnip = 'Text to save'; $AxNames.SwClip = 'Clipboard history'; $AxNames.CtxBusy = 'Search progress'
 $AxNames.BtnModeSimple = 'Simple mode'; $AxNames.BtnModeFull = 'All pages mode'; $AxNames.SlBgDim = 'How much the background picture is darkened'
 try { [Windows.Automation.AutomationProperties]::SetLiveSetting($ui.TxtStatus, 'Polite') } catch { }   # .NET 4.7.1 and newer
 foreach ($k in $AxNames.Keys) { [Windows.Automation.AutomationProperties]::SetName($ui[$k], [HT.Live]::Of($AxNames[$k])) }
 
 $TagColors = @{ Recommended = '#2A2A2F', '#F2F2F4'; Active = '#C81E3A', '#FFFFFF'; Advanced = '#3A2A12', '#FFB648'; Restart = '#232327', '#D6D6DC'; 'Sign out' = '#232327', '#D6D6DC'; 'Best for this PC' = '#123326', '#3DDC97'; 'Not for this PC: turn it off' = '#3A2A12', '#FFB648'; Default = '#1E1E22', '#A0A0A8' }
 # drops control characters XML forbids: some installers leave a hidden NUL at the end of their name (Roblox does)
-function ConvertTo-XmlText($s) { [Security.SecurityElement]::Escape(("$s" -replace '[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]').Trim()) }
+function ConvertTo-XmlText($s) { $t = [Security.SecurityElement]::Escape(("$s" -replace '[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]').Trim()); if ($t.StartsWith('{')) { "{}$t" } else { $t } }   # {} in front: else a name like {x} is read as a XAML command. Only for whole attribute values
 
 function New-Card([string]$Title, [string]$Desc, [string[]]$Tags, $Control) {
     $tagXml = ($Tags | Where-Object { $_ } | ForEach-Object {
@@ -9885,7 +11218,7 @@ function Export-Setup([string]$Path) {
     $ids.Count
 }
 function Read-SetupFile([string]$Path) {
-    $o = Get-Content $Path -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    $o = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
     if ($o.app -ne $AppName -or -not $o.tweaks) { throw 'This is not a Hype Tweaks setup file.' }
     $known = @{}; foreach ($t in $Tweaks) { $known[$t.Id] = $t }
     @($o.tweaks | Where-Object { $_ -is [string] -and $known.ContainsKey($_) } | ForEach-Object { $known[$_] })   # unknown ids are ignored
@@ -10291,7 +11624,7 @@ $CpuCounter = $null   # comes from its own thread, see $EarlyWork
 $Deg = "$([char]0xB0)C"
 $CpuInfo = Get-CimInstance Win32_Processor -Property Name, MaxClockSpeed | Select-Object -First 1   # named fields: the full object takes ~1 s
 $CpuName = Get-RealCpu "$($CpuInfo.Name)".Trim()
-$GpuName = (Get-CimInstance Win32_VideoController | Where-Object { $_.Name -notmatch 'Virtual|Basic Display|Remote|Parsec|Mirage|Citrix' } | Sort-Object AdapterRAM -Descending | Select-Object -First 1).Name
+$GpuNames = @(Get-CimInstance Win32_VideoController | Where-Object { $_.Name -notmatch 'Virtual|Basic Display|Remote|Parsec|Mirage|Citrix' } | Sort-Object AdapterRAM -Descending | ForEach-Object Name); $GpuName = $GpuNames[0]; $GpuCount = $GpuNames.Count
 $VramTotal = (Get-ItemProperty 'HKLM:\SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0*' -Name 'HardwareInformation.qwMemorySize' -ErrorAction SilentlyContinue |
               ForEach-Object { [double]$_.'HardwareInformation.qwMemorySize' } | Measure-Object -Maximum).Maximum
 $Mon = [ordered]@{}
@@ -10341,7 +11674,7 @@ function Update-MonExtra {
         $sec = ($now - $script:NetLast[0]) / [Diagnostics.Stopwatch]::Frequency
         $down = [math]::Max(0.0, ($rx - $script:NetLast[1]) * 8 / $sec); $upl = [math]::Max(0.0, ($tx - $script:NetLast[2]) * 8 / $sec)
         $script:NetPeak = [math]::Max($script:NetPeak * 0.995, [math]::Max($down, $upl))   # graph scales to the recent peak
-        Push-Mon 'Net' (100 * $down / $script:NetPeak) ('{0:N1} Mbps' -f ($down / 1e6)) ('Download above, upload {0:N1} Mbps' -f ($upl / 1e6))
+        Push-Mon 'Net' (100 * $down / $script:NetPeak) ('{0:N1} Mbps' -f ($down / 1e6)) ('Download. Upload: {0:N1} Mbps' -f ($upl / 1e6))
     }
     $script:NetLast = @($now, $rx, $tx)
     if ($PingHist.Count) { $last = $PingHist[$PingHist.Count - 1]; Push-Mon 'PingG' ([math]::Min(100, $last / 1.5)) "$last ms" ('avg {0:N0} ms over the last {1} pings' -f ($PingHist | Measure-Object -Average).Average, $PingHist.Count) }
@@ -10580,6 +11913,76 @@ function Show-OneDrive {
     })
     [void]$ui.OneDriveBox.Children.Add((New-Card 'Remove OneDrive' 'Stops OneDrive syncing and starting with Windows, and uninstalls it. Your files stay on this PC.' @() $btn))
 }
+$ProgFile = Join-Path $DataDir 'programs.json'; $PowerCfg = 'powercfg'   # the app's own function: it opens no console window
+function Read-Progs {   # lower-case path -> entry; Gpu and Eco: changed here, GpuWas and EcoWas: how it was before, EcoOn: how it is now
+    $h = @{}; $j = try { Get-Content -LiteralPath $ProgFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } catch { $null }
+    foreach ($p in @($j | ForEach-Object { $_ })) { if ($p.Exe) { $h["$($p.Exe)".ToLower()] = @{ Exe = "$($p.Exe)"; Gpu = [bool]$p.Gpu; GpuWas = [int64]$p.GpuWas; Eco = [bool]$p.Eco; EcoWas = [bool]$p.EcoWas; EcoOn = [bool]$p.EcoOn } } }
+    $h
+}
+function Save-Progs($H) {
+    if (-not (Test-Path -LiteralPath $DataDir)) { [void](New-Item $DataDir -ItemType Directory -Force) }
+    ConvertTo-Json @($H.Values | ForEach-Object { [pscustomobject]$_ }) -Depth 3 -ErrorAction Stop | Set-Content -LiteralPath "$ProgFile.tmp" -Encoding UTF8 -ErrorAction Stop
+    Move-Item -LiteralPath "$ProgFile.tmp" -Destination $ProgFile -Force -ErrorAction Stop
+}
+function Get-ExeProblem([string]$Exe) {
+    if (-not $Exe) { return 'Pick a program first.' }
+    if ($Exe -notmatch '^[A-Za-z]:\\[^/:*?"<>|]+\.exe$') { return 'Pick an .exe file on this PC.' }
+    if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { return 'That program is not there anymore.' }
+}
+function Invoke-Eco([string]$Exe, [bool]$Off) {   # $Off: Windows never slows it down
+    $a = @('/powerthrottling', $(if ($Off) { 'disable' } else { 'reset' }), '/path', $Exe); $o = & $PowerCfg @a 2>$null; if ($LASTEXITCODE) { throw "Windows refused it (code $LASTEXITCODE). $o".Trim() }
+}
+function Get-ProgEntry($H, [string]$Exe) { $k = $Exe.ToLower(); if (-not $H[$k]) { $H[$k] = @{ Exe = $Exe; Gpu = $false; GpuWas = [int64]0; Eco = $false; EcoWas = $false; EcoOn = $false } }; $H[$k] }
+function Set-ProgGpu([string]$Exe, [int64]$Pick) {
+    $h = Read-Progs; $e = Get-ProgEntry $h $Exe; if (-not $e.Gpu) { $e.Gpu = $true; $e.GpuWas = Get-GpuChoice $Exe }
+    Save-Progs $h; Set-GpuChoice $Exe $Pick   # saved first: a crash in between still leaves an Undo
+}
+function Set-ProgEco([string]$Exe, [bool]$Off) {
+    $h = Read-Progs; $e = Get-ProgEntry $h $Exe
+    if (-not $e.Eco) { $e.Eco = $true; $e.EcoWas = "$(& $PowerCfg /powerthrottling list 2>$null | Out-String)".IndexOf($Exe, [StringComparison]::OrdinalIgnoreCase) -ge 0; $e.EcoOn = $e.EcoWas }
+    Save-Progs $h; Invoke-Eco $Exe $Off; $e.EcoOn = $Off; Save-Progs $h
+}
+function Undo-Prog([string]$Exe) {
+    $h = Read-Progs; $e = $h[$Exe.ToLower()]; if (-not $e) { return }
+    if ($e.Gpu) { Set-GpuChoice $e.Exe $e.GpuWas }
+    if ($e.Eco) { try { Invoke-Eco $e.Exe $e.EcoWas } catch { if ($e.EcoOn -ne $e.EcoWas -and (Test-Path -LiteralPath $e.Exe)) { throw } } }   # already back, or the program is gone: nothing left to undo
+    $h.Remove($Exe.ToLower()); Save-Progs $h
+}
+$script:ProgSee = @()   # added on the page, nothing changed yet
+function Show-Progs {
+    $h = if ($ScreenshotDir) { @{ a = @{ Exe = 'C:\Games\My Game\game.exe'; Gpu = $true; GpuWas = 0; Eco = $true; EcoWas = $false; EcoOn = $true }; b = @{ Exe = 'C:\Program Files\Browser\browser.exe'; Gpu = $true; GpuWas = 0; Eco = $false; EcoOn = $false } } } else { Read-Progs }
+    $all = @{}; foreach ($e in $h.Values) { $all[$e.Exe.ToLower()] = $e.Exe }
+    if (-not $ScreenshotDir) {
+        foreach ($x in $script:ProgSee) { $all[$x.ToLower()] = $x }
+        $k = Get-Item -LiteralPath $GpuPrefKey -ErrorAction SilentlyContinue   # also what Windows Settings or the Game Hub set
+        if ($k) { foreach ($n in $k.GetValueNames()) { if ($n -match '^[A-Za-z]:\\.+\.exe$' -and (Get-GpuChoice $n)) { $all[$n.ToLower()] = $n } } }
+    }
+    $ui.ProgList.Children.Clear()
+    $ui.TxtProgOne.Visibility = if ($GpuCount -lt 2 -and -not $ScreenshotDir) { 'Visible' } else { 'Collapsed' }
+    foreach ($exe in @($all.Values | Sort-Object { Split-Path $_ -Leaf })) {
+        $e = $h[$exe.ToLower()]; $name = Split-Path $exe -Leaf; $g = if ($ScreenshotDir) { if ($name -eq 'game.exe') { 2 } else { 1 } } else { Get-GpuChoice $exe }; if ($ScreenshotDir) { $e = @($h.Values | Where-Object { $_.Exe -eq $exe })[0] }
+        $c = New-Card $name $exe @() $(if ($e) { New-Pill 'Undo' $false $exe { $x = $this.Tag; try { Undo-Prog $x; Set-Status "$(Split-Path $x -Leaf): your old choices are back." } catch { Set-Status "$($_.Exception.Message)" $true }; Show-Progs } })
+        $row = New-Object Windows.Controls.WrapPanel; $row.Margin = '0,12,0,0'
+        foreach ($p in @(0, 'Windows decides'), @(1, 'Power saving'), @(2, 'High performance')) {
+            $b = New-Pill $p[1] ($g -eq $p[0]) @{ Exe = $exe; N = $p[0] } { $t = $this.Tag; try { Set-ProgGpu $t.Exe $t.N; Set-Status "$(Split-Path $t.Exe -Leaf): saved. Restart the program to use it." } catch { Set-Status "$($_.Exception.Message)" $true }; Show-Progs }
+            $b.Margin = '0,0,8,6'; [void]$row.Children.Add($b)
+        }
+        if ($WinBuild -ge 16299) {
+            $b = New-Pill 'Never slow down to save power' ([bool]$e.EcoOn) @{ Exe = $exe; On = -not $e.EcoOn } { $t = $this.Tag; try { Set-ProgEco $t.Exe $t.On; Set-Status "$(Split-Path $t.Exe -Leaf): saved. Restart the program to use it." } catch { Set-Status "$($_.Exception.Message)" $true }; Show-Progs }
+            $b.Margin = '10,0,0,6'; [void]$row.Children.Add($b)
+        }
+        [void]$c.FindName('Strip').Parent.Children[1].Children.Add($row)
+        if ($g -gt 2) { $t = New-Object Windows.Controls.TextBlock -Property @{ Text = 'One exact graphics card is picked for it in the Windows settings.'; Style = $Window.FindResource('Small') }; [void]$c.FindName('Strip').Parent.Children[1].Children.Add($t) }
+        [void]$ui.ProgList.Children.Add($c)
+    }
+}
+$ui.BtnProgAdd.Add_Click({
+    $dlg = New-Object Microsoft.Win32.OpenFileDialog; $dlg.Filter = 'Programs (*.exe)|*.exe'; $dlg.Title = 'Pick a program'
+    if (-not $dlg.ShowDialog()) { return }
+    $why = Get-ExeProblem $dlg.FileName; if ($why) { Set-Status $why $true; return }
+    $script:ProgSee += $dlg.FileName; Show-Progs; Set-Status "$(Split-Path $dlg.FileName -Leaf) added. Now pick what Windows should do with it."
+})
+$ui.BtnProgWin.Add_Click({ Start-Process 'ms-settings:display-advancedgraphics' })
 function Add-BoostFromUi([int]$Prio) {
     try { Add-Boost $ui.TxtExe.Text.Trim() $Prio; Set-Status "$($ui.TxtExe.Text.Trim()) will now start with $($PrioNames[$Prio]) priority. Restart the game if it is running."; $ui.TxtExe.Text = ''; Show-Boost }
     catch { Set-Status $_.Exception.Message $true }
@@ -11068,7 +12471,7 @@ $ui.BtnLeftClose.Add_Click({ $ui.LeftCard.Visibility = 'Collapsed'; $ui.LeftList
 $ui.BtnLeftDelete.Add_Click({
     $sel = @($ui.LeftList.Children | Where-Object { $_.IsChecked } | ForEach-Object { $_.Tag }); if (-not $sel) { return }
     if ((Show-Dialog $AppName "Delete $($sel.Count) leftover(s) of $($script:UnCur.Name)?`n`nFolders and shortcuts go to the Recycle Bin; Windows permanently deletes ones too big for it. Registry keys are saved to a .reg backup first, in Hype Tweaks' data folder." @('Delete', 'Cancel') 'warn') -ne 'Delete') { return }
-    $bk = Join-Path $DataDir "Uninstall backups\$(("$($script:UnCur.Name)" -replace '[\\/:*?"<>|]', '_').Trim()) $(Get-Date -Format 'yyyy-MM-dd HHmm')"
+    $bk = Join-Path $DataDir "Uninstall backups\$(("$($script:UnCur.Name)" -replace '[\\/:*?"<>|]', '_').Trim()) $(Get-Date -Format 'yyyy-MM-dd HHmmss')"
     $script:UnBusy = $true; Set-LeftState "Deleting leftovers of $($script:UnCur.Name)" '' $true $false
     Invoke-Bg $LeftDelWork (ConvertTo-Json @{ Items = $sel; Recycle = $true; Backup = $bk } -Depth 4 -Compress) { param($out)
         $script:UnBusy = $false; $d, $f = "$out" -split '\|', 2; $fails = @("$f" -split ';' | Where-Object { $_ })
@@ -11274,7 +12677,7 @@ function Get-MediaArgs([string]$Url, [string]$Kind, [string]$Dir) {   # $null fo
     if ($Url -notmatch '^https?://[^\s"\\]+$' -or $Dir -match '["]') { return }
     $fmt = if ($Kind -eq 'mp3') { '-x --audio-format mp3 --audio-quality 0' } else { '-S "vcodec:h264,res,acodec:aac" --merge-output-format mp4 --remux-video mp4' }   # H.264 + AAC plays everywhere
     # --encoding utf-8: else non-English titles come back garbled and the saved file is not found
-    "$fmt --encoding utf-8 --embed-metadata --no-playlist --newline --no-colors --progress --print after_move:filepath -P ""$Dir"" -o ""%(title).150B.%(ext)s"" -- $Url"
+    "$fmt --ignore-config --encoding utf-8 --embed-metadata --no-playlist --newline --no-colors --progress --print after_move:filepath -P ""$Dir"" -o ""%(title).150B.%(ext)s"" -- $Url"
 }
 function Get-SumFor([string]$Sums, [string]$Name) {   # the SHA-256 listed for $Name; a one-file list (Deno's) has just the one
     $m = [regex]::Match($Sums, "(?im)^([0-9a-f]{64})\s+\*?$([regex]::Escape($Name))\s*$")
@@ -11324,6 +12727,7 @@ $MediaWork = { param($h)
         $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
         $psi.StandardOutputEncoding = [Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
         $psi.EnvironmentVariables['PATH'] = "$($h.Dir);$($psi.EnvironmentVariables['PATH'])"   # yt-dlp finds FFmpeg and Deno next to it
+        $psi.EnvironmentVariables['YTDLP_NO_PLUGINS'] = '1'
         $p = [Diagnostics.Process]::Start($psi); $h.Proc = $p; $err = $p.StandardError.ReadToEndAsync()
         while ($null -ne ($l = $p.StandardOutput.ReadLine())) {
             if ($l -match '^\[download\]\s+([\d.]+)%') { $h.Pct = [double]$Matches[1]; $h.Stage = if ($h.Pct -ge 100) { 'Saving' } else { 'Downloading' } }
@@ -11517,10 +12921,10 @@ function Show-License {
         $ui.LicLeft.Text = "$(Format-TimeLeft $left) left"; $ui.LicUntil.Text = "Ends $($License.Expires.ToLocalTime().ToString('f'))"; $ui.LicBar.Value = [math]::Min(100, $left.TotalHours / 0.24)
         return
     }
-    $ui.BtnChangeKey.Content = 'Change key'; $ui.TxtAcct.Text = if ($AppUser) { "Logged in as $AppUser" } else { 'Logged in (no username saved)' }
+    $ui.BtnChangeKey.Content = 'Change key'; $ui.TxtAcct.Text = if ($ScreenshotDir) { 'Logged in as Player' } elseif ($AppUser) { "Logged in as $AppUser" } else { 'Logged in (no username saved)' }
     $t = $Tiers[$License.Type]; $c = $t[0]
     $kt = Format-LicenseKey $License.Canon; if ($kt.Length -gt 24) { $kt = $kt.Substring(0, 17) + '...' + $kt.Substring($kt.Length - 6) }
-    $ui.LicPc.Text = "Key $kt  $([char]0xB7)  locked to this PC ($(Format-PcId (Get-PcId)))"
+    $ui.LicPc.Text = "Key $kt  $([char]0xB7)  locked to this PC ($(if ($ScreenshotDir) { '0000-0000-0000-0000' } else { Format-PcId (Get-PcId) }))"
     $ui.LicIcon.Text = [char][Convert]::ToInt32($t[1], 16); $ui.LicIcon.Foreground = $c
     $ui.LicIconBox.Background = '#26' + $c.Substring(1); $ui.LicBadge.Background = '#26' + $c.Substring(1)
     $ui.LicType.Text = "$($License.Type.ToUpper()) KEY"; $ui.LicType.Foreground = $c; $ui.LicBar.Foreground = $c
@@ -11698,21 +13102,116 @@ function Reset-ScreenColor {
 
 # the Keep / Revert bar: one pending change at a time; nothing confirmed in 15 s goes back by itself
 $KeepTimer = New-Object Windows.Threading.DispatcherTimer; $KeepTimer.Interval = [TimeSpan]::FromSeconds(1)
-function Update-KeepBar { $ui.TxtKeep.Text = "Keep this $(if ($script:Keep.Kind -eq 'mode') { 'resolution' } else { 'color setting' })? Going back in $($script:KeepLeft) s." }
+function Update-KeepBar { $ui.TxtKeep.Text = $ui.TxtKeep2.Text = "Keep $(switch ($script:Keep.Kind) { 'mode' { 'this resolution' } 'screens' { 'these screen settings' } default { 'this color setting' } })? Going back in $($script:KeepLeft) s." }   # the same question on the Color and the Display page
 function Start-Keep([string]$Kind, [scriptblock]$Revert, [scriptblock]$Save) {
     if ($script:Keep -and $script:Keep.Kind -ne $Kind) { & $script:Keep.Save; $script:Keep = $null }   # a different change still waiting is kept
     if (-not $script:Keep) { $script:Keep = @{ Kind = $Kind; Revert = $Revert; Save = $Save } }
     if ($Kind -eq 'color') { try { New-Item $DataDir -ItemType Directory -Force | Out-Null; Set-Content $ColorPause '' } catch { } }
-    $script:KeepLeft = 15; Update-KeepBar; $ui.KeepBar.Visibility = 'Visible'; $KeepTimer.Start()
+    $script:KeepLeft = 15; Update-KeepBar; $ui.KeepBar.Visibility = $ui.KeepBar2.Visibility = 'Visible'; $KeepTimer.Start()
 }
 function Stop-Keep([bool]$Keep) {
     if (-not $script:Keep) { return }
-    $k = $script:Keep; $script:Keep = $null; $KeepTimer.Stop(); $ui.KeepBar.Visibility = 'Collapsed'
-    try { if ($Keep) { Set-Status 'Kept.'; & $k.Save } else { & $k.Revert; Set-Status 'Changed back.' } } finally { Remove-Item $ColorPause -ErrorAction SilentlyContinue }   # last, so the color helper never sees the old file
+    $k = $script:Keep; $script:Keep = $null; $KeepTimer.Stop(); $ui.KeepBar.Visibility = $ui.KeepBar2.Visibility = 'Collapsed'
+    try { if ($Keep) { Set-Status 'Kept.'; & $k.Save } else { Set-Status 'Changed back.'; & $k.Revert } } finally { Remove-Item $ColorPause -ErrorAction SilentlyContinue }   # last, so the color helper never sees the old file
 }
 $KeepTimer.Add_Tick({ $script:KeepLeft--; if ($script:KeepLeft -le 0) { Stop-Keep $false } else { Update-KeepBar; if ($script:Keep.Kind -eq 'color') { try { Set-Content $ColorPause '' } catch { } } } })
-$ui.BtnKeep.Add_Click({ Stop-Keep $true })
-$ui.BtnRevert.Add_Click({ Stop-Keep $false })
+foreach ($n in 'BtnKeep', 'BtnKeep2') { $ui[$n].Add_Click({ Stop-Keep $true }) }
+foreach ($n in 'BtnRevert', 'BtnRevert2') { $ui[$n].Add_Click({ Stop-Keep $false }) }
+$Window.Add_Closed({ Stop-Keep $false })   # closing the app is not a yes
+
+# screen setups: saved as "name|screen;screen", one screen as HT.Native.ScreenSave writes it
+$ScreenRx = '^(-1|0|1),(\d{3,5}),(\d{3,5}),(\d{1,10}),([1-9]\d{0,9}),(-?\d{1,6}),(-?\d{1,6}),([1-4]),(\d{1,3}),(\\\\\?\\[^,;|]{5,300})$'
+$ScreenUndoFile = Join-Path $DataDir 'screens-undo.txt'   # the setup from before, only there while the question waits for an answer
+function Read-Screens([string]$Snap) {   # nothing when any part is damaged
+    $l = @(foreach ($x in $Snap -split ';') { if ($x -match $ScreenRx) { [pscustomobject]@{ Hdr = [int]$Matches[1]; W = [int]$Matches[2]; H = [int]$Matches[3]; Hz = [double]$Matches[4] / [double]$Matches[5]; X = [int]$Matches[6]; Y = [int]$Matches[7]; Rot = [int]$Matches[8]; Dev = $Matches[10] } } else { return } })
+    if ($l.Count -eq @($Snap -split ';').Count) { $l }
+}
+function Get-ScreensNow { @([HT.Native]::ScreenSave() | Where-Object { $_ }) -join ';' }
+function Set-ScreensNow([string]$Snap, [int]$How) {   # tests and pictures may only ask (0x40), never switch the real screens
+    if (-not (Read-Screens $Snap)) { return -3 }; if ($How -ne 0x40 -and ($SelfTest -or $ScreenshotDir)) { return -9 }
+    [HT.Native]::ScreenSet([string[]]($Snap -split ';'), $How)
+}
+function Set-ScreensBack([string]$Snap) { if (-not (Read-Screens $Snap)) { -3 } elseif ($SelfTest -or $ScreenshotDir) { -9 } else { [HT.Native]::ScreenBack([string[]]($Snap -split ';')) } }
+function Test-ScreensSame([string]$A, [string]$B, [switch]$NoHdr) {
+    $l = @(Read-Screens $A | Sort-Object Dev); $m = @(Read-Screens $B | Sort-Object Dev); if (-not $l -or $l.Count -ne $m.Count) { return $false }
+    for ($i = 0; $i -lt $l.Count; $i++) { $x = $l[$i]; $y = $m[$i]; if ($x.Dev -ne $y.Dev -or $x.W -ne $y.W -or $x.H -ne $y.H -or $x.X -ne $y.X -or $x.Y -ne $y.Y -or $x.Rot -ne $y.Rot -or [math]::Abs($x.Hz - $y.Hz) -gt 1 -or (-not $NoHdr -and $x.Hdr -ge 0 -and $y.Hdr -ge 0 -and $x.Hdr -ne $y.Hdr)) { return $false } }
+    $true
+}
+function Test-ScreensHere([string]$Snap, [string]$Now) { (@(Read-Screens $Snap | ForEach-Object Dev | Sort-Object) -join ';') -eq (@(Read-Screens $Now | ForEach-Object Dev | Sort-Object) -join ';') }   # exactly its screens are connected and on
+function Format-Screens([string]$Snap) { @(Read-Screens $Snap | Sort-Object { $_.X -ne 0 -or $_.Y -ne 0 }, X | ForEach-Object { "$($_.W) x $($_.H) at $([math]::Round($_.Hz)) Hz$(if ($_.X -eq 0 -and $_.Y -eq 0) { ' (main)' })$(if ($_.Hdr -eq 1) { ', HDR on' })" }) -join '  +  ' }
+function Get-ScreensError([int]$Code) { switch ($Code) { -1 { 'This setup was saved with other screens. Connect the same screens and turn them on, then try again.' } -3 { 'This saved setup is damaged. Delete it and save it again.' } default { "Windows or your graphics driver does not accept this setup (code $Code). Nothing was changed." } } }
+# a hidden helper of its own, so the old setup also comes back when the app is closed hard or hangs. It gets its script over the pipe: a file could be swapped by other programs
+function Get-ScreenGuardScript([string]$Old, [int]$AppId, [string]$Src = $NativeSrc, [int]$Max = 25) {
+    $q = { param($p) "'" + $p.Replace("'", "''") + "'" }
+    "Add-Type -Namespace HT -Name Native -MemberDefinition @'`n$($Src -replace '[^\x00-\x7F]')`n'@`n" + @"
+`$f = $(& $q $ScreenUndoFile); `$old = $(& $q $Old) -split ';'; `$app = Get-Process -Id $AppId -ErrorAction Stop; [void]`$app.Handle
+[Console]::Out.WriteLine('READY'); [Console]::Out.Flush(); `$t = Get-Date; `$seen = `$false
+while (`$true) {
+    Start-Sleep -Milliseconds 400; `$s = ((Get-Date) - `$t).TotalSeconds
+    if (-not (Test-Path -LiteralPath `$f)) { if (`$seen -or `$app.HasExited -or `$s -gt 20) { break }; continue }
+    if (-not `$seen) { `$seen = `$true; `$t = Get-Date; `$s = 0 }
+    if (`$app.HasExited -or `$s -gt $Max) { [void][HT.Native]::ScreenBack([string[]]`$old); Remove-Item -LiteralPath `$f -Force; break }
+}
+"@
+}
+function Start-ScreenGuard([string]$Script) {   # @{ P = process; Ready = task that gives its first line }
+    $i = New-Object Diagnostics.ProcessStartInfo "$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe", '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create([Console]::In.ReadToEnd()))"'
+    $i.UseShellExecute = $false; $i.CreateNoWindow = $true; $i.RedirectStandardInput = $i.RedirectStandardOutput = $true
+    $p = [Diagnostics.Process]::Start($i); $p.StandardInput.Write($Script); $p.StandardInput.Close(); @{ P = $p; Ready = $p.StandardOutput.ReadLineAsync(); At = Get-Date }
+}
+$ScreenTimer = New-Object Windows.Threading.DispatcherTimer; $ScreenTimer.Interval = [TimeSpan]::FromMilliseconds(200)
+$ScreenTimer.Add_Tick({
+    $g = $script:ScreenWait; if (-not $g) { $ScreenTimer.Stop(); return }
+    if (-not $g.Ready.IsCompleted) { if (((Get-Date) - $g.At).TotalSeconds -lt 15) { return } }
+    $ScreenTimer.Stop(); $script:ScreenWait = $null
+    if ($g.Ready.IsCompleted -and "$(try { $g.Ready.Result } catch { })" -eq 'READY') { Complete-ScreenSwitch $g.Old $g.New } else { try { $g.P.Kill() } catch { }; Set-Status 'Not switched: the helper that puts your screens back if something goes wrong did not start.' $true }
+})
+function Complete-ScreenSwitch([string]$Old, [string]$New) {   # the helper is watching now
+    try { [IO.File]::WriteAllText($ScreenUndoFile, $Old) } catch { Set-Status "Not switched: $($_.Exception.Message)" $true; return }
+    $script:ScreenOld = $Old; $script:ScreenNew = $New; $r = Set-ScreensNow $New 0x80
+    if ($r -eq 0 -and -not (Test-ScreensSame (Get-ScreensNow) $New -NoHdr)) { $r = -4 }
+    if ($r -ne 0) { [void](Set-ScreensBack $Old); Remove-Item -LiteralPath $ScreenUndoFile -Force -ErrorAction SilentlyContinue; Set-Status $(if ($r -eq -4) { 'Windows picked other values than the saved ones, so your screens were put back.' } else { Get-ScreensError $r }) $true; return }
+    Start-Keep 'screens' { if ((Set-ScreensBack $script:ScreenOld) -ne 0) { Set-Status 'Windows did not take the old setup back. Restart the PC to get it.' $true }; Remove-Item -LiteralPath $ScreenUndoFile -Force -ErrorAction SilentlyContinue; Show-Monitors; Show-ScreenSets } {
+        Remove-Item -LiteralPath $ScreenUndoFile -Force -ErrorAction SilentlyContinue   # first, so the helper lets go
+        Set-AppSetting 'NativeMode' $null   # it may be of another main screen
+        if ((Set-ScreensNow $script:ScreenNew 0x280) -ne 0) { Set-Status 'The setup is on, but Windows did not save it: after a restart the old one is back.' $true } }
+    Show-Monitors; Show-ScreenSets; $ui.PageDisplay.ScrollToTop(); [void]$ui.BtnRevert2.Focus()
+    if (-not (Test-ScreensSame (Get-ScreensNow) $New)) { Set-Status 'Your screens are switched, but HDR stayed as it was.' $true }
+}
+function Switch-Screens([string]$Name) {
+    if ($script:ScreenWait -or $script:Keep -or $StretchTimer.IsEnabled) { Set-Status 'Answer the question at the top first: Keep or Revert.' $true; return }
+    $new = "$(Get-GameOpt 'DispProfiles' $Name)"; $old = Get-ScreensNow
+    if (-not $old) { Set-Status 'Windows does not tell this PC''s screen setup, or two screens show the same picture. Use "Extend these displays" in Windows.' $true; return }
+    if (Test-ScreensSame $old $new) { Set-Status "$Name is already on."; return }
+    $r = Set-ScreensNow $new 0x40; if ($r -ne 0) { Set-Status (Get-ScreensError $r) $true; return }
+    try { $script:ScreenWait = Start-ScreenGuard (Get-ScreenGuardScript $old $PID) } catch { Set-Status "Not switched: $($_.Exception.Message)" $true; return }
+    $script:ScreenWait.Old = $old; $script:ScreenWait.New = $new; Set-Status 'Switching your screens in a moment...'; $ScreenTimer.Start()
+}
+function Get-ScreenNames { @(@($AppSettings.DispProfiles) | ForEach-Object { $i = "$_".LastIndexOf('|'); if ($i -gt 0) { "$_".Substring(0, $i) } }) }
+function Show-ScreenSets {
+    $ui.ScreenSets.Children.Clear()
+    if ($ScreenshotDir) {
+        foreach ($x in @('Desk', '2560 x 1440 at 60 Hz (main)  +  1920 x 1080 at 60 Hz', 'Active'), @('Gaming', '2560 x 1440 at 165 Hz (main), HDR on  +  1920 x 1080 at 60 Hz', '')) { $sp = New-Object Windows.Controls.StackPanel; $sp.Orientation = 'Horizontal'; $b = New-Pill 'Use' $false $null { }; $b.IsEnabled = -not $x[2]; [void]$sp.Children.Add($b); $b = New-Pill 'Delete' $false $null { }; $b.Margin = '0'; [void]$sp.Children.Add($b); [void]$ui.ScreenSets.Children.Add((New-Card $x[0] $x[1] @($x[2]) $sp)) }; return
+    }
+    $now = Get-ScreensNow; $names = @(Get-ScreenNames)
+    if (-not $names) { [void]$ui.ScreenSets.Children.Add((New-Card 'No setups yet' 'Set your screens up the way you like in Windows, then press Save current setup.' @() $null)); return }
+    foreach ($n in $names) {
+        $s = "$(Get-GameOpt 'DispProfiles' $n)"; $sp = New-Object Windows.Controls.StackPanel; $sp.Orientation = 'Horizontal'; $on = Test-ScreensSame $now $s
+        $b = New-Pill 'Use' $false $n { Switch-Screens $this.Tag }; $b.IsEnabled = -not $on; [Windows.Automation.AutomationProperties]::SetName($b, "Use: $n"); [void]$sp.Children.Add($b)
+        $b = New-Pill 'Delete' $false $n { Set-GameOpt 'DispProfiles' $this.Tag ''; Show-ScreenSets; Set-Status 'Deleted.' }; $b.Margin = '0'; [Windows.Automation.AutomationProperties]::SetName($b, "Delete: $n"); [void]$sp.Children.Add($b)
+        $txt = if (Read-Screens $s) { Format-Screens $s } else { Get-ScreensError -3 }
+        [void]$ui.ScreenSets.Children.Add((New-Card $n $txt @($(if ($on) { 'Active' } elseif (-not (Test-ScreensHere $s $now)) { 'Other screens' })) $sp))
+    }
+}
+$ui.BtnScreenSave.Add_Click({
+    $s = Get-ScreensNow; if (-not (Read-Screens $s)) { Set-Status 'Windows does not tell this PC''s screen setup, or two screens show the same picture. Use "Extend these displays" in Windows.' $true; return }
+    if ($script:Keep) { Set-Status 'Answer the question at the top first: Keep or Revert.' $true; return }
+    if ((Show-Dialog 'Save this screen setup' "$(Format-Screens $s)`n`nGive it a name:" @('Save', 'Cancel') 'question' 'My setup') -ne 'Save') { return }
+    $n = ("$DialogInput" -replace '[|\x00-\x1F]').Trim(); if ($n.Length -gt 24) { $n = $n.Substring(0, 24).Trim() }; if (-not $n) { Set-Status 'Give the setup a name.' $true; return }
+    if ($n -in (Get-ScreenNames) -and (Show-Dialog "Replace $n?" 'A setup with this name is already saved.' @('Replace', 'Cancel') 'warn') -ne 'Replace') { return }
+    Set-GameOpt 'DispProfiles' $n $s; Show-ScreenSets; Set-Status "$n saved."
+})
+if (-not $SelfTest -and -not $ScreenshotDir -and (Test-Path -LiteralPath $ScreenUndoFile)) { try { [void](Set-ScreensBack ([IO.File]::ReadAllText($ScreenUndoFile))) } catch { }; Remove-Item -LiteralPath $ScreenUndoFile -Force -ErrorAction SilentlyContinue }   # the PC went down while the question was open
 $ColorRevert = { Set-ColorUi $script:ColorKept; Set-ScreenColor $script:ColorKept }
 $ColorSave = {
     $script:ColorKept = Get-ColorUi
@@ -11739,8 +13238,7 @@ $ui.BtnOled.Add_Click({ Set-AppSetting 'OledPct' ([int]$ui.SlOled.Value); $c = G
 $DarkKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
 $ui.SwDarkMode.IsChecked = (Get-ItemProperty $DarkKey -ErrorAction SilentlyContinue).AppsUseLightTheme -eq 0
 $ui.SwDarkMode.Add_Click({
-    $v = [int](-not $ui.SwDarkMode.IsChecked)
-    Set-ItemProperty $DarkKey 'AppsUseLightTheme' $v -Type DWord; Set-ItemProperty $DarkKey 'SystemUsesLightTheme' $v -Type DWord
+    $v = [int](-not $ui.SwDarkMode.IsChecked); Set-DarkNow "$v,$v"
     Set-Status $(if ($v) { 'Light mode back on.' } else { 'Dark mode on for Windows and apps.' })
 })
 function Show-Color {
@@ -11757,6 +13255,7 @@ function Show-Color {
 }
 $ui.ModeList.Add_RequestBringIntoView({ $_.Handled = $true })   # the list scrolls itself; without this the whole page jumps down to it
 $ui.BtnModeApply.Add_Click({
+    if ($script:ScreenWait -or "$($script:Keep.Kind)" -eq 'screens') { Set-Status 'Answer the question about your screens first: Keep or Revert.' $true; return }
     $m = [regex]::Match("$($ui.ModeList.SelectedItem)", '^(\d+) x (\d+) @ (\d+) Hz$')
     if (-not $m.Success) { Set-Status 'Pick a mode in the list first.' $true; return }
     if (-not ($script:Keep -and $script:Keep.Kind -eq 'mode')) { $script:ModeOld = [HT.Native]::CurrentMode() }   # a second try goes back to the original, not to the first try
@@ -12222,7 +13721,7 @@ function Add-History([string]$Id, [string]$Title, [string]$Action) {
         $h = @(Read-History) + [pscustomobject]@{ Time = (Get-Date).ToString('s'); Id = $Id; Title = $Title; Action = $Action }
         if ($h.Count -gt 400) { $h = $h[($h.Count - 400)..($h.Count - 1)] }
         New-Item $DataDir -ItemType Directory -Force | Out-Null
-        ConvertTo-Json @($h) -Depth 3 | Set-Content (Join-Path $DataDir 'history.json') -Encoding UTF8
+        Save-Text (Join-Path $DataDir 'history.json') (ConvertTo-Json @($h) -Depth 3)
     } catch { }   # the log must never block a tweak
 }
 function Show-History {
@@ -12377,6 +13876,170 @@ $ui.BtnBigScan.Add_Click({
 $ui.BtnBigUp.Add_Click({ if ($script:BigNode -and $script:BigNode.Parent) { Show-BigNode $script:BigNode.Parent } })
 $ui.NavStorage.Add_Checked({ Show-DrivePick })
 $Window.Add_Closed({ if ($script:BigScan) { $script:BigScan.Cancel() } })
+
+# ---------------------------------------------------------------- driver backup: copies every driver that did not come with Windows, and puts them back with pnputil
+$PnpUtil = "$env:windir\System32\pnputil.exe"; $InfDir = "$env:windir\INF"
+$DbkJournal = Join-Path $DataDir 'driver-restore.json'
+$DbkListWork = {   # needs admin; takes a few seconds
+    try {
+        $r = @(Get-WindowsDriver -Online -ErrorAction Stop | Where-Object { "$($_.Driver)" -match '^oem\d+\.inf$' } | ForEach-Object {
+            $dir = Split-Path "$($_.OriginalFileName)"; $size = 0; if ($dir -and (Test-Path -LiteralPath $dir)) { $size = (Get-ChildItem -LiteralPath $dir -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum }
+            [pscustomobject]@{ Oem = "$($_.Driver)".ToLower(); Inf = Split-Path "$($_.OriginalFileName)" -Leaf; Maker = "$($_.ProviderName)"; Class = "$($_.ClassName)"; Version = "$($_.Version)"; Date = $(if ($_.Date) { $_.Date.ToString('yyyy-MM-dd') }); Size = [long]$size } })
+        ConvertTo-Json @($r) -Depth 3 -Compress
+    } catch { "ERR: $($_.Exception.Message)" }
+}
+$DbkBackupWork = {   # $o: Tool, Root, List, Stop, At, Now; answers OK|folder|failed, STOP or ERR
+    param($o)
+    $tmp = $null
+    try {
+        if ($o.Tool -is [string]) { ${function:Invoke-Hidden} = [scriptblock]::Create($o.Hidden); $exe = $o.Tool; $o.Tool = { Invoke-Hidden $exe $args } }   # no console window
+        if (-not (Test-Path -LiteralPath $o.Root -PathType Container)) { return 'ERR: The folder is not there anymore.' }
+        $need = [long](($o.List | Measure-Object Size -Sum).Sum * 1.05)
+        if ($o.Root -match '^[A-Za-z]:') { $free = (New-Object IO.DriveInfo $o.Root.Substring(0, 1)).AvailableFreeSpace; if ($free -lt $need) { return "ERR: Not enough free space. It needs $([math]::Ceiling($need / 1MB)) MB, there are $([math]::Floor($free / 1MB)) MB." } }
+        $base = Join-Path $o.Root "Drivers $((Get-Date).ToString('yyyy-MM-dd HH.mm.ss'))"; $done = $base; $n = 2
+        while ((Test-Path -LiteralPath $done) -or (Test-Path -LiteralPath "$done (not finished)")) { $done = "$base ($n)"; $n++ }
+        $tmp = "$done (not finished)"; [void][IO.Directory]::CreateDirectory($tmp); $ok = @(); $bad = 0
+        foreach ($d in $o.List) {
+            if ($o.Stop) { break }
+            $o.Now = "$($d.Maker) $($d.Class)".Trim(); $name = $d.Oem -replace '\.inf$'; $to = Join-Path $tmp $name; [void][IO.Directory]::CreateDirectory($to)
+            $a = '/export-driver', $d.Oem, $to; [void](& $o.Tool @a 2>$null)
+            if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath (Join-Path $to $d.Inf) -PathType Leaf)) { $ok += [pscustomobject]@{ Folder = $name; Inf = $d.Inf; Maker = $d.Maker; Class = $d.Class; Version = $d.Version; Date = $d.Date; Size = [long](Get-ChildItem -LiteralPath $to -Recurse -File -Force | Measure-Object Length -Sum).Sum } }
+            else { $bad++; [IO.Directory]::Delete($to, $true) }
+            $o.At++
+        }
+        if ($o.Stop -or -not $ok.Count) { [IO.Directory]::Delete($tmp, $true); if ($o.Stop) { return 'STOP' }; return 'ERR: Windows did not export any driver.' }
+        ConvertTo-Json @{ App = 'Hype Tweaks'; Date = (Get-Date).ToString('s'); Items = $ok } -Depth 4 | Set-Content -LiteralPath (Join-Path $tmp 'drivers.json') -Encoding UTF8 -ErrorAction Stop
+        try { [IO.Directory]::Move($tmp, $done) } catch { $done = $tmp }   # an antivirus may still look at the files; the backup is complete either way
+        "OK|$done|$bad"
+    } catch { $m = "ERR: $($_.Exception.Message)"; if ($tmp -and (Test-Path -LiteralPath $tmp)) { try { [IO.Directory]::Delete($tmp, $true) } catch { } }; $m }
+}
+$DbkRestoreWork = {   # $o: Tool, InfDir, Journal, List of { Path; Name }, Stop, At, Now; answers OK|added|had already|failed|restart needed
+    param($o)
+    try {
+        if ($o.Tool -is [string]) { ${function:Invoke-Hidden} = [scriptblock]::Create($o.Hidden); $exe = $o.Tool; $o.Tool = { Invoke-Hidden $exe $args } }   # no console window
+        if ($o.Admin -and (Test-Path -LiteralPath $o.Journal) -and [IO.File]::GetAccessControl($o.Journal).GetOwner([Security.Principal.SecurityIdentifier]).Value -notin 'S-1-5-32-544', 'S-1-5-18') { throw 'The undo file was not made by Hype Tweaks.' }   # any user can put a file there
+        $hash = { param($f) (Get-FileHash -LiteralPath $f -Algorithm SHA256 -ErrorAction Stop).Hash }
+        # written before the first change: what was here, and which drivers may arrive. Undo needs both, also after a crash
+        $was = @(Get-ChildItem -LiteralPath $o.InfDir -Filter 'oem*.inf' -File -ErrorAction Stop | ForEach-Object { "$($_.Name.ToLower())|$(& $hash $_.FullName)" }); $new = @($o.List | ForEach-Object { & $hash $_.Path })
+        if (Test-Path -LiteralPath $o.Journal) { $j = Get-Content -LiteralPath $o.Journal -Raw -Encoding UTF8 | ConvertFrom-Json; $was = @($j.Was | ForEach-Object { $_ }); $new = @(@($j.New | ForEach-Object { $_ }) + $new | Select-Object -Unique) }   # a second restore: Undo goes back to before the first
+        ConvertTo-Json @{ Was = $was; New = $new; Date = (Get-Date).ToString('s') } -Depth 3 | Set-Content -LiteralPath "$($o.Journal).tmp" -Encoding UTF8 -ErrorAction Stop
+        if ($o.Admin) { $a = New-Object Security.AccessControl.FileSecurity; $a.SetOwner((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544')); [IO.File]::SetAccessControl("$($o.Journal).tmp", $a) }
+        Move-Item -LiteralPath "$($o.Journal).tmp" -Destination $o.Journal -Force -ErrorAction Stop   # swapped in: a crash cannot leave half a file
+        $add = $had = $bad = $boot = 0
+        foreach ($d in $o.List) {
+            if ($o.Stop) { break }
+            $o.Now = $d.Name; $a = '/add-driver', $d.Path, '/install'; [void](& $o.Tool @a 2>$null)
+            switch ($LASTEXITCODE) { 0 { $add++ } 259 { $had++ } { $_ -in 3010, 1641 } { $add++; $boot = 1 } default { $bad++ } }
+            $o.At++
+        }
+        "OK|$add|$had|$bad|$boot"
+    } catch { "ERR: $($_.Exception.Message)" }
+}
+$DbkUndoWork = {   # removes only drivers that came from the backup and were not here before; Windows then goes back to the best one left
+    param($o)
+    try {
+        if ($o.Tool -is [string]) { ${function:Invoke-Hidden} = [scriptblock]::Create($o.Hidden); $exe = $o.Tool; $o.Tool = { Invoke-Hidden $exe $args } }   # no console window
+        if ($o.Admin -and (Test-Path -LiteralPath $o.Journal) -and [IO.File]::GetAccessControl($o.Journal).GetOwner([Security.Principal.SecurityIdentifier]).Value -notin 'S-1-5-32-544', 'S-1-5-18') { throw 'The undo file was not made by Hype Tweaks.' }   # any user can put a file there
+        $j = Get-Content -LiteralPath $o.Journal -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json; $was = @($j.Was | ForEach-Object { $_ }); $new = @($j.New | ForEach-Object { $_ }); $gone = $bad = $boot = 0
+        foreach ($f in @(Get-ChildItem -LiteralPath $o.InfDir -Filter 'oem*.inf' -File -ErrorAction Stop)) {
+            if ($o.Stop) { break }
+            $h = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256 -ErrorAction Stop).Hash; if ($h -notin $new -or "$($f.Name.ToLower())|$h" -in $was) { continue }
+            $o.Now = $f.Name; $a = '/delete-driver', $f.Name, '/uninstall'; [void](& $o.Tool @a 2>$null)
+            if ($LASTEXITCODE -in 0, 3010, 1641) { $gone++; if ($LASTEXITCODE) { $boot = 1 } } else { $bad++ }
+        }
+        if (-not $bad -and -not $o.Stop) { Remove-Item -LiteralPath $o.Journal -ErrorAction Stop }
+        "OK|$gone|0|$bad|$boot"
+    } catch { "ERR: $($_.Exception.Message)" }
+}
+function Read-DbkBackup([string]$Dir) {   # $null when it is not a finished backup; a file somebody edited cannot point outside the folder
+    $j = try { Get-Content -LiteralPath (Join-Path $Dir 'drivers.json') -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } catch { return $null }
+    $d = [datetime]::MinValue; if ($j.Date -is [datetime]) { $d = $j.Date } else { [void][datetime]::TryParse("$($j.Date)", [Globalization.CultureInfo]::InvariantCulture, 'None', [ref]$d) }
+    $it = @($j.Items | ForEach-Object { $_ } | Where-Object { "$($_.Folder)" -match '^oem\d+$' -and "$($_.Inf)" -match '^[^\\/:*?"<>|]+\.inf$' -and (Test-Path -LiteralPath "$Dir\$($_.Folder)\$($_.Inf)" -PathType Leaf) } | ForEach-Object {
+        [pscustomobject]@{ Path = "$Dir\$($_.Folder)\$($_.Inf)"; Inf = "$($_.Inf)"; Maker = "$($_.Maker)"; Class = "$($_.Class)"; Version = "$($_.Version)"; Date = "$($_.Date)"; Size = [long]$_.Size; Name = "$($_.Maker) $($_.Class)".Trim() } })
+    if (-not $it) { return $null }
+    [pscustomobject]@{ Dir = $Dir; Date = $d; Items = $it; Size = [long]($it | Measure-Object Size -Sum).Sum }
+}
+function Get-DbkBackups([string]$Root) {   # newest first; the folder itself may be one backup
+    if (-not $Root -or -not (Test-Path -LiteralPath $Root -PathType Container)) { return }
+    foreach ($d in @($Root) + @(Get-ChildItem -LiteralPath $Root -Directory -ErrorAction SilentlyContinue | ForEach-Object FullName)) { $b = Read-DbkBackup $d; if ($b) { $b } }
+}
+$DbkClass = @{ Display = 'Graphics card'; Net = 'Network'; MEDIA = 'Sound'; AudioProcessingObject = 'Sound'; AudioEndpoint = 'Sound'; Bluetooth = 'Bluetooth'; HIDClass = 'Mouse, keyboard, controller'; Mouse = 'Mouse'; Keyboard = 'Keyboard'; Monitor = 'Monitor'; Printer = 'Printer'; USB = 'USB'; System = 'Motherboard and chips'; SCSIAdapter = 'Drives'; HDC = 'Drives'; Firmware = 'Firmware'; Camera = 'Camera'; Image = 'Camera or scanner'; Biometric = 'Fingerprint or face sign-in' }
+function Get-DbkClass([string]$C) { if ($DbkClass[$C]) { $DbkClass[$C] } elseif ($C) { $C } else { 'Device' } }
+$DbkTimer = New-Object Windows.Threading.DispatcherTimer; $DbkTimer.Interval = [TimeSpan]::FromMilliseconds(300)
+$DbkTimer.Add_Tick({ $j = $script:DbkJob; if (-not $j) { $this.Stop(); return }; if (-not $ui.PageDrivers.IsVisible) { return }
+    $n = @($j.List).Count; if ($n) { $ui.DbkBar.Value = 100 * $j.At / $n; $ui.TxtDbk.Text = "$($j.Word) $([math]::Min($n, $j.At + 1)) of $($n): $($j.Now)" } })
+function Start-DbkJob([scriptblock]$Work, [string]$Word, $List, $More, [scriptblock]$Done) {
+    $script:DbkJob = [hashtable]::Synchronized(@{ Tool = $PnpUtil; Hidden = ${function:Invoke-Hidden}.ToString(); Admin = $true; InfDir = $InfDir; Journal = $DbkJournal; Word = $Word; List = @($List); At = 0; Now = ''; Stop = $false; Root = "$More" })
+    $ui.DbkBar.Value = 0; $ui.TxtDbk.Text = "$Word..."; $DbkTimer.Start(); Show-Dbk; Invoke-Bg $Work $script:DbkJob $Done
+}
+function Start-DbkBackup {
+    if ($script:DbkJob) { return }
+    $root = "$($AppSettings.DbkRoot)"; if (-not $root -or -not (Test-Path -LiteralPath $root)) { if (-not (Select-DbkRoot)) { return }; $root = "$($AppSettings.DbkRoot)" }
+    Start-DbkJob $DbkListWork 'Looking for drivers' @() '' { param($out)
+        $was = $script:DbkJob; $script:DbkJob = $null; $l = @(if ($out -and $out -notlike 'ERR*') { try { $out | ConvertFrom-Json | ForEach-Object { $_ } } catch { } })
+        if ($was.Stop -or -not $l) { Show-Dbk; $ui.TxtDbk.Text = if ($was.Stop) { 'Stopped. Nothing was saved.' } elseif ($out -like 'ERR*') { "Windows could not list the drivers: $($out -replace '^ERR(OR)?:\s*')" } else { 'No drivers to save: this PC only uses drivers that come with Windows.' }; return }
+        Start-DbkJob $DbkBackupWork 'Saving driver' $l "$($AppSettings.DbkRoot)" { param($out)
+            $script:DbkJob = $null; $s, $dir, $bad = "$out" -split '\|'; Show-Dbk
+            $ui.TxtDbk.Text = if ($s -eq 'OK') { "Saved in $dir.$(if ([int]$bad) { " Could not be saved: $bad." })" } elseif ($s -eq 'STOP') { 'Stopped. Nothing was saved.' } else { "$out" -replace '^ERR(OR)?:\s*' }
+            Set-Status $ui.TxtDbk.Text ($s -notin 'OK', 'STOP')
+        }
+    }
+}
+function Get-DbkResult([string]$Out, [bool]$Undo) {
+    $s, $add, $had, $bad, $boot = "$Out" -split '\|'; if ($s -ne 'OK') { return ("$Out" -replace '^ERR(OR)?:\s*') }
+    "$(if ($Undo) { "Undone: $add removed." } else { "Done: $add installed, $had already here or not needed." })$(if ([int]$bad) { " $bad failed." })$(if (-not $Undo -and [int]$had) { ' Windows keeps a newer driver when it has one. To go back to an older one, use Roll Back Driver in Device Manager.' })$(if ([int]$boot) { ' Restart your PC to finish.' })"
+}
+function Start-DbkRestore($List, [string]$What) {
+    if ($script:DbkJob) { return }
+    if ((Show-Dialog "Restore $($What)?" "Windows installs $(if (@($List).Count -eq 1) { 'this driver' } else { "these $(@($List).Count) drivers" }) from your backup. Only do this with a backup from this PC. It keeps a newer driver when it already has one.`n`nThe screen can go black for a moment, and sound, internet or a mouse can drop out while its driver changes. Close your games first. The app first asks Windows for a restore point, and Undo on this page takes the added drivers out again." @('Restore', 'Cancel') 'warn') -ne 'Restore') { return }
+    $script:DbkPick = @($List)
+    Start-DbkJob $RestoreWork 'Making a restore point' @() '' { param($out)
+        $was = $script:DbkJob; $script:DbkJob = $null; $script:DbkPoint = $out -like 'OK*' -or $out -like 'RECENT*'; if ($was.Stop) { Show-Dbk; $ui.TxtDbk.Text = 'Stopped. Nothing was changed.'; return }
+        Start-DbkJob $DbkRestoreWork 'Installing driver' $script:DbkPick '' { param($out)
+            $script:DbkJob = $null; $ok = $out -like 'OK*'; Show-Dbk; $ui.TxtDbk.Text = "$(Get-DbkResult $out $false)$(if (-not $script:DbkPoint) { ' Windows could not make a restore point; Undo on this page still works.' })"
+            Set-Status $ui.TxtDbk.Text (-not $ok); if ($ok) { Add-History 'drivers' 'Drivers restored from a backup' 'Applied' }
+        }
+    }
+}
+function Undo-DbkRestore {
+    if ($script:DbkJob) { return }
+    if ((Show-Dialog 'Undo the driver restore?' "This removes the drivers that came from the backup and were not on this PC before. Windows then uses the best driver it still has.`n`nIf the backup brought your only network driver, the internet stops working.`n`nThe screen can go black for a moment." @('Undo', 'Cancel') 'warn') -ne 'Undo') { return }
+    Start-DbkJob $DbkUndoWork 'Removing the added drivers' @() '' { param($out) $script:DbkJob = $null; $ok = $out -like 'OK*'; Show-Dbk; $ui.TxtDbk.Text = Get-DbkResult $out $true; Set-Status $ui.TxtDbk.Text (-not $ok); if ($ok) { Add-History 'drivers' 'Drivers restored from a backup' 'Undone' } }
+}
+function Select-DbkRoot {
+    Add-Type -AssemblyName System.Windows.Forms
+    $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Pick where the driver backups go. Pick a USB stick or another drive if you want to reinstall Windows.'; $d.SelectedPath = "$($AppSettings.DbkRoot)"
+    if ($d.ShowDialog() -ne 'OK') { return $false }
+    Set-AppSetting 'DbkRoot' $d.SelectedPath; Show-Dbk; $true
+}
+function Show-Dbk {
+    $root = if ($ScreenshotDir) { 'E:\Driver backups' } else { "$($AppSettings.DbkRoot)" }; $busy = [bool]$script:DbkJob
+    $ui.TxtDbkRoot.Text = if ($root) { $root } else { 'No folder picked yet.' }
+    $ui.TxtDbkWarn.Visibility = if ($root -like "$env:SystemDrive*") { 'Visible' } else { 'Collapsed' }
+    foreach ($n in 'BtnDbkGo', 'BtnDbkRoot', 'BtnDbkUndo') { $ui[$n].IsEnabled = -not $busy }; $ui.BtnDbkOpen.IsEnabled = [bool]$root
+    $ui.BtnDbkStop.IsEnabled = $busy -and -not $script:DbkJob.Stop; $ui.BtnDbkStop.Visibility = $ui.DbkBar.Visibility = if ($busy) { 'Visible' } else { 'Collapsed' }
+    $ui.DbkUndoBox.Visibility = if (-not $ScreenshotDir -and (Test-Path -LiteralPath $DbkJournal)) { 'Visible' } else { 'Collapsed' }
+    $all = if ($ScreenshotDir) { $s = @(@('NVIDIA', 'Display', '32.0.15.9144', 1300MB), @('Realtek', 'Net', '1168.23.119.2025', 2MB), @('Realtek', 'MEDIA', '6.0.9869.1', 60MB) | ForEach-Object { [pscustomobject]@{ Path = ''; Inf = 'x.inf'; Maker = $_[0]; Class = $_[1]; Version = $_[2]; Date = '2026-01-15'; Size = $_[3]; Name = "$($_[0]) $($_[1])" } }); $script:DbkOpen = $root; @([pscustomobject]@{ Dir = $root; Date = [datetime]'2026-02-01 18:30'; Items = $s; Size = 1362MB }) } else { @(Get-DbkBackups $root | Sort-Object Date -Descending) }
+    $ui.DbkList.Children.Clear(); $ui.TxtDbkNone.Visibility = if ($all) { 'Collapsed' } else { 'Visible' }
+    foreach ($b in $all) {
+        $sp = New-Object Windows.Controls.StackPanel; $sp.Orientation = 'Horizontal'; $open = $script:DbkOpen -eq $b.Dir
+        [void]$sp.Children.Add((New-Pill 'Restore all...' $false $b { Start-DbkRestore $this.Tag.Items 'all drivers' }))
+        [void]$sp.Children.Add((New-Pill $(if ($open) { 'Hide drivers' } else { 'Show drivers' }) $open $b.Dir { $script:DbkOpen = if ($script:DbkOpen -eq $this.Tag) { '' } else { $this.Tag }; Show-Dbk }))
+        [void]$sp.Children.Add((New-Pill 'Open folder' $false $b.Dir { Start-Process explorer.exe "`"$($this.Tag)`"" })); foreach ($x in $sp.Children) { $x.IsEnabled = -not $busy }
+        [void]$ui.DbkList.Children.Add((New-Card "$($b.Date.ToString('d MMM yyyy, HH:mm'))" "$($b.Items.Count) drivers, $(Format-Size $b.Size)" @() $sp))
+        if (-not $open) { continue }
+        foreach ($i in @($b.Items | Sort-Object { Get-DbkClass $_.Class }, Maker)) {
+            $p = New-Pill 'Restore...' $false $i { Start-DbkRestore @($this.Tag) "the $($this.Tag.Maker) driver" }; $p.Margin = 0; $p.IsEnabled = -not $busy
+            $c = New-Card "$(Get-DbkClass $i.Class)" "$($i.Maker)  ·  $($i.Version)  ·  $($i.Date)  ·  $(Format-Size $i.Size)" @() $p; $c.Margin = '24,0,0,6'; $c.Padding = '16,10'; [void]$ui.DbkList.Children.Add($c)
+        }
+    }
+}
+$ui.BtnDbkGo.Add_Click({ Start-DbkBackup })
+$ui.BtnDbkRoot.Add_Click({ [void](Select-DbkRoot) })
+$ui.BtnDbkUndo.Add_Click({ Undo-DbkRestore })
+$ui.BtnDbkStop.Add_Click({ if ($script:DbkJob) { $script:DbkJob.Stop = $true; $this.IsEnabled = $false; Set-Status 'Stopping after this driver...' } })
+$ui.BtnDbkOpen.Add_Click({ $p = "$($AppSettings.DbkRoot)"; if ($p -and (Test-Path -LiteralPath $p)) { Start-Process explorer.exe "`"$p`"" } else { Set-Status 'That folder is not there. Is the drive plugged in?' $true } })
+$Window.Add_Closed({ if ($script:DbkJob) { $script:DbkJob.Stop = $true } })
 
 # ---------------------------------------------------------------- crash reports: Windows' own records of the last 30 days, grouped and explained
 # reads event ids and values only, never the message text, so it works in every Windows language. $o.Events (self-test) replaces the logs: @{ P = provider; I = id; T = time (UTC); V = values }
@@ -12918,10 +14581,14 @@ $LibWork = {
     ConvertTo-Json @($out | Sort-Object Name) -Compress
 }
 $LayersKey = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers'
-function Test-GpuPref([string]$Exe) { "$((Get-RegValue $GpuPrefKey $Exe).Value)" -match 'GpuPreference=2' }
-function Set-GpuPref([string]$Exe, [bool]$On) {   # the same string holds other per-game options (Auto HDR): keep them
-    $v = ("$((Get-RegValue $GpuPrefKey $Exe).Value)" -replace 'GpuPreference=\d+;?') + $(if ($On) { 'GpuPreference=2;' })
-    if ($v) { Set-RegValue $GpuPrefKey $Exe $v 'String' } else { Remove-ItemProperty -LiteralPath $GpuPrefKey -Name $Exe -ErrorAction SilentlyContinue }
+function Test-GpuPref([string]$Exe) { (Get-GpuChoice $Exe) -eq 2 }
+function Set-GpuPref([string]$Exe, [bool]$On) { Set-GpuChoice $Exe $(if ($On) { 2 } else { 0 }) }
+# per-program choices Windows itself keeps: which graphics card, and never slowed down to save power. What was there before is kept in programs.json, so Undo works after a restart
+function Get-GpuChoice([string]$Exe) { $v = "$((Get-RegValue $GpuPrefKey $Exe).Value)"; if ($v -match '(?:^|;)\s*GpuPreference=(\d+)') { [int64]$Matches[1] } else { 0 } }   # 0 Windows decides, 1 power saving, 2 high performance; more: one exact card, picked in Windows
+function Set-GpuChoice([string]$Exe, [int64]$Pick) {   # the same string holds other per-program options (Auto HDR, windowed games): keep them
+    $s = @("$((Get-RegValue $GpuPrefKey $Exe).Value)" -split ';' | Where-Object { $_.Trim() -and $_ -notmatch '^\s*GpuPreference=' }) + @(if ($Pick) { "GpuPreference=$Pick" })
+    if ($s) { Set-RegValue $GpuPrefKey $Exe "$($s -join ';');" 'String' }
+    elseif (Get-RegValue $GpuPrefKey $Exe) { $k = (Get-Item -LiteralPath $GpuPrefKey).OpenSubKey('', $true); $k.DeleteValue($Exe, $false); $k.Close() }   # not Remove-ItemProperty: it reads [ ] in a name as a pattern
 }
 function Test-FsoOff([string]$Exe) { "$((Get-RegValue $LayersKey $Exe).Value)" -match 'DISABLEDXMAXIMIZEDWINDOWEDMODE' }
 function Set-FsoOff([string]$Exe, [bool]$On) {   # keeps any other compatibility flags on the exe (run as admin, DPI...)
@@ -13098,7 +14765,7 @@ function Add-PlayDay([string]$Name, [double]$Sec, [double]$Cpu, [double]$Gpu) {
     $d = (Get-Date).ToString('yyyy-MM-dd'); $PlayDays["$d|$Name"] += $Sec
     foreach ($x in @('cpu', $Cpu), @('gpu', $Gpu)) { if ($x[1] -gt 0) { $PlayDays["$d|*$($x[0])"] = [math]::Max([double]$PlayDays["$d|*$($x[0])"], $x[1]) } }
     $old = (Get-Date).AddDays(-14).ToString('yyyy-MM-dd'); foreach ($k in @($PlayDays.Keys | Where-Object { [string]::CompareOrdinal($_, $old) -lt 0 })) { $PlayDays.Remove($k) }
-    try { $PlayDays | ConvertTo-Json | Set-Content $DayFile -Encoding UTF8 } catch { }
+    try { Save-Text $DayFile ($PlayDays | ConvertTo-Json) } catch { }
 }
 function Get-Recap {   # the last 7 days in one line; nothing when nothing was played
     $from = (Get-Date).AddDays(-6).ToString('yyyy-MM-dd'); $g = @{}; $hot = @{}
@@ -13110,7 +14777,7 @@ function Get-Recap {   # the last 7 days in one line; nothing when nothing was p
 }
 function Add-Playtime([string]$Name, [double]$Sec) {
     $o = $Play[$Name]; $Play[$Name] = [pscustomobject]@{ Sec = [double]$(if ($o) { $o.Sec } else { 0 }) + $Sec; Last = (Get-Date).ToString('o') }
-    try { New-Item $DataDir -ItemType Directory -Force | Out-Null; $Play | ConvertTo-Json -Depth 3 | Set-Content $PlayFile -Encoding UTF8 } catch { }
+    try { New-Item $DataDir -ItemType Directory -Force | Out-Null; Save-Text $PlayFile ($Play | ConvertTo-Json -Depth 3) } catch { }
 }
 function Format-Play([double]$Sec) { if ($Sec -ge 3600) { '{0:0.#} h' -f ($Sec / 3600) } else { '{0} min' -f [int][math]::Max(1, $Sec / 60) } }
 function Format-Ago([string]$Iso) {
@@ -13132,8 +14799,8 @@ function Set-StretchFor([string]$Name, $Res) {
 }
 $GmNever = 'explorer', 'csrss', 'winlogon', 'wininit', 'services', 'lsass', 'svchost', 'smss', 'dwm', 'system', 'registry', 'fontdrvhost', 'sihost', 'ctfmon'   # closing these would crash Windows
 function Start-GameSession([string]$Name, [switch]$Pending) {
-    $s = @{ Name = $Name; Start = Get-Date; Saved = Get-Date; MaxCpu = 0.0; MaxGpu = 0.0; Pending = [bool]$Pending; Tick = 0; Pings = New-Object System.Collections.Generic.List[int]; Lost = 0; Lag = New-Object System.Collections.Generic.List[object]; Gm = Test-GmFor $Name }
-    $script:GameNow = $s
+    $s = @{ Name = $Name; Start = Get-Date; Saved = Get-Date; MaxCpu = 0.0; MaxGpu = 0.0; Pending = [bool]$Pending; Tick = 0; Pings = New-Object System.Collections.Generic.List[int]; Lost = 0; Lag = New-Object System.Collections.Generic.List[object]; Gm = Test-GmFor $Name; Frames = New-Object HT.FrameLog }
+    Restore-Session; $script:GameNow = $s
     Set-SpDuck $true
     if ($s.Gm) {
         if ($AppSettings.GmUpd) {
@@ -13160,11 +14827,11 @@ function Stop-GameSession {
     $s = $script:GameNow; if (-not $s) { return }; $script:GameNow = $null
     Set-SpDuck $false
     if (-not $s.Pending) { Add-PlayDay $s.Name ((Get-Date) - $s.Saved).TotalSeconds $s.MaxCpu $s.MaxGpu }
-    Add-Playtime $s.Name ((Get-Date) - $s.Saved).TotalSeconds
+    if (-not $s.Pending) { Add-Playtime $s.Name ((Get-Date) - $s.Saved).TotalSeconds }
     Undo-GameSet $s.Undo
     if ($s.Svc) { Invoke-Bg { param($n) Start-Service $n -ErrorAction SilentlyContinue } $s.Svc { } }
     if ($s.Pending) { Set-Status "$($s.Name) did not start."; return }
-    $secs = ((Get-Date) - $s.Start).TotalSeconds
+    $secs = ((Get-Date) - $s.Start).TotalSeconds; Complete-Session $s
     $msg = "$($s.Name): played $(Format-Play $secs)$(if ($s.MaxCpu -gt 0) { ", CPU up to $([int]$s.MaxCpu)°C" })$(if ($s.MaxGpu -gt 0) { ", GPU up to $([int]$s.MaxGpu)°C" })$(Format-SessionPing $s.Pings $s.Lost)."
     $lag = Save-LagReport $s; if ($lag -and $lag -ne 'none') { $msg += " Held back by: $lag. See FPS Overlay & Test." }
     Set-Status "$msg$(if ($s.Gm) { ' Game Mode off, settings put back.' })"
@@ -13186,10 +14853,110 @@ $GameTimer.Add_Tick({
     elseif ($s) {
         $s.MaxCpu = [math]::Max($s.MaxCpu, [double]"0$($Sensors.CpuTemp)"); $s.MaxGpu = [math]::Max($s.MaxGpu, [double]"0$($Sensors.GpuTemp)")
         Add-LagSample $s; Update-GameSet $s $runId; $s.Pid = $runId
-        if ((++$s.Tick % 20) -eq 0) { Add-PlayDay $s.Name ((Get-Date) - $s.Saved).TotalSeconds $s.MaxCpu $s.MaxGpu; Add-Playtime $s.Name ((Get-Date) - $s.Saved).TotalSeconds; $s.Saved = Get-Date }   # once a minute, so a crash loses little
+        if ((++$s.Tick % 20) -eq 0) { Add-PlayDay $s.Name ((Get-Date) - $s.Saved).TotalSeconds $s.MaxCpu $s.MaxGpu; Add-Playtime $s.Name ((Get-Date) - $s.Saved).TotalSeconds; $s.Saved = Get-Date; Save-SessionNow $s }   # once a minute, so a crash loses little
     }
 })
 $Window.Add_Closed({ $GameTimer.Stop(); Stop-GameSession })
+
+# game sessions: one line of JSON each, so a crash can only damage the last line and adding one never rewrites the file. The running one is in session-now.json, written once a minute
+# shortcut: the file only grows (about 130 bytes a session), trim it once somebody has thousands of them
+function Get-SessFile([string]$Name = 'sessions.jsonl') { Join-Path $DataDir $Name }
+function ConvertTo-Session($X) {   # nothing when the entry is damaged
+    try {
+        $r = [pscustomobject]@{ G = "$($X.G)".Trim(); S = "$($X.S)"; Sec = [int]$X.Sec; Fps = [double]$X.Fps; Low = [double]$X.Low; Min = [double]$X.Min; Cpu = [int]$X.Cpu; Gpu = [int]$X.Gpu }
+        [void][datetime]::ParseExact($r.S, 's', [Globalization.CultureInfo]::InvariantCulture); if ($r.G -and $r.Sec -gt 0 -and $r.Sec -lt 604800) { $r }
+    } catch { }
+}
+function Get-SessionRecord($S) {
+    $m = if ($S.Frames) { $S.Frames.Stats() }
+    ConvertTo-Session @{ G = $S.Name; S = $S.Start.ToString('s'); Sec = ((Get-Date) - $S.Start).TotalSeconds; Fps = $(if ($m) { $m[0] }); Low = $(if ($m) { $m[1] }); Min = $(if ($m) { $m[2] }); Cpu = $S.MaxCpu; Gpu = $S.MaxGpu }
+}
+function Add-Session($R) {
+    if (-not $R -or $R.Sec -lt 60) { return }
+    try { New-Item $DataDir -ItemType Directory -Force | Out-Null; [IO.File]::AppendAllText((Get-SessFile), "`n$($R | ConvertTo-Json -Compress)") } catch { Set-Status "The game session could not be saved: $($_.Exception.Message)" $true }   # line break first: it also closes a half-written line
+}
+function Save-SessionNow($S) { try { [IO.File]::WriteAllText((Get-SessFile 'session-now.json'), (Get-SessionRecord $S | ConvertTo-Json -Compress)) } catch { } }
+function Restore-Session {   # the app or the PC went down during a game: what was noted until then still counts
+    $f = Get-SessFile 'session-now.json'; if ($script:GameNow -or -not (Test-Path -LiteralPath $f)) { return }
+    $r = try { ConvertTo-Session ([IO.File]::ReadAllText($f) | ConvertFrom-Json) } catch { }
+    Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue; if (-not (Test-Path -LiteralPath $f)) { Add-Session $r }   # still there = it would be added again every time
+}
+function Complete-Session($S) {
+    $r = Get-SessionRecord $S
+    if ($r -and -not $r.Fps) {   # no overlay, but maybe a frame test in this game
+        $t = @(Read-FpsRuns | Where-Object { $d = [datetime]::MinValue; (Get-GameLabel "$($_.Game)") -eq $S.Name -and [datetime]::TryParse("$($_.Date)", [ref]$d) -and $d -ge $S.Start.AddMinutes(-1) })
+        if ($t) { $r = ConvertTo-Session @{ G = $r.G; S = $r.S; Sec = $r.Sec; Fps = $t[-1].Avg; Low = $t[-1].Low1; Min = $t[-1].Sec / 60; Cpu = $r.Cpu; Gpu = $r.Gpu } }
+    }
+    Add-Session $r; Remove-Item -LiteralPath (Get-SessFile 'session-now.json') -Force -ErrorAction SilentlyContinue
+    if ($ui.PageSess.Visibility -eq 'Visible') { Show-Sessions }
+}
+function Read-Sessions {   # oldest first
+    if ($ScreenshotDir) { return @(0..13 | ForEach-Object { $fps = 131, 128, 136, 139, 133, 142, 144, 141, 147, 145, 151, 149, 154, 156; ConvertTo-Session @{ G = $(if ($_ % 5 -eq 3) { 'Minecraft' } else { 'Fortnite' }); S = ([datetime]'2026-01-03T18:20:00').AddDays($_).AddMinutes(17 * ($_ % 4)).ToString('s'); Sec = 3100 + 700 * ($_ % 5); Fps = $fps[$_]; Low = $fps[$_] * 0.68; Min = 40; Cpu = 66 + $_ % 6; Gpu = 63 + $_ % 5 } }) }
+    $f = Get-SessFile; if (-not (Test-Path -LiteralPath $f)) { return }
+    $l = @([IO.File]::ReadAllLines($f) | Where-Object { $_.Trim() }); $all = try { @(("[$($l -join ',')]" | ConvertFrom-Json) | ForEach-Object { $_ }) } catch { }   # all at once is much faster
+    if (@($all).Count -ne $l.Count) { $all = @($l | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } }) }
+    @($all | ForEach-Object { ConvertTo-Session $_ } | Sort-Object S)
+}
+function Remove-Session($Match) {   # $Match gets one session and says $true for the ones to delete
+    try {
+        $f = Get-SessFile; $keep = @(Read-Sessions | Where-Object { -not (& $Match $_) } | ForEach-Object { $_ | ConvertTo-Json -Compress })   # a file that cannot be read ends here, before anything is written
+        [IO.File]::WriteAllText("$f.tmp", ($keep -join "`n")); [IO.File]::Replace("$f.tmp", $f, [NullString]::Value)
+        Set-Status 'Deleted.'
+    } catch { Set-Status "Could not delete it: $($_.Exception.Message)" $true }
+    Show-Sessions
+}
+function Format-Session($R) {
+    $p = @(([datetime]$R.S).ToString('g'); Format-Play $R.Sec)
+    if ($R.Fps) { $p += "$([math]::Round($R.Fps)) FPS average, 1% low $([math]::Round($R.Low)), measured for $([int][math]::Max(1, $R.Min)) min" }
+    if ($R.Cpu) { $p += "CPU up to $($R.Cpu)$Deg" }; if ($R.Gpu) { $p += "GPU up to $($R.Gpu)$Deg" }
+    $p -join "  $([char]0xB7)  "
+}
+$SessMetrics = [ordered]@{ 'Time played' = 'Sec'; 'Average FPS' = 'Fps'; '1% low' = 'Low'; 'CPU temperature' = 'Cpu'; 'GPU temperature' = 'Gpu' }
+function Show-Sessions {
+    if (-not $ScreenshotDir) { Restore-Session } elseif (-not $script:SessShow) { $script:SessGame = 'Fortnite'; $script:SessShow = 'Average FPS' }   # the picture shows the graph
+    $all = @(try { Read-Sessions } catch { Set-Status "The game sessions could not be read: $($_.Exception.Message)" $true })
+    $names = @($all | Sort-Object S -Descending | ForEach-Object G | Select-Object -Unique); if ($script:SessGame -notin $names) { $script:SessGame = $null }
+    $one = $script:SessGame; $l = @(if ($one) { $all | Where-Object { $_.G -eq $one } } else { $all })
+    $ui.SessGames.Children.Clear()
+    foreach ($n in @('') + @($names | Select-Object -First 20)) { $b = New-Pill $(if ($n) { $n } else { 'All games' }) ("$one" -eq $n) $n { $script:SessGame = $this.Tag; Show-Sessions }; $b.Margin = '0,0,6,6'; [void]$ui.SessGames.Children.Add($b) }
+    $ui.TxtSessTime.Text = if ($l) { Format-Play (($l | Measure-Object Sec -Sum).Sum) } else { '--' }; $ui.TxtSessTimeSub.Text = "$($l.Count) sessions"
+    $f = @($l | Where-Object { $_.Fps -and $_.Min }); $min = ($f | Measure-Object Min -Sum).Sum; $avg = 0.0; foreach ($x in $f) { $avg += $x.Fps * $x.Min / $min }
+    $ui.TxtSessFps.Text = if ($one -and $f) { '{0:N0}' -f $avg } else { '--' }; $ui.TxtSessFpsSub.Text = if (-not $one) { 'Pick a game to see it' } elseif ($f) { "Measured in $($f.Count) of $($l.Count) sessions" } else { 'Not measured yet' }
+    $c = [int]($l | Measure-Object Cpu -Maximum).Maximum; $g = [int]($l | Measure-Object Gpu -Maximum).Maximum
+    $ui.TxtSessHot.Text = if ($c -or $g) { "$([math]::Max($c, $g))$Deg" } else { '--' }; $ui.TxtSessHotSub.Text = if ($c -or $g) { (@($(if ($c) { "CPU $c$Deg" }), $(if ($g) { "GPU $g$Deg" })) | Where-Object { $_ }) -join ', ' } else { 'Not measured yet' }
+    # FPS of different games in one line would say nothing
+    $keys = @(if ($one) { $SessMetrics.Keys } else { 'Time played' }); if ($script:SessShow -notin $keys) { $script:SessShow = 'Time played' }
+    Show-PillRow $ui.SessShow $keys $script:SessShow { $script:SessShow = $this.Tag; Show-Sessions }; foreach ($b in $ui.SessShow.Children) { $b.Margin = '0,0,6,6' }
+    $k = $SessMetrics[$script:SessShow]; $v = @($l | Where-Object { $_.$k } | Select-Object -Last 30 | ForEach-Object { if ($k -eq 'Sec') { $_.Sec / 60 } else { $_.$k } })
+    $pts = New-Object Windows.Media.PointCollection; $ui.SessLine.Visibility = if ($v.Count -gt 1) { 'Visible' } else { 'Collapsed' }
+    if ($v.Count -gt 1) { $i = 0; foreach ($y in $v) { $pts.Add((New-Object Windows.Point ($i++), (-$y))) } }; $ui.SessLine.Points = $pts
+    $m = $v | Measure-Object -Minimum -Maximum; $u = if ($k -eq 'Sec') { ' min' } elseif ($k -in 'Cpu', 'Gpu') { $Deg } else { ' FPS' }
+    $ui.TxtSessLine.Text = if ($v.Count -gt 1) { "Your last $($v.Count) sessions, newest on the right. Lowest $([math]::Round($m.Minimum))$u, highest $([math]::Round($m.Maximum))$u." } else { 'The graph needs two sessions where this was measured.' }
+    $ui.SessList.Children.Clear(); $now = $script:GameNow
+    $ui.TxtSess.Text = (@($(if ($now -and -not $now.Pending) { "You are playing $($now.Name) now. It is added here when you close it." }), $(if ($l.Count -gt 50) { "The newest 50 of $($l.Count) are shown. The export has all of them." })) | Where-Object { $_ }) -join ' '; $ui.TxtSess.Visibility = if ($ui.TxtSess.Text) { 'Visible' } else { 'Collapsed' }
+    $ui.BtnSessCsv.IsEnabled = $ui.BtnSessDel.IsEnabled = $l.Count -gt 0
+    if (-not $l) { [void]$ui.SessList.Children.Add((New-Card 'No sessions yet' 'Play a game with Hype Tweaks open (the tray is fine). Every session of a minute or longer shows up here.' @() $null)); return }
+    foreach ($r in @($l | Sort-Object S -Descending | Select-Object -First 50)) {
+        $b = New-Pill 'Delete' $false $r { $script:SessDel = $this.Tag; Remove-Session { param($x) $x.S -eq $script:SessDel.S -and $x.G -eq $script:SessDel.G } }; $b.Margin = '0'; [Windows.Automation.AutomationProperties]::SetName($b, "Delete: $($r.G), $(([datetime]$r.S).ToString('g'))")
+        [void]$ui.SessList.Children.Add((New-Card $r.G (Format-Session $r) @() $b))
+    }
+}
+function Export-Sessions([string]$File, $List) {   # -UseCulture: Excel opens it in columns in every country
+    $no = { param($v) if ($v) { $v } else { '' } }
+    $List | ForEach-Object { [pscustomobject][ordered]@{ Game = $_.G; Start = ([datetime]$_.S).ToString('yyyy-MM-dd HH:mm'); Minutes = [math]::Round($_.Sec / 60, 1); 'Average FPS' = & $no $_.Fps; '1% low' = & $no $_.Low; 'FPS measured (min)' = & $no $_.Min; 'Max CPU C' = & $no $_.Cpu; 'Max GPU C' = & $no $_.Gpu } } | Export-Csv -LiteralPath $File -NoTypeInformation -UseCulture -Encoding UTF8 -ErrorAction Stop
+}
+$ui.BtnSessCsv.Add_Click({
+    try {
+        $l = @(Read-Sessions | Where-Object { -not $script:SessGame -or $_.G -eq $script:SessGame }); if (-not $l) { return }
+        $d = New-Object Microsoft.Win32.SaveFileDialog; $d.Filter = 'CSV (*.csv)|*.csv'; $d.FileName = "Game sessions $(Get-Date -Format yyyy-MM-dd).csv"; if (-not $d.ShowDialog()) { return }
+        Export-Sessions $d.FileName $l; Set-Status "$($l.Count) sessions saved to $($d.FileName)."
+    } catch { Set-Status "Export failed: $($_.Exception.Message)" $true }
+})
+$ui.BtnSessDel.Add_Click({
+    $what = if ($script:SessGame) { "all sessions of $($script:SessGame)" } else { 'all sessions of all games' }
+    if ((Show-Dialog 'Delete sessions?' "This deletes $what. It cannot be undone. Your playtime in the Game Hub stays." @('Delete', 'Cancel') 'danger') -ne 'Delete') { return }
+    Remove-Session { param($x) -not $script:SessGame -or $x.G -eq $script:SessGame }
+})
 # game mode settings
 foreach ($k in 'GmPower', 'GmUpd', 'GmSum') { if ($null -eq $AppSettings[$k]) { $AppSettings[$k] = $true } }
 $ui.SwGm.IsChecked = [bool]$AppSettings.GmOn; $ui.CbGmPower.IsChecked = [bool]$AppSettings.GmPower; $ui.CbGmUpd.IsChecked = [bool]$AppSettings.GmUpd
@@ -13214,6 +14981,12 @@ $GameCfgs = @(
        Files = { "$Docs\My Games\Rocket League\TAGame\Config\TASystemSettings.ini" }; Set = [ordered]@{ UseVsync = 'False'; MotionBlur = 'False'; DepthOfField = 'False'; Bloom = 'False'; LensFlares = 'False' } }
     @{ Name = 'Overwatch 2'; Proc = 'Overwatch'; Fmt = 'ow'; What = 'V-Sync and triple buffering off'
        Files = { "$Docs\Overwatch\Settings\Settings_v0.ini" }; Set = [ordered]@{ VerticalSyncEnabled = '0'; TripleBufferingEnabled = '0' } }
+    @{ Name = 'Marvel Rivals'; Proc = 'Marvel-Win64-Shipping'; Fmt = 'ini'; What = 'V-Sync and frame generation off'
+       Files = { "$env:LOCALAPPDATA\Marvel\Saved\Config\Windows\GameUserSettings.ini" }; Set = [ordered]@{ bUseVSync = 'False'; bDlssFrameGeneration = 'False'; bFSRFrameGeneration = 'False'; bXeFrameGeneration = 'False' } }
+    @{ Name = 'GTA V'; Proc = 'GTA5'; Fmt = 'attr'; What = 'V-Sync and motion blur off'
+       Files = { "$Docs\Rockstar Games\GTA V\settings.xml" }; Set = [ordered]@{ VSync = '0'; MotionBlurStrength = '0.000000' } }
+    @{ Name = 'FiveM'; Proc = 'FiveM*'; Fmt = 'attr'; What = 'V-Sync and motion blur off'
+       Files = { "$env:APPDATA\CitizenFX\gta5_settings.xml" }; Set = [ordered]@{ VSync = '0'; MotionBlurStrength = '0.000000' } }
     @{ Name = 'Minecraft (Java)'; Proc = 'javaw'; Fmt = 'colon'; What = 'V-Sync off'
        Files = { "$env:APPDATA\.minecraft\options.txt" }; Set = [ordered]@{ enableVsync = 'false' } }
     @{ Name = 'Rainbow Six Siege'; Proc = 'RainbowSix*'; Fmt = 'ini'; What = 'V-Sync off and NVIDIA Reflex on, for every account on this PC'
@@ -13226,7 +14999,7 @@ function Get-CfgRx([string]$Fmt, [string]$Key) {   # three groups: before, value
     $sec = ''; if ($Fmt -eq 'ini' -and $Key -match '^(\w+)/(.+)$') { $Key = $Matches[2]; $sec = "(?<=^\[$($Matches[1])\][ \t]*\r?\n(?:(?!\[)[^\n]*\n)*)" }   # "SECTION/Key": only in that section
     $ek = [regex]::Escape($Key)
     switch ($Fmt) {
-        'ini' { "(?m)$sec^([ \t]*$ek[ \t]*=[ \t]*)([^\r\n]*)()" } 'quoted' { "(?m)^([ \t]*`"$ek`"[ \t]+`")([^`"\r\n]*)(`")" } 'ow' { "(?m)^([ \t]*$ek[ \t]*=[ \t]*`")([^`"\r\n]*)(`")" } 'colon' { "(?m)^(${ek}:)([^\r\n]*)()" }
+        'ini' { "(?m)$sec^([ \t]*$ek[ \t]*=[ \t]*)([^\r\n]*)()" } 'quoted' { "(?m)^([ \t]*`"$ek`"[ \t]+`")([^`"\r\n]*)(`")" } 'ow' { "(?m)^([ \t]*$ek[ \t]*=[ \t]*`")([^`"\r\n]*)(`")" } 'colon' { "(?m)^(${ek}:)([^\r\n]*)()" } 'attr' { "(<$ek value=`")([^`"<>]*)(`")" }
         'xml' { if ($Key -match '^(\w+)\.([XY])$') { "(<Vector2 name=`"$($Matches[1])`">(?:(?!</Vector2>)[\s\S])*?<$($Matches[2])>)([^<]*)(</)" } else { "(<\w+ name=`"$ek`">)([^<]*)(</)" } }
     }
 }
@@ -13296,6 +15069,45 @@ $OnOff = [ordered]@{ Off = 'False'; On = 'True' }; $OnOff01 = [ordered]@{ Off = 
 $Epic4 = Get-Levels 'Low,Medium,High,Epic'; $FpsCaps = [ordered]@{ 'No limit' = '0'; '60' = '60'; '120' = '120'; '144' = '144'; '165' = '165'; '240' = '240'; '360' = '360' }
 $R6Custom = @{ 'QUALITY/OverallQualityLevelName' = 'Custom' }; $McCustom = @{ graphicsPreset = '"custom"' }
 function Get-R6Low([string]$K, [string]$T, [string]$D, [string]$Names) { @{ T = $T; D = $D; K = "CUSTOM_QUALITY/$K"; C = (Get-Levels $Names); Also = $R6Custom } }
+# GTA V and FiveM keep the same settings in the same kind of file, each in a file of its own
+$GtaTune = @{
+    Groups = [ordered]@{
+        'Frame rate and input delay' = @(
+            @{ T = 'V-Sync'; D = 'Adds input delay. Leave it off unless tearing bothers you.'; K = 'VSync'; C = $OnOff01 }
+            @{ T = 'Display mode'; D = 'Fullscreen has the lowest input delay.'; K = 'Windowed'; C = [ordered]@{ 'Fullscreen' = '0'; 'Windowed fullscreen' = '2'; 'Windowed' = '1' } }
+            @{ T = 'Pause when you switch windows'; D = 'Off keeps the game running when you Alt+Tab.'; K = 'PauseOnFocusLoss'; C = $OnOff01 }
+        )
+        'Picture sharpness' = @(
+            @{ T = 'Edge smoothing (MSAA)'; D = 'Off is fastest. 8x costs a lot of FPS.'; K = 'MSAA'; C = [ordered]@{ Off = '0'; '2x' = '2'; '4x' = '4'; '8x' = '8' } }
+            @{ T = 'FXAA'; D = 'Smooths edges for almost no FPS, but makes the picture a little softer.'; K = 'FXAA_Enabled'; C = $OnOffLow }
+            @{ T = 'Texture filtering'; D = 'Sharper floors and walls at an angle. Nearly free.'; K = 'AnisotropicFiltering'; C = [ordered]@{ Off = '0'; '2x' = '2'; '4x' = '4'; '8x' = '8'; '16x' = '16' } }
+            @{ T = 'Motion blur'; D = 'Blurs the picture when you turn. 0 is off, 1 is the most.'; K = 'MotionBlurStrength'; Min = 0; Max = 1 }
+            @{ T = 'Depth of field'; D = 'Blurs what is far away. Off is clearer.'; K = 'DoF'; C = $OnOffLow }
+        )
+        'Graphics quality' = @(
+            @{ T = 'Textures'; D = 'Costs video memory more than FPS.'; K = 'TextureQuality'; C = (Get-Levels 'Normal,High,Very high') }
+            @{ T = 'Shaders'; D = 'Detail of surfaces and light.'; K = 'ShaderQuality'; C = (Get-Levels 'Normal,High,Very high') }
+            @{ T = 'Shadows'; D = 'Low is fastest. Very high costs a lot.'; K = 'ShadowQuality'; C = [ordered]@{ 'Normal' = '1'; 'High' = '2'; 'Very high' = '3' } }
+            @{ T = 'Reflections'; D = 'Water and shiny surfaces.'; K = 'ReflectionQuality'; C = (Get-Levels 'Normal,High,Very high,Ultra') }
+            @{ T = 'Water'; D = 'Waves and ripples.'; K = 'WaterQuality'; C = (Get-Levels 'Normal,High') }
+            @{ T = 'Particles'; D = 'Smoke, fire and sparks.'; K = 'ParticleQuality'; C = (Get-Levels 'Normal,High,Very high') }
+            @{ T = 'Grass'; D = 'The biggest FPS cost outside the city.'; K = 'GrassQuality'; C = (Get-Levels 'Normal,High,Very high,Ultra') }
+            @{ T = 'Post processing'; D = 'Bloom, contrast and glow.'; K = 'PostFX'; C = (Get-Levels 'Normal,High,Very high,Ultra') }
+            @{ T = 'Ambient occlusion'; D = 'Soft shadows in corners. Off is faster and clearer.'; K = 'SSAO'; C = (Get-Levels 'Off,Normal,High') }
+            @{ T = 'Tessellation'; D = 'Rounder trees and rocks.'; K = 'Tessellation'; C = (Get-Levels 'Off,Normal,High,Very high') }
+            @{ T = 'Long shadows'; D = 'Longer shadows when the sun is low.'; K = 'Shadow_LongShadows'; C = $OnOffLow }
+        )
+        'World' = @(
+            @{ T = 'People and cars'; D = 'How busy the streets are, from 0 to 1. Lower helps a slow processor.'; K = 'CityDensity'; Min = 0; Max = 1 }
+            @{ T = 'Distance scaling'; D = 'How far away things keep their detail, from 0 to 1. Lower helps a slow processor.'; K = 'LodScale'; Min = 0; Max = 1 }
+        )
+    }
+    Presets = [ordered]@{
+        'Max FPS' = [ordered]@{ VSync = '0'; MSAA = '0'; FXAA_Enabled = 'true'; MotionBlurStrength = '0'; DoF = 'false'; TextureQuality = '0'; ShaderQuality = '0'; ShadowQuality = '1'; ReflectionQuality = '0'; WaterQuality = '0'; ParticleQuality = '0'; GrassQuality = '0'; PostFX = '0'; SSAO = '0'; Tessellation = '0'; Shadow_LongShadows = 'false'; CityDensity = '0.5'; LodScale = '0.5' }
+        'Balanced' = [ordered]@{ VSync = '0'; MSAA = '0'; FXAA_Enabled = 'true'; MotionBlurStrength = '0'; DoF = 'false'; TextureQuality = '1'; ShaderQuality = '1'; ShadowQuality = '2'; ReflectionQuality = '1'; WaterQuality = '1'; ParticleQuality = '1'; GrassQuality = '1'; PostFX = '1'; SSAO = '1'; Tessellation = '1'; Shadow_LongShadows = 'false'; CityDensity = '0.8'; LodScale = '0.8' }
+        'Best looking' = [ordered]@{ VSync = '0'; MSAA = '4'; FXAA_Enabled = 'true'; MotionBlurStrength = '0'; DoF = 'true'; TextureQuality = '2'; ShaderQuality = '2'; ShadowQuality = '3'; ReflectionQuality = '3'; WaterQuality = '1'; ParticleQuality = '2'; GrassQuality = '3'; PostFX = '3'; SSAO = '2'; Tessellation = '3'; Shadow_LongShadows = 'true'; CityDensity = '1'; LodScale = '1' }
+    }
+}
 $GameTune = [ordered]@{
     'Fortnite' = @{ Match = '^Fortnite'; Profile = 'BattleRoyale'; Color = '#1B3A6B'
         Groups = [ordered]@{
@@ -13500,6 +15312,70 @@ $GameTune = [ordered]@{
             'Balanced' = [ordered]@{ 'SystemSettings/UseVsync' = 'False'; 'SystemSettings/MotionBlur' = 'False'; 'SystemSettings/DepthOfField' = 'False'; 'SystemSettings/Bloom' = 'False'; 'SystemSettings/AmbientOcclusion' = 'False'; 'SystemSettings/DynamicShadows' = 'True'; 'SystemSettings/LensFlares' = 'False' }
             'Best looking' = [ordered]@{ 'SystemSettings/UseVsync' = 'False'; 'SystemSettings/MotionBlur' = 'False'; 'SystemSettings/DepthOfField' = 'True'; 'SystemSettings/Bloom' = 'True'; 'SystemSettings/AmbientOcclusion' = 'True'; 'SystemSettings/DynamicShadows' = 'True'; 'SystemSettings/LensFlares' = 'True' }
         } }
+    'Overwatch 2' = @{ Match = '^Overwatch'; Profile = 'Competitive'; Color = '#6B4A1E'
+        Groups = [ordered]@{
+            'Frame rate and input delay' = @(
+                @{ T = 'FPS limit'; D = 'A limit your PC always reaches feels smoother than an FPS that jumps around.'; K = 'FrameRateCap'; Also = @{ LimitToRefresh = '0' }; C = [ordered]@{ '60' = '60'; '120' = '120'; '144' = '144'; '165' = '165'; '240' = '240'; '360' = '360'; '600' = '600' } }
+                @{ T = 'V-Sync'; D = 'Adds input delay. Leave it off unless tearing bothers you.'; K = 'VerticalSyncEnabled'; C = $OnOff01 }
+                @{ T = 'Triple buffering'; D = 'Only useful together with V-Sync. Adds input delay.'; K = 'TripleBufferingEnabled'; C = $OnOff01 }
+                @{ T = 'NVIDIA Reflex'; D = 'Lowers input delay on NVIDIA cards.'; K = 'ReflexMode'; C = [ordered]@{ Off = '0'; On = '1'; 'On + Boost' = '2' } }
+                @{ T = 'Show FPS'; D = 'The game''s own FPS counter.'; K = 'ShowFPSCounter'; C = $OnOff01 }
+                @{ T = 'Show ping'; D = 'The delay to the game server, at the top of the screen.'; K = 'ShowRTT'; C = $OnOff01 }
+            )
+            'Picture sharpness' = @(
+                @{ T = 'Dynamic resolution'; D = 'Lowers the resolution by itself in busy fights. Off keeps the picture steady.'; K = 'DynamicRenderScale'; C = $OnOff01 }
+                @{ T = 'Field of view'; D = '80 to 103. Higher shows more around you, but everything looks smaller.'; K = 'HorizontalFOV'; Min = 80; Max = 103 }
+            )
+            'Graphics quality' = @(
+                @{ T = 'Textures'; D = 'Costs video memory more than FPS.'; K = 'TextureDetail'; C = [ordered]@{ Low = '1'; Medium = '2'; High = '3'; Ultra = '4' } }
+                @{ T = 'Model detail'; D = 'Detail of the map and of things that break.'; K = 'ModelQuality'; C = [ordered]@{ Low = '1'; Medium = '2'; High = '3'; Ultra = '4' } }
+                @{ T = 'Light quality'; D = 'How detailed light and glow are.'; K = 'LightQuality'; C = (Get-Levels 'Low,Medium,High,Ultra') }
+                @{ T = 'Reflections'; D = 'Water and shiny surfaces.'; K = 'LocalReflections'; C = $OnOff01 }
+                @{ T = 'Ambient occlusion'; D = 'Soft shadows in corners. Off is faster and clearer.'; K = 'SSAOEnabled'; C = $OnOff01 }
+                @{ T = 'Sound quality'; D = 'Low saves a little processor time.'; K = 'SoundQuality'; C = [ordered]@{ Low = '1'; Medium = '2'; High = '3'; Ultra = '4' } }
+                @{ T = 'Intro video'; D = 'Off skips the video when the game starts.'; K = 'ShowIntro'; C = $OnOff01 }
+            )
+        }
+        Presets = [ordered]@{
+            'Max FPS' = [ordered]@{ VerticalSyncEnabled = '0'; TripleBufferingEnabled = '0'; DynamicRenderScale = '0'; TextureDetail = '1'; ModelQuality = '1'; LightQuality = '0'; LocalReflections = '0'; SSAOEnabled = '0' }
+            'Balanced' = [ordered]@{ VerticalSyncEnabled = '0'; TripleBufferingEnabled = '0'; DynamicRenderScale = '0'; TextureDetail = '3'; ModelQuality = '2'; LightQuality = '1'; LocalReflections = '0'; SSAOEnabled = '0' }
+            'Best looking' = [ordered]@{ VerticalSyncEnabled = '0'; TripleBufferingEnabled = '0'; DynamicRenderScale = '0'; TextureDetail = '4'; ModelQuality = '4'; LightQuality = '3'; LocalReflections = '1'; SSAOEnabled = '1' }
+        } }
+    'Marvel Rivals' = @{ Match = '^Marvel Rivals'; Profile = 'Competitive'; Color = '#5A3A10'
+        Groups = [ordered]@{
+            'Frame rate and input delay' = @(
+                @{ T = 'FPS limit'; D = 'A limit your PC always reaches feels smoother than an FPS that jumps around.'; K = 'FrameRateLimit'; C = $FpsCaps }
+                @{ T = 'V-Sync'; D = 'Adds input delay. Leave it off unless tearing bothers you.'; K = 'bUseVSync'; C = $OnOff }
+                @{ T = 'NVIDIA Reflex'; D = 'Lowers input delay on NVIDIA cards.'; K = 'bNvidiaReflex'; C = $OnOff }
+                @{ T = 'AMD Anti-Lag 2'; D = 'Lowers input delay on AMD Radeon cards.'; K = 'bAMDAntiLag2'; C = $OnOff }
+                @{ T = 'Intel low latency'; D = 'Lowers input delay on Intel Arc cards.'; K = 'bXeLowLatency'; C = $OnOff }
+                @{ T = 'Frame generation'; D = 'Shows a higher FPS number, but adds input delay. Off is best for fast games.'; K = 'bDlssFrameGeneration'; C = [ordered]@{ Off = [ordered]@{ bDlssFrameGeneration = 'False'; bFSRFrameGeneration = 'False'; bXeFrameGeneration = 'False' }; 'DLSS (NVIDIA)' = [ordered]@{ bDlssFrameGeneration = 'True'; bFSRFrameGeneration = 'False'; bXeFrameGeneration = 'False' }; 'FSR (all cards)' = [ordered]@{ bDlssFrameGeneration = 'False'; bFSRFrameGeneration = 'True'; bXeFrameGeneration = 'False' } } }
+                @{ T = 'Display mode'; D = 'Fullscreen has the lowest input delay.'; K = 'FullscreenMode'; Same = 'LastConfirmedFullscreenMode', 'PreferredFullscreenMode'; C = [ordered]@{ 'Fullscreen' = '0'; 'Windowed fullscreen' = '1'; 'Windowed' = '2' } }
+            )
+            'Picture sharpness' = @(
+                @{ T = 'Dynamic resolution'; D = 'Lowers the resolution by itself in busy fights. Off keeps the picture steady.'; K = 'bUseDynamicResolution'; C = $OnOff }
+                @{ T = 'Sharpness'; D = 'Makes the smoothed picture crisper. 0 to 1.'; K = 'CASSharpness'; Min = 0; Max = 1 }
+                @{ T = 'Anti-aliasing'; D = 'Smooths edges.'; K = 'sg.AntiAliasingQuality'; C = $Epic4 }
+            )
+            'Graphics quality' = @(
+                @{ T = 'Global illumination'; D = 'How light bounces. One of the biggest FPS costs in this game.'; K = 'sg.GlobalIlluminationQuality'; C = $Epic4 }
+                @{ T = 'Reflections'; D = 'Water and shiny surfaces.'; K = 'sg.ReflectionQuality'; C = $Epic4 }
+                @{ T = 'Shadows'; D = 'Low is fastest.'; K = 'sg.ShadowQuality'; C = $Epic4 }
+                @{ T = 'Model detail'; D = 'How far away objects and players keep their full detail.'; K = 'sg.ViewDistanceQuality'; C = $Epic4 }
+                @{ T = 'Textures'; D = 'Costs video memory more than FPS.'; K = 'sg.TextureQuality'; C = $Epic4 }
+                @{ T = 'Effects'; D = 'Explosions, smoke and water. Low keeps FPS steady in fights.'; K = 'sg.EffectsQuality'; C = $Epic4 }
+                @{ T = 'Post processing'; D = 'Bloom, contrast and glow.'; K = 'sg.PostProcessQuality'; C = $Epic4 }
+                @{ T = 'Foliage'; D = 'Bushes and trees.'; K = 'sg.FoliageQuality'; C = $Epic4 }
+                @{ T = 'Shading'; D = 'Detail of surfaces and materials.'; K = 'sg.ShadingQuality'; C = $Epic4 }
+            )
+        }
+        Presets = [ordered]@{
+            'Max FPS' = [ordered]@{ 'bUseVSync' = 'False'; 'sg.AntiAliasingQuality' = '0'; 'sg.GlobalIlluminationQuality' = '0'; 'sg.ReflectionQuality' = '0'; 'sg.ShadowQuality' = '0'; 'sg.ViewDistanceQuality' = '0'; 'sg.TextureQuality' = '0'; 'sg.EffectsQuality' = '0'; 'sg.PostProcessQuality' = '0'; 'sg.FoliageQuality' = '0'; 'sg.ShadingQuality' = '0' }
+            'Balanced' = [ordered]@{ 'bUseVSync' = 'False'; 'sg.AntiAliasingQuality' = '1'; 'sg.GlobalIlluminationQuality' = '0'; 'sg.ReflectionQuality' = '0'; 'sg.ShadowQuality' = '1'; 'sg.ViewDistanceQuality' = '1'; 'sg.TextureQuality' = '2'; 'sg.EffectsQuality' = '1'; 'sg.PostProcessQuality' = '1'; 'sg.FoliageQuality' = '0'; 'sg.ShadingQuality' = '1' }
+            'Best looking' = [ordered]@{ 'bUseVSync' = 'False'; 'sg.AntiAliasingQuality' = '3'; 'sg.GlobalIlluminationQuality' = '3'; 'sg.ReflectionQuality' = '3'; 'sg.ShadowQuality' = '3'; 'sg.ViewDistanceQuality' = '3'; 'sg.TextureQuality' = '3'; 'sg.EffectsQuality' = '3'; 'sg.PostProcessQuality' = '3'; 'sg.FoliageQuality' = '3'; 'sg.ShadingQuality' = '3' }
+        } }
+    'GTA V' = @{ Match = '^(Grand Theft Auto V|GTA ?V)(?!\w)(?!.*Enhanced)'; Profile = 'Balanced'; Color = '#1F4A2E'; Groups = $GtaTune.Groups; Presets = $GtaTune.Presets }
+    'FiveM' = @{ Match = '^FiveM'; Profile = 'Balanced'; Color = '#6B3410'; Groups = $GtaTune.Groups; Presets = $GtaTune.Presets }
     'Minecraft (Java)' = @{ Match = '^Minecraft(?!.*(Dungeons|Legends|Bedrock))'; Profile = 'Balanced'; Color = '#2F5A24'
         Groups = [ordered]@{
             'Frame rate and input delay' = @(
@@ -14024,9 +15900,10 @@ function Show-FpsRuns {
         [void]$ui.FpsRuns.Children.Add((New-Card "$(Get-GameLabel $r.Game): $($r.Avg) FPS average" "1% low $($r.Low1)  ·  0.1% low $($r.Low01)  ·  $($r.Sec) s, $($r.Frames) frames  ·  $($r.Date)$cmp" @() $null))
     }
 }
+$NotGames = 'explorer|chrome|msedge|firefox|opera|brave|discord|steam|steamwebhelper|epicgameslauncher|riotclient|battle\.net|spotify|code|devenv|powershell|windowsterminal|textinputhost|applicationframehost|systemsettings|searchhost|startmenuexperiencehost|shellexperiencehost|hype|nvidia|claude|xboxpcapp|gamebar|obs|slack|teams|ms-teams|outlook|olk|notepad|winword|excel|taskmgr|msedgewebview2|radeonsoftware|amdrs|lghub|icue|nzxt|armoury|signalrgb|wallpaper|medal|overwolf|usblcd|vlc|zoom|whatsapp|telegram'
 function Show-FpsProcs {
     $ui.FpsProcs.Children.Clear()
-    $skip = 'explorer|chrome|msedge|firefox|opera|brave|discord|steam|steamwebhelper|epicgameslauncher|riotclient|battle\.net|spotify|code|devenv|powershell|windowsterminal|textinputhost|applicationframehost|systemsettings|searchhost|startmenuexperiencehost|shellexperiencehost|hype|nvidia|claude|xboxpcapp|gamebar|obs|slack|teams|ms-teams|outlook|olk|notepad|winword|excel|taskmgr|msedgewebview2|radeonsoftware|amdrs|lghub|icue|nzxt|armoury|signalrgb|wallpaper|medal|overwolf|usblcd|vlc|zoom|whatsapp|telegram'   # launchers and everyday apps; games are what remains
+    $skip = $NotGames   # launchers and everyday apps; games are what remains
     $ps = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Id -ne $PID -and $_.ProcessName -notmatch "^($skip)" -and "$($_.Path)" -notlike "$env:windir\*" } | Sort-Object WorkingSet64 -Descending | Select-Object -First 10)
     if (-not $ps) { [void]$ui.FpsProcs.Children.Add([HT.Theme]::Parse("<TextBlock xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Text='No game window found. Start the game, then press Refresh list.' Foreground='#9A9AA2' FontSize='12.5'/>")); return }
     if ($script:FpsProc -notin @($ps | ForEach-Object ProcessName)) { $script:FpsProc = $ps[0].ProcessName }
@@ -14068,7 +15945,7 @@ function Start-FpsTest([string]$Step, [string]$Game = $script:FpsProc, [int]$Sec
         }
         $runs = @(Read-FpsRuns) + [pscustomobject]@{ Date = (Get-Date).ToString('g'); Game = $script:FpsGame; Sec = $script:FpsRunSec; Avg = $st.Avg; Low1 = $st.Low1; Low01 = $st.Low01; Frames = $st.Frames; Step = $script:FpsStep }
         if ($runs.Count -gt 50) { $runs = $runs[($runs.Count - 50)..($runs.Count - 1)] }
-        ConvertTo-Json @($runs) | Set-Content (Join-Path $DataDir 'fps-tests.json') -Encoding UTF8
+        try { Save-Text (Join-Path $DataDir 'fps-tests.json') (ConvertTo-Json @($runs)) } catch { }
         $ui.TxtFpsRun.Text = "Done: $($st.Avg) FPS average, 1% low $($st.Low1), 0.1% low $($st.Low01)."; Show-FpsRuns; Show-BeforeAfter
     }
 }
@@ -14105,30 +15982,65 @@ $ui.BtnBaShare.Add_Click({ $p = Get-BeforeAfter (Read-FpsRuns); if ($p.After) { 
 $LagFile = Join-Path $DataDir 'lag-report.json'
 function Add-LagSample($S) {
     $exe = try { "$([Diagnostics.Process]::GetProcessById([HT.Native]::ForegroundPid()).ProcessName).exe".ToLower() } catch { return }
-    if ($GameExes[$exe] -ne $S.Name) { return }   # alt-tabbed: the numbers would be about something else
+    $front = $GameExes[$exe] -eq $S.Name; if ($script:Fps -and $S.Frames) { $script:Fps.Log = $S.Frames; $S.Frames.Keep([HT.Native]::ForegroundPid(), $front) }
+    if (-not $front) { return }   # alt-tabbed: the numbers would be about something else
     $S.Lag.Add([pscustomobject]@{ Cpu = $(if ($null -ne $Sensors.CoreMax) { $Sensors.CoreMax } else { $ui.BarCpu.Value }); Gpu = $Sensors.Gpu; Ram = $ui.BarRam.Value; Vram = $(if ($Sensors.Vram -and $VramTotal) { 100 * $Sensors.Vram / $VramTotal }); GpuTemp = $Sensors.GpuTemp; CpuTemp = $Sensors.CpuTemp })
 }
-function Get-LagReason($Samples, $Pings, [int]$Lost) {   # worst first; $null when the game was not played long enough to say
-    if (@($Samples).Count -lt 20) { return $null }
-    $part = { param($k, $min) $v = @($Samples | ForEach-Object { $_.$k } | Where-Object { $null -ne $_ }); if ($v) { [int](100 * @($v | Where-Object { $_ -ge $min }).Count / $v.Count) } else { 0 } }
-    $gpuAvg = ($Samples | Where-Object { $null -ne $_.Gpu } | Measure-Object Gpu -Average).Average
+function Get-LagReason($Samples, $Pings, [int]$Lost, [int]$Hz, [int]$HzMax, [switch]$Say) {   # worst first, each @(title, text, page); $null when too short to say. $Say: with nothing proven it answers "Not sure" instead of nothing
+    $n = @($Samples).Count; if ($n -lt 20) { return $null }
+    $vals = { param($k) foreach ($s in $Samples) { if ($null -ne $s.$k) { $s.$k } } }
+    $part = { param($k, $min) $v = @(& $vals $k); if ($v) { [int](100 * @($v | Where-Object { $_ -ge $min }).Count / $v.Count) } else { 0 } }
+    $avg = { param($k) (& $vals $k | Measure-Object -Average).Average }
+    $gpuAvg = & $avg 'Gpu'
     $out = @()
-    $h = & $part 'GpuTemp' 87; if ($h -ge 10) { $out += , @('Heat: graphics card', "It was at 87$([char]0xB0)C or more for $h% of the time, and slows itself down when that hot. Clean the dust filters, raise the fan curve or cap your FPS.") }
-    $h = & $part 'CpuTemp' 95; if ($h -ge 10) { $out += , @('Heat: processor', "It was at 95$([char]0xB0)C or more for $h% of the time, and slows itself down when that hot. Check the cooler and the case fans.") }
-    $h = & $part 'Ram' 92; if ($h -ge 20) { $out += , @('Memory (RAM) full', "It was over 92% full for $h% of the time, so Windows used the slow drive instead. That causes freezes. Close your browser and other apps; more RAM fixes it for good.") }
-    $h = & $part 'Vram' 95; if ($h -ge 20) { $out += , @('Video memory full', "It was over 95% full for $h% of the time, which causes stutter. Turn textures down one step.") }
+    $h = & $part 'GpuTemp' 87; $t = & $part 'GpuHot' 1
+    if ($h -ge 10) { $out += , @('Heat: graphics card', "It was at 87$([char]0xB0)C or more for $h% of the time, and slows itself down when that hot. Clean the dust filters, raise the fan curve or cap your FPS.", 'NavFans') }
+    elseif ($t -ge 10) { $out += , @('Heat: graphics card', "The NVIDIA driver slowed the card down because of heat for $t% of the time. Clean the dust filters, raise the fan curve or cap your FPS.", 'NavFans') }
+    $h = & $part 'CpuTemp' 95; if ($h -ge 10) { $out += , @('Heat: processor', "It was at 95$([char]0xB0)C or more for $h% of the time, and slows itself down when that hot. Check the cooler and the case fans.", 'NavFans') }
+    $v = @(& $vals 'CpuLimit'); $l = if ($v) { [int](100 * @($v | Where-Object { $_ -gt 0 -and $_ -lt 90 }).Count / $v.Count) } else { 0 }
+    if ($l -ge 20) { $out += , @('Processor held back', "Windows reported a speed limit on the processor for $l% of the time. Heat, a weak charger or a power-saving plan can cause that. Plug in the charger, pick a faster power plan and check the cooler.", 'NavPerf') }
+    $h = & $part 'Ram' 92; if ($h -ge 20) { $out += , @('Memory (RAM) full', "It was over 92% full for $h% of the time, so Windows used the slow drive instead. That causes freezes. Close your browser and other apps; more RAM fixes it for good.", 'NavTasks') }
+    $h = & $part 'Vram' 95; if ($h -ge 20) { $out += , @('Video memory full', "It was over 95% full for $h% of the time, which causes stutter. Turn textures down one step.", 'NavRec') }
     if ($Pings -and $Pings.Count -ge 20) {
-        $avg = ($Pings | Measure-Object -Average).Average; $sp = 100 * @($Pings | Where-Object { $_ -gt $avg * 2 + 20 }).Count / $Pings.Count; $lp = 100 * $Lost / ($Pings.Count + $Lost)
-        if ($sp -ge 3 -or $lp -ge 1) { $out += , @('Internet', ('Ping jumped in {0:0.#}% of the checks and {1:0.#}% got no answer. That feels like rubber-banding and late hits, not low FPS. Use a cable, or stop downloads while you play.' -f $sp, $lp)) }
+        $pa = ($Pings | Measure-Object -Average).Average; $sp = 100 * @($Pings | Where-Object { $_ -gt $pa * 2 + 20 }).Count / $Pings.Count; $lp = 100 * $Lost / ($Pings.Count + $Lost)
+        if ($sp -ge 3 -or $lp -ge 1) { $out += , @('Internet', ('Ping jumped in {0:0.#}% of the checks and {1:0.#}% got no answer. That feels like rubber-banding and late hits, not low FPS. Use a cable, or stop downloads while you play.' -f $sp, $lp), 'NavNet') }
     }
-    $c = & $part 'Cpu' 92; $g = & $part 'Gpu' 95
-    if ($c -ge 50 -and $null -ne $gpuAvg -and $gpuAvg -lt 85) { $out += , @('Processor', "At least one core was full for $c% of the time while the graphics card was only $([int]$gpuAvg)% busy. Turn down view distance, crowds, shadows and physics, and close background apps. A lower resolution will not help.") }
-    elseif ($g -ge 50) { $out += , @('Graphics card', "It was fully busy for $g% of the time. That is normal without an FPS cap; for more FPS turn down shadows and effects, or turn on DLSS or FSR.") }
+    # the frames (only with PresentMon): how steady the FPS was, and for how much of each frame the graphics card worked
+    $fps = @(& $vals 'Fps' | Where-Object { $_ -gt 0 } | Sort-Object); $mid = $steady = $null
+    if ($fps.Count -ge 20) { $mid = $fps[[int][math]::Floor($fps.Count / 2)]; $steady = [int](100 * @($fps | Where-Object { [math]::Abs($_ - $mid) -le [math]::Max(1.5, 0.02 * $mid) }).Count / $fps.Count) }
+    $gf = & $avg 'GpuFrame'; $busy = if ($null -ne $gf) { $gf } else { $gpuAvg }
+    $c = & $part 'Cpu' 92; $g = & $part 'Gpu' 95; $gfp = & $part 'GpuFrame' 90
+    $full = $gfp -ge 50 -or ($g -ge 50 -and ($null -eq $gf -or $gf -ge 75)); $lim = $null
+    if ($steady -ge 70 -and $mid -ge 20 -and -not $full -and $null -ne $busy) {
+        $f = [int][math]::Round($mid); $near = { param($x, $r) $x -gt 0 -and [math]::Abs($mid - $x) -le [math]::Max(1, $r * $x) }
+        $vs = if ((& $avg 'Sync') -ge 80) { ' The game had V-Sync on.' }
+        $lim = if (& $near $Hz 0.012) { @('FPS cap or V-Sync', "The FPS stayed at $f, the same as your screen's $Hz Hz, while the graphics card still had room. Your PC is fast enough.$vs $(if ($HzMax -gt $Hz + 5) { "Your screen can do $HzMax Hz but runs at $Hz Hz: raise it on the Display page." } else { 'For more FPS turn off V-Sync and FPS caps in the game.' })", 'NavDisplay') }
+            elseif ($Hz -ge 100 -and (& $near ($Hz - $Hz * $Hz / 3600) 0.012)) { @('FPS cap: Reflex or G-Sync', "The FPS stayed at $f, just under your screen's $Hz Hz. NVIDIA Reflex with G-Sync and V-Sync does this on purpose for the lowest input delay. Leave it like this.", 'NavDisplay') }
+            elseif ($vs -and (& $near ($Hz / 2) 0.012)) { @('V-Sync', "The FPS stayed at $f, half of your screen's $Hz Hz. V-Sync does that when the PC just misses the full rate. Turn V-Sync off in the game or lower the graphics settings.", 'NavRec') }
+            elseif (@(30, 40, 60, 75, 90, 100, 120, 144, 160, 165, 180, 200, 240, 250, 300, 360, 400, 500 | Where-Object { & $near $_ 0.007 }) -or $c -lt 50) { @('FPS cap', "The FPS stayed at $f for $steady% of the time while the graphics card still had room. That looks like an FPS cap in the game, its launcher or the graphics driver. Raise or turn off the cap for more FPS.", 'NavGpu') }
+    }
+    if ($lim) { }
+    elseif ($c -ge 50 -and $null -ne $busy -and $busy -lt 85) {
+        $a = & $part 'CpuAll' 85
+        $lim = if ($a -ge 50) { @('Processor', "The whole processor was full for $a% of the time while the graphics card was only $([int]$busy)% busy. Close background apps, and turn down view distance, crowds, shadows and physics. A lower resolution will not help.", 'NavTasks') }
+            else { @('Processor', "At least one core was full for $c% of the time while the graphics card was only $([int]$busy)% busy. Turn down view distance, crowds, shadows and physics, and close background apps. A lower resolution will not help.", 'NavPerf') }
+    }
+    elseif ($full) { $lim = @('Graphics card', "It was fully busy for $([math]::Max($g, $gfp))% of the time. That is normal without an FPS cap; for more FPS turn down shadows and effects, or turn on DLSS or FSR.", 'NavRec') }
+    elseif ($mid -and $null -ne $gf -and $gf -lt 75) { $lim = @('Probably the processor', "The graphics card worked for only $([int]$gf)% of each frame, and the FPS was not steady enough for a cap. Most likely the game waited for its own work on the processor: Windows moves that work between cores, so no single core looks full. Turn down view distance, crowds and physics.", 'NavPerf') }
+    if ($lim) { $out += , $lim }
+    # another program: only when it took what the game was short of, or a lot
+    foreach ($k in @('Bg', 'BgCpu', $(if ($lim -and $lim[0] -like '*rocessor') { 10 } else { 25 }), 'the processor'), @('BgGpuName', 'BgGpu', $(if ($full -or $g -ge 50) { 10 } else { 25 }), 'the graphics card')) {
+        $top = @($Samples | Where-Object { $_.($k[0]) -and $_.($k[1]) -ge $k[2] } | Group-Object $k[0] | Sort-Object Count -Descending)[0]
+        if ($top -and 100 * $top.Count / $n -ge 30) { $out += , @("Background program: $($top.Name)", "It used about $([int]($top.Group | Measure-Object $k[1] -Average).Average)% of $($k[3]) for $([int](100 * $top.Count / $n))% of the time. Close it while you play, or let it finish first.", 'NavTasks') }
+    }
+    if ($Say -and -not $out.Count) {
+        $out += , @('Not sure', "$(if ($mid) { "Nothing was full or hot for long enough to blame, and the FPS moved between $([int]$fps[[int][math]::Floor($fps.Count * 0.05)]) and $([int]$fps[[int][math]::Floor($fps.Count * 0.95)]), so it does not look like a cap." } else { 'No frames could be read, and nothing was full or hot for long enough to blame.' }) Test again for longer, in the part of the game that feels slow. The game server or the game itself can also be the cause.", '')
+    }
     , $out
 }
 function Save-LagReport($S) {   # returns the main reason, for the message after the game
     $rs = Get-LagReason $S.Lag $S.Pings $S.Lost; if ($null -eq $rs) { return }
-    try { ConvertTo-Json @{ Game = $S.Name; Date = (Get-Date).ToString('g'); Min = [int]($S.Lag.Count / 20); Rows = @($rs | ForEach-Object { [pscustomobject]@{ T = $_[0]; D = $_[1] } }) } -Depth 4 | Set-Content -LiteralPath $LagFile -Encoding UTF8 } catch { }
+    try { ConvertTo-Json @{ Game = $S.Name; Date = (Get-Date).ToString('g'); Min = [int]($S.Lag.Count / 20); Rows = @($rs | ForEach-Object { [pscustomobject]@{ T = $_[0]; D = $_[1]; P = $_[2] } }) } -Depth 4 | Set-Content -LiteralPath $LagFile -Encoding UTF8 } catch { }
     if (@($rs).Count) { $rs[0][0] } else { 'none' }
 }
 function Show-Lag {
@@ -14138,10 +16050,96 @@ function Show-Lag {
     $now = if ($script:GameNow -and -not $script:GameNow.Pending) { "Watching $($script:GameNow.Name) now. The answer is ready when you close it. " }
     $ui.TxtLag.Text = if ($j) { "$($now)Last checked: $($j.Game), $($j.Date), $($j.Min) min in the game." } elseif ($now) { $now } else { "$how Play for at least a minute." }
     if (-not $j) { return }
-    foreach ($x in @($j.Rows)) { if ($x) { Add-HealthRow $false $x.T $x.D $ui.LagList } }
+    foreach ($x in @($j.Rows)) { if ($x) { Add-LagRow $x $ui.LagList } }
     if (-not @($j.Rows | Where-Object { $_ }).Count) { Add-HealthRow $true 'Your PC kept up' 'Nothing was full, hot or dropping out. If it still felt slow, the usual causes are an FPS cap or V-Sync, the game server, or the game itself.' $ui.LagList }
 }
-function Show-FpsTool { Show-PmState; Show-OvOptions; Show-FpsProcs; Show-FpsRuns; Show-BeforeAfter; Show-Lag }
+# Bottleneck Finder: the same judge with more to go on. A sample every 2 s while a game is in front: its frames, the parts, and what other programs take
+$FinderWork = {
+    param($o)
+    $mem = New-Object Microsoft.VisualBasic.Devices.ComputerInfo; $was = @{}; $at = [DateTime]::UtcNow; $hot = $null; $i = 0; $S = $o.S
+    while (-not $o.Stop -and [DateTime]::UtcNow -lt $o.End) {
+        Start-Sleep -Milliseconds 2000
+        try {
+            $now = @{}; $use = @{}; $names = @{}; $t = [DateTime]::UtcNow; $span = ($t - $at).TotalMilliseconds * [Environment]::ProcessorCount; $at = $t
+            foreach ($p in [Diagnostics.Process]::GetProcesses()) {
+                try { $names[$p.Id] = $p.ProcessName; $c = $p.TotalProcessorTime.TotalMilliseconds; $now[$p.Id] = $c; if ($was.ContainsKey($p.Id) -and $c -gt $was[$p.Id]) { $use[$p.Id] = $c - $was[$p.Id] } } catch { } finally { $p.Dispose() }
+            }
+            $was = $now
+            $pidNow = [HT.Native]::ForegroundPid(); $game = $names[$pidNow]
+            if (-not $game -or $game -match "^($($o.Skip))" -or $pidNow -eq $o.Me) { continue }   # not in a game: the numbers would be about something else
+            $draw = $pidNow; $look = if ($o.Fps) { $o.Fps.Look($pidNow) }
+            if ($o.Fps -and -not $look) { $b = $o.Fps.Busiest($o.Me); if ($b -gt 0 -and $names[$b] -and $names[$b] -notmatch "^($($o.Skip))") { $draw = $b; $look = $o.Fps.Look($b) } }   # some games draw from another process than their window
+            if ($o.Smi -and $i++ % 5 -eq 0) {
+                $hot = try {
+                    $psi = New-Object Diagnostics.ProcessStartInfo($o.Smi, '--query-gpu=clocks_throttle_reasons.active --format=csv,noheader'); $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true
+                    $p = [Diagnostics.Process]::Start($psi); $x = $p.StandardOutput.ReadToEnd(); $p.WaitForExit(); $p.Dispose()
+                    if ("$x".Trim() -match '^0x([0-9A-Fa-f]{1,16})') { [int](([Convert]::ToUInt64($Matches[1], 16) -band 0x60) -ne 0) }   # 0x20 and 0x40: slowed by heat, says the driver
+                } catch { $null }
+            }
+            $own = { param($id) $id -in 0, 4, $o.Me -or $names[$id] -in $game, $names[$draw], 'Idle', 'dwm', 'csrss', 'audiodg', 'PresentMon' -or $names[$id] -match '^(EasyAntiCheat|EAAntiCheat|BEService|vgc|vgtray|faceit)' }   # never tell someone to close an anti-cheat
+            $top = @{ Cpu = @{}; Gpu = @{} }
+            foreach ($id in $use.Keys) { if (-not (& $own $id)) { $top.Cpu[$names[$id]] += 100 * $use[$id] / $span } }
+            $gp = $S.GpuPid; if ($gp) { foreach ($id in @($gp.Keys)) { if ($names[$id] -and -not (& $own $id)) { $top.Gpu[$names[$id]] += $gp[$id] } } }
+            $c1 = $top.Cpu.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1; $g1 = $top.Gpu.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1
+            [void]$o.List.Add([pscustomobject]@{ Game = $game; Cpu = $S.CoreMax; CpuAll = $S.CpuAll; CpuLimit = $S.CpuLimit; Gpu = $S.Gpu; Ram = 100 - 100 * $mem.AvailablePhysicalMemory / $mem.TotalPhysicalMemory
+                Vram = $(if ($S.Vram -and $o.VramTotal) { 100 * $S.Vram / $o.VramTotal }); GpuTemp = $S.GpuTemp; CpuTemp = $S.CpuTemp; GpuHot = $hot
+                Fps = $(if ($look) { $look[0] }); GpuFrame = $(if ($look -and $look[1] -ge 0) { $look[1] }); Sync = $(if ($look -and $look[2] -ge 0) { $look[2] })
+                Bg = "$($c1.Key)"; BgCpu = $(if ($c1) { $c1.Value }); BgGpuName = "$($g1.Key)"; BgGpu = $(if ($g1) { $g1.Value }) })
+        } catch { $o.Err = "$($_.Exception.Message)" }
+    }
+}
+$BnFile = Join-Path $DataDir 'bottleneck.json'; $script:BnMin = 3
+function Get-BnReport($List, [int]$Hz, [int]$HzMax) {   # the game seen most, judged; $null when it was not in front long enough
+    $top = @($List | Group-Object Game | Sort-Object Count -Descending)[0]; if (-not $top -or $top.Count -lt 20) { return $null }
+    $s = @($top.Group); $m = @{}; foreach ($k in 'Fps', 'Gpu', 'Cpu', 'CpuAll', 'Ram', 'Vram', 'GpuTemp', 'CpuTemp') { $m[$k] = ($s | Where-Object { $null -ne $_.$k } | Measure-Object $k -Average).Average }
+    $deg = "$([char]0xB0)C"
+    $nums = @(if ($m.Fps) { "$([int]$m.Fps) FPS" }; if ($null -ne $m.Gpu) { "graphics card $([int]$m.Gpu)%" }; if ($null -ne $m.CpuAll) { "processor $([int]$m.CpuAll)%" }; if ($null -ne $m.Cpu) { "fullest core $([int]$m.Cpu)%" }; "memory $([int]$m.Ram)%"
+        if ($null -ne $m.Vram) { "video memory $([int]$m.Vram)%" }; if ($m.GpuTemp) { "graphics card $([int]$m.GpuTemp)$deg" }; if ($m.CpuTemp) { "processor $([int]$m.CpuTemp)$deg" })
+    $miss = @(if (-not $m.Fps) { 'frames' }; if ($null -eq $m.Gpu) { 'graphics card use' }; if ($null -eq $m.Vram) { 'video memory' }; if (-not $m.GpuTemp) { 'graphics card temperature' }; if (-not $m.CpuTemp) { 'processor temperature' })
+    [pscustomobject]@{ Game = $top.Name; Date = (Get-Date).ToString('g'); Min = [math]::Max(1, [int]($s.Count / 30)); Nums = $nums -join '  ·  '; Miss = $miss -join ', '
+        Rows = @(Get-LagReason $s $null 0 $Hz $HzMax -Say | ForEach-Object { $_ } | ForEach-Object { [pscustomobject]@{ T = $_[0]; D = $_[1]; P = $_[2] } }) }
+}
+function Add-LagRow($Row, $Panel) {
+    Add-HealthRow $false $Row.T $Row.D $Panel; $p = "$($Row.P)"; if (-not $p -or -not $Pages.ContainsKey($p) -or $p -eq 'NavFpsTool') { return }
+    $b = New-Pill "Open page: $($NavReal[$p])" $false $p { $ui[$this.Tag].IsChecked = $true }; $b.HorizontalAlignment = 'Left'; $b.Margin = '26,8,0,4'; [void]$Panel.Children.Add($b)
+}
+function Show-Bn {
+    $row = $ui.BnDur; $row.Children.Clear()
+    foreach ($m in 1, 3, 5, 10) { $b = New-Pill "$m min" ($m -eq $script:BnMin) $m { $script:BnMin = [int]$this.Tag; Show-Bn }; $b.IsEnabled = -not $script:Bn; [void]$row.Children.Add($b) }
+    $ui.BtnBn.Content = if ($script:Bn) { 'Stop and show the answer' } else { 'Start' }; $ui.BnBar.Visibility = if ($script:Bn) { 'Visible' } else { 'Collapsed' }
+    if ($script:Bn) { return }
+    $ui.BnList.Children.Clear(); $r = if ($script:BnLast) { $script:BnLast } else { try { Get-Content -LiteralPath $BnFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } catch { $null } }
+    if ($ScreenshotDir) { $r = Get-BnReport @(1..60 | ForEach-Object { [pscustomobject]@{ Game = 'My Game'; Fps = 118 + $_ % 9; GpuFrame = 97; Gpu = 98; Cpu = 71; CpuAll = 44; Ram = 63; Vram = 72; GpuTemp = 68; Bg = 'chrome'; BgCpu = 3 } }) 144 144; $r.Date = '' }
+    $rows = @($r.Rows | ForEach-Object { $_ } | Where-Object { $_ }); $ui.BnBox.Visibility = if ($rows) { 'Visible' } else { 'Collapsed' }; if (-not $rows) { return }
+    $ui.TxtBnBig.Text = $rows[0].T; $ui.TxtBnNums.Text = "$(@("$(Get-GameLabel "$($r.Game)")", "$($r.Date)", "$($r.Min) min") -ne '' -join '  ·  ')`n$($r.Nums)$(if ($r.Miss) { "`nNot measured on this PC: $($r.Miss)." })"
+    foreach ($x in $rows) { Add-LagRow $x $ui.BnList }
+}
+$BnTimer = New-Object Windows.Threading.DispatcherTimer; $BnTimer.Interval = [TimeSpan]::FromSeconds(1)
+$BnTimer.Add_Tick({
+    if (-not $script:Bn) { $this.Stop(); return }; if (-not $ui.PageFpsTool.IsVisible) { return }
+    $left = [math]::Max(0, ($script:Bn.End - [DateTime]::UtcNow).TotalSeconds); $ui.BnBar.Value = 100 - 100 * $left / $script:Bn.Sec
+    $ui.TxtBn.Text = if ($script:Bn.List.Count) { "Watching $(Get-GameLabel $script:Bn.List[$script:Bn.List.Count - 1].Game). $([int][math]::Ceiling($left)) s left. Keep playing." } else { 'Now go to your game and play. It counts only while the game is in front.' }
+})
+function Stop-Bn { if ($script:Bn) { $script:Bn.Stop = $true; if ($script:Bn.Fps) { $script:Bn.Fps.Stop(); Stop-PmSession 'HypeTweaksFinder' } } }
+function Start-Bn {
+    if ($script:Bn) { $script:Bn.Stop = $true; $ui.BtnBn.IsEnabled = $false; return }   # answers with what it has
+    if (-not (Test-PmReady)) { Set-Status 'Download PresentMon first (button at the top of this page).' $true; Show-PmState; return }
+    $f = New-Object HT.FpsStream; $l = Open-PmChecked; if (-not $l) { return }
+    try { if (-not $f.Start($PmPath, 'HypeTweaksFinder')) { Set-Status "FPS counter could not start: $($f.Error)" $true; return } } finally { $l.Close() }
+    $sec = 60 * $script:BnMin
+    $script:Bn = [hashtable]::Synchronized(@{ S = $Sensors; Fps = $f; List = [Collections.ArrayList]::Synchronized((New-Object Collections.ArrayList)); Skip = $NotGames; VramTotal = $VramTotal; Smi = $NvSmi; Me = $PID; Sec = $sec; End = [DateTime]::UtcNow.AddSeconds($sec + 15); Stop = $false })
+    Show-Bn; $ui.BnBar.Value = 0; $ui.TxtBn.Text = 'Now go to your game and play. It counts only while the game is in front.'; $BnTimer.Start()
+    Invoke-Bg $FinderWork $script:Bn { param($out)
+        $b = $script:Bn; Stop-Bn; $script:Bn = $null; $BnTimer.Stop(); $ui.BtnBn.IsEnabled = $true; $hz = [HT.Native]::DisplayHz()
+        $r = Get-BnReport @($b.List) $hz[0] $hz[1]
+        if ($r) { $script:BnLast = $r; try { ConvertTo-Json $r -Depth 4 | Set-Content -LiteralPath $BnFile -Encoding UTF8 } catch { }; $ui.TxtBn.Text = ''; Show-Toast "Your answer is ready: $($r.Rows[0].T)." }
+        else { $ui.TxtBn.Text = 'Not enough to say. The game has to be in front for at least a minute.'; Set-Status $ui.TxtBn.Text $true }
+        Show-Bn
+    }
+}
+$ui.BtnBn.Add_Click({ Start-Bn })
+$Window.Add_Closed({ Stop-Bn })
+function Show-FpsTool { Show-PmState; Show-Bn; Show-OvOptions; Show-FpsProcs; Show-FpsRuns; Show-BeforeAfter; Show-Lag }
 
 # ---------------------------------------------------------------- alerts in the notification area
 $script:AlertLast = @{}; $script:AlertTick = 0
@@ -14465,7 +16463,9 @@ $LookReady = [ordered]@{ 'Hype red' = @{ }; 'Carbon' = @{ Accent = 'Orange'; Loo
     'Matrix' = @{ Accent = '#00FF41'; LookBg = 'Rain'; LookCorners = 'Square'; LookFont = 'Consolas'; LookBase = '#020A04'; LookInk = '#8CFFA6' }; 'Cyberpunk' = @{ Accent = '#FF2BD6'; LookCorners = 'Square'; LookBase = '#0B0620'; LookInk = '#7DF9FF' }
     'Ocean' = @{ Accent = 'Cyan'; LookCorners = 'Round'; LookBase = '#04141F'; LookInk = '#CBEBFF' }; 'Sunset' = @{ Accent = 'Orange'; LookCorners = 'Round'; LookBase = '#1A0A16'; LookInk = '#FFE0CC' }
     'Synthwave' = @{ Accent = '#FF4FD8'; LookBg = 'Stars'; LookCorners = 'Square'; LookBase = '#12061F'; LookInk = '#F3C6FF' }; 'Blood Moon' = @{ Accent = '#FF3B30'; LookBg = 'Embers'; LookBase = '#140304'; LookInk = '#FFD2CC' }
-    'Snow' = @{ Accent = '#7CC7FF'; LookBg = 'Snow'; LookCorners = 'Round'; LookBase = '#08131D'; LookInk = '#E6F4FF' }; 'Halloween' = @{ Accent = '#FF8A1F'; LookBg = 'Embers'; LookCorners = 'Round'; LookBase = '#0E0714'; LookInk = '#FFD9B0' } }
+    'Snow' = @{ Accent = '#7CC7FF'; LookBg = 'Snow'; LookCorners = 'Round'; LookBase = '#08131D'; LookInk = '#E6F4FF' }; 'Halloween' = @{ Accent = '#FF8A1F'; LookBg = 'Embers'; LookCorners = 'Round'; LookBase = '#0E0714'; LookInk = '#FFD9B0' }
+    'Midnight' = @{ Accent = '#5C86FF'; LookBg = 'Stars'; LookCorners = 'Round'; LookBase = '#050A24'; LookInk = '#EDF1FF' }; 'Gold' = @{ Accent = '#FFC53D'; LookCorners = 'Square'; LookBase = '#0F0B02'; LookInk = '#FFF0C7' }
+    'Mono' = @{ Accent = '#E6E6E6'; LookCorners = 'Square'; LookBase = '#050505'; LookInk = '#FFFFFF' }; 'Sakura' = @{ Accent = '#FF8FB8'; LookBg = 'Snow'; LookCorners = 'Round'; LookBase = '#1A0812'; LookInk = '#FFECF2' } }
 function Get-LookCode($L) { 'HTL1-' + ((@($L.Values) -replace '[# ]') -join '-') -replace '-Default-Default$' }   # without own colors the code stays readable for older versions
 function Read-LookCode([string]$Code) {
     $p = @("$Code".Trim() -split '-'); if ($p.Count -notin 7, 9 -or $p[0] -ne 'HTL1' -or $Code.Length -gt 120) { throw 'That is not a look code (they start with HTL1-).' }
@@ -14824,6 +16824,7 @@ $StretchTimer.Add_Tick({ $script:StretchLeft--; if ($script:StretchLeft -le 0) {
 $ui.BtnStretchKeep.Add_Click({ Stop-StretchKeep $true })
 $ui.BtnStretchRevert.Add_Click({ Stop-StretchKeep $false })
 $ui.BtnStretchApply.Add_Click({
+    if ($script:ScreenWait -or "$($script:Keep.Kind)" -eq 'screens') { Set-Status 'Answer the question about your screens first: Keep or Revert.' $true; return }
     $modes = Get-StretchModes; $k = "$($script:StretchPick[0])x$($script:StretchPick[1])"; if (-not $modes.ContainsKey($k)) { return }
     if ([HT.Native]::CurrentFixed() -ne 1 -and -not $AppSettings.NativeMode) { $c = [HT.Native]::CurrentMode(); Set-AppSetting 'NativeMode' "$($c[0])x$($c[1])@$($c[2])" }
     if (-not $StretchTimer.IsEnabled) { $script:StretchOld = [HT.Native]::CurrentMode() }
@@ -14835,6 +16836,7 @@ $ui.BtnStretchApply.Add_Click({
     $script:StretchLeft = 15; $ui.TxtStretchKeep.Text = 'Keep this resolution? Going back in 15 s.'; $ui.StretchKeepBar.Visibility = 'Visible'; $StretchTimer.Start(); Show-Stretch
 })
 $ui.BtnStretchNative.Add_Click({
+    if ($script:ScreenWait -or "$($script:Keep.Kind)" -eq 'screens') { Set-Status 'Answer the question about your screens first: Keep or Revert.' $true; return }
     $r = Set-StretchMode (Get-NativeMode) 0 1   # saved, so a stretch that was kept after restart is undone too
     if ($r -ne 0) { Set-Status "Could not switch back (code $r). Use Windows Display settings." $true; return }
     Set-AppSetting 'NativeMode' $null; Add-History 'stretch' 'Normal resolution' 'Undone'; Set-Status 'Back to your normal resolution.'; Show-Stretch
@@ -15751,7 +17753,111 @@ $ui.BtnPicGo.Add_Click({
     Invoke-Bg $PicWork @{ Files = $d.FileNames; Kind = $script:PicKind; Max = $PicSizes[$script:PicSize]; Q = [int]$ui.SlPicQ.Value; Job = $script:PicJob } { param($out) $script:PicJob = $null; $ui.PicBusy.Visibility = 'Collapsed'; $ui.BtnPicGo.Content = 'Pick pictures...'; Show-PicResult $out }
 })
 $ui.BtnPicShow.Add_Click({ if ($script:PicLast -and (Test-Path -LiteralPath $script:PicLast)) { Start-Process explorer.exe "/select,`"$($script:PicLast)`"" } })
-$Window.Add_Closed({ foreach ($j in $script:Find, $script:BinJob, $script:SumJob, $script:PicJob) { if ($j) { $j.Cancel = $true } } })
+# rename many files. The list of what was renamed is on the drive before the first file changes, so Undo works after a crash too
+$RenSet = @{ Case = 'As they are'; Num = 'No numbers'; Date = 'No date'; Deep = $false }
+$RenCases = 'As they are', 'lower case', 'UPPER CASE', 'Every Word'; $RenNums = 'No numbers', 'In front', 'At the end'; $RenDates = 'No date', 'In front', 'At the end'; $RenShow = 200
+$RenWork = {
+    param($o) . ([scriptblock]::Create($o.Fns)); $r = $o.Ren
+    try {
+        if ($o.Op -eq 'undo') {
+            $r.Undo($o.Root, [string[]]$o.Rows, $o.Open); if ($r.Keep.Count) { Save-Json $o.File @{ Root = $o.Root; Open = $o.Open; Rows = $r.Keep.ToArray() } } else { [HT.Files]::Delete($o.File) }
+        } else {
+            $was = Read-Json $o.File; Save-Json $o.File @{ Root = $r.Root; Open = $true; Rows = $r.Lines() }; $r.Run()
+            if ($r.Ok.Count) { Save-Json $o.File @{ Root = $r.Root; Open = $false; Rows = $r.Ok.ToArray() } } elseif ($was) { Save-Json $o.File $was } else { [HT.Files]::Delete($o.File) }
+        }
+        'ok'
+    } catch { "ERR $($_.Exception.GetBaseException().Message)" }
+}
+function Read-RenLast {   # $null: nothing to undo
+    $o = @{ Admin = -not $SelfTest }; . ([scriptblock]::Create($FolderFns)); $x = Read-Json (Join-Path $DataDir 'rename.json'); if ($x -and $x.Root -and @($x.Rows).Count) { $x }
+}
+function Format-Left($L) { $L | Select-Object -First 5 | ForEach-Object { $n, $w = "$_" -split "`n", 2; "$([IO.Path]::GetFileName($n)): $([HT.Live]::Of($w))" } }
+function Show-Ren {
+    Show-PillRow $ui.RenCase $RenCases $RenSet.Case { $RenSet.Case = $this.Tag; Show-Ren }; Show-PillRow $ui.RenNum $RenNums $RenSet.Num { $RenSet.Num = $this.Tag; Show-Ren }; Show-PillRow $ui.RenDate $RenDates $RenSet.Date { $RenSet.Date = $this.Tag; Show-Ren }
+    Show-PillRow $ui.RenDeep @('Only this folder', 'Folders inside it too') $(if ($RenSet.Deep) { 'Folders inside it too' } else { 'Only this folder' }) { $RenSet.Deep = $this.Tag -ne 'Only this folder'; Start-Ren }
+    if ($ScreenshotDir) { Show-RenSample } elseif (-not $script:RenOp -and -not $script:RenRead) { $script:RenRead = $true; $script:RenLast = Read-RenLast }
+    $ui.BtnRenUndo.Visibility = if ($script:RenLast) { 'Visible' } else { 'Collapsed' }; if ($script:RenLast) { $ui.BtnRenUndo.Content = "Undo the last rename ($(@($script:RenLast.Rows).Count))" }
+    Show-RenPlan
+}
+function Show-RenSample {   # made-up names for the pictures of the page
+    if ($script:Ren) { return }; $script:Ren = New-Object 'HT.Files+Renamer'; $script:RenRoot = 'C:\Users\You\Pictures\Trip'; $script:Ren.Done = $true; $d = [datetime]::new(2026, 7, 4).ToFileTime()
+    foreach ($n in 'IMG_2041.JPG', 'IMG_2042.JPG', 'IMG_2043.JPG', 'video 1.mp4') { $script:Ren.Rows.Add((New-Object 'HT.Files+RenRow' -Property @{ Dir = ''; Old = $n; Time = $d })) }
+    $script:Ren.Sample(); $ui.TxtRenName.Text = 'Summer trip'; $RenSet.Num = 'At the end'; $RenSet.Date = 'In front'; Show-Ren
+}
+function Set-RenBusy([bool]$On) {
+    $ui.RenBusy.Visibility = if ($On) { 'Visible' } else { 'Collapsed' }; $ui.RenBusy.IsIndeterminate = $On; $ui.RenBox.IsEnabled = $ui.BtnRenPick.IsEnabled = $ui.BtnRenUndo.IsEnabled = $ui.BtnRenGo.IsEnabled = -not $On; if ($On) { $RenTimer.Start() }
+}
+function Start-Ren {
+    $why = Get-FindWhy $script:RenRoot; $ui.TxtRen.Visibility = 'Visible'; $ui.RenList.Children.Clear(); $ui.BtnRenGo.Visibility = 'Collapsed'; $script:Ren = $null
+    if ($why) { $ui.RenBox.Visibility = 'Collapsed'; $ui.TxtRen.Text = "Files in this folder are not renamed: $why."; Set-Status 'Pick another folder.' $true; return }
+    $ui.TxtRenRoot.Text = $script:RenRoot; $ui.RenBox.Visibility = 'Visible'; $ui.TxtRen.Text = 'Reading the folder...'; $script:RenOp = 'scan'; Set-RenBusy $true
+    $script:Ren = New-Object 'HT.Files+Renamer'; $script:Ren.Start($script:RenRoot, $RenSet.Deep, [string[]]@($env:windir, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData, $DataDir | Where-Object { $_ }), $FindNames)
+}
+function Show-RenPlan {
+    $r = $script:Ren; if (-not $r -or -not $r.Done -or $script:RenOp) { return }; $ui.RenBox.Visibility = $ui.TxtRen.Visibility = 'Visible'; $ui.TxtRenRoot.Text = $script:RenRoot; $ui.RenList.Children.Clear()
+    if ($r.Error) { $ui.TxtRen.Text = "The folder could not be read: $($r.Error)"; $ui.BtnRenGo.Visibility = 'Collapsed'; return }
+    $from = 0; if (-not [int]::TryParse($ui.TxtRenFrom.Text.Trim(), [ref]$from) -or $from -lt 0) { $ui.TxtRen.Text = 'The first number has to be 0 or higher, without other characters.'; $ui.BtnRenGo.IsEnabled = $false; return }
+    $go = $r.Plan((New-Object 'HT.Files+RenRules' -Property @{ Find = $ui.TxtRenFind.Text; With = $ui.TxtRenWith.Text; Name = $ui.TxtRenName.Text.Trim(); Front = $ui.TxtRenFront.Text; Back = $ui.TxtRenBack.Text; From = $from
+        Case = [array]::IndexOf($RenCases, $RenSet.Case); Number = [array]::IndexOf($RenNums, $RenSet.Num); Date = [array]::IndexOf($RenDates, $RenSet.Date) }))
+    $bad = @(foreach ($f in $r.Rows) { if ($f.Why) { $f } }); $n = $r.Rows.Count
+    $say = @($(if (-not $n) { 'There are no files in this folder. Hidden files are left out.' } else { "$('{0:N0}' -f $n) files, $('{0:N0}' -f $go) get a new name." })) + @($script:RenSay)
+    if ($r.Full) { $say += "Only the first $('{0:N0}' -f $n) files are used. Pick a smaller folder for the rest." }; if ($r.Skipped) { $say += "$($r.Skipped) files or folders could not be read." }; if ($bad) { $say += "$($bad.Count) cannot be renamed like this and stay as they are (shown first)." }
+    if ($n -gt $RenShow) { $say += "The first $RenShow are shown." }; Set-Lines $ui.TxtRen $say
+    $ui.BtnRenGo.Visibility = if ($n) { 'Visible' } else { 'Collapsed' }; $ui.BtnRenGo.IsEnabled = $go -gt 0; $ui.BtnRenGo.Content = if ($go) { "Rename $go" } else { 'Rename' }
+    $k = 0; foreach ($f in $bad + @(foreach ($f in $r.Rows) { if (-not $f.Why) { $f } })) {
+        if ($k++ -ge $RenShow) { break }; $g = New-Object Windows.Controls.Grid -Property @{ Margin = '0,3,0,3' }; foreach ($w in '*', '30', '*') { $c = New-Object Windows.Controls.ColumnDefinition; $c.Width = [Windows.GridLengthConverter]::new().ConvertFromInvariantString($w); $g.ColumnDefinitions.Add($c) }
+        $dir = if ($f.Dir) { "$($f.Dir)\" }; $i = 0
+        foreach ($x in @("$dir$($f.Old)", '#9A9AA2', "$dir$($f.Old)"), @([string][char]0x2192, '#9A9AA2', $null), @($f.New, $(if ($f.Why) { '#FF7A8F' } elseif ($f.New -cne $f.Old) { '#F2F4F8' } else { '#9A9AA2' }), $f.New)) {
+            $b = New-Object Windows.Controls.TextBlock -Property @{ Text = $x[0]; Foreground = $x[1]; FontSize = 12.5; TextTrimming = 'CharacterEllipsis'; ToolTip = $x[2] }; [Windows.Controls.Grid]::SetColumn($b, $i++); [void]$g.Children.Add($b) }
+        [void]$ui.RenList.Children.Add($g); if ($f.Why) { [void]$ui.RenList.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = $f.Why; Foreground = '#FF7A8F'; FontSize = 11.5; HorizontalAlignment = 'Right'; Margin = '0,0,0,4'; TextWrapping = 'Wrap' })) }
+    }
+}
+function Complete-Ren([string]$Out) {
+    $r = $script:RenRun; $op = $script:RenOp; $script:RenOp = $null; Set-RenBusy $false; $script:RenSay = @()
+    if ($r.Ok.Count) { $script:RenSay += if ($op -eq 'undo') { "$($r.Ok.Count) old names are back." } else { "$($r.Ok.Count) files renamed. Undo is above." } } elseif ($Out -eq 'ok') { $script:RenSay += 'No file was renamed.' }
+    if ($r.Left.Count) { $script:RenSay += @("$($r.Left.Count) could not be renamed:") + @(Format-Left $r.Left) }; if ($Out -ne 'ok') { $script:RenSay += "The rename stopped: $($Out -replace '^ERR ')" }
+    foreach ($n in 'Find', 'With', 'Name', 'Front', 'Back') { $ui["TxtRen$n"].Text = '' }; $ui.TxtRenFrom.Text = '1'; $RenSet.Case = $RenCases[0]; $RenSet.Num = $RenNums[0]; $RenSet.Date = $RenDates[0]   # rules used twice would change the new names again
+    $RenType.Stop(); $script:Ren = $null; $script:RenRead = $false; $ui.RenList.Children.Clear(); $ui.BtnRenGo.Visibility = 'Collapsed'; Set-Lines $ui.TxtRen $script:RenSay; $ui.TxtRen.Visibility = 'Visible'; Show-Ren; if ($script:RenRoot) { Start-Ren }
+    Set-Status $(if ($Out -eq 'ok') { $script:RenSay[0] } else { $script:RenSay[-1] }) ($Out -ne 'ok' -or -not $r.Ok.Count)
+}
+$RenTimer = New-Object Windows.Threading.DispatcherTimer; $RenTimer.Interval = [TimeSpan]::FromMilliseconds(150)
+$RenTimer.Add_Tick({
+    if ($script:RenOp -eq 'scan') { if ($script:Ren.Done) { $RenTimer.Stop(); $script:RenOp = $null; Set-RenBusy $false; Show-RenPlan; $script:RenSay = @() } } elseif (-not $script:RenOp) { $RenTimer.Stop() }
+    elseif ($script:RenMax) { $ui.RenBusy.IsIndeterminate = $false; $ui.RenBusy.Value = 100 * $script:RenRun.At / $script:RenMax } })
+$RenType = New-Object Windows.Threading.DispatcherTimer; $RenType.Interval = [TimeSpan]::FromMilliseconds(250); $RenType.Add_Tick({ $RenType.Stop(); Show-RenPlan })   # after the last key
+foreach ($n in 'Find', 'With', 'Name', 'Front', 'Back', 'From') { $ui["TxtRen$n"].Add_TextChanged({ $RenType.Stop(); $RenType.Start() }) }
+$ui.BtnRenPick.Add_Click({ $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = [HT.Live]::Of('Pick the folder with the files to rename.'); $d.ShowNewFolderButton = $false; if ($script:RenRoot) { $d.SelectedPath = $script:RenRoot }; if ($d.ShowDialog() -eq 'OK') { $script:RenRoot = $d.SelectedPath; $script:RenSay = @(); Start-Ren } })
+function Invoke-Ren([string]$Op, $Run, $Last) {
+    $script:RenOp = $Op; $script:RenRun = $Run; $script:RenMax = if ($Last) { @($Last.Rows).Count } else { $Run.Lines().Count }; Set-RenBusy $true
+    Invoke-Bg $RenWork @{ Fns = $FolderFns; Admin = -not $SelfTest; Op = $Op; Ren = $Run; File = (Join-Path $DataDir 'rename.json'); Root = $Last.Root; Open = [bool]$Last.Open; Rows = @($Last.Rows) } { param($out) Complete-Ren $out }
+}
+$ui.BtnRenGo.Add_Click({ $RenType.Stop(); Show-RenPlan; if ($ui.BtnRenGo.IsEnabled -and $script:Ren -and $script:Ren.Lines().Count) { Invoke-Ren 'rename' $script:Ren $null } })   # planned once more: a rule typed just now counts
+$ui.BtnRenUndo.Add_Click({
+    $l = $script:RenLast; if (-not $l -or $script:RenOp) { return }; $why = Get-FindWhy $l.Root; if ($why) { Set-Status "Files in this folder are not renamed: $why." $true; return }
+    if ((Show-Dialog 'Undo the last rename?' "$($l.Root)`n`n$(@($l.Rows).Count) files get their old names back in this folder." @('Undo', 'Cancel') 'question') -eq 'Undo') { Invoke-Ren 'undo' (New-Object 'HT.Files+Renamer') $l }
+})
+# delete for good: only single files the user picked
+function Test-Shred([string]$P) { $n = 0L; $why = Get-FindWhy ([IO.Path]::GetDirectoryName($P)); if (-not $why) { $why = [HT.Files+Shredder]::Why($P, [ref]$n) }; @{ Path = $P; Why = $why; Size = $n } }
+function Show-Shred {
+    $s = $script:Shred; $ui.ShredBusy.Visibility = $ui.BtnShredStop.Visibility = 'Collapsed'; $ui.BtnShred.IsEnabled = $true
+    $say = @($(if ($s.Gone.Count) { "Overwritten and deleted: $($s.Gone.Count)." } else { 'No file was deleted.' })); if ($s.Left.Count) { $say += @("$($s.Left.Count) not deleted:") + @(Format-Left $s.Left) }
+    Set-Lines $ui.TxtShred $say; $ui.TxtShred.Visibility = 'Visible'; Set-Status $say[0] ([bool]$s.Left.Count); $script:Shred = $null
+}
+$ShredTimer = New-Object Windows.Threading.DispatcherTimer; $ShredTimer.Interval = [TimeSpan]::FromMilliseconds(200)
+$ShredTimer.Add_Tick({ $s = $script:Shred; if (-not $s -or $s.Done) { $ShredTimer.Stop(); if ($s) { Show-Shred }; return }; $ui.ShredBusy.Value = 100 * ([math]::Max(0, $s.At - 1) + $(if ($s.All) { $s.Bytes / $s.All } else { 0 })) / $s.Total; $ui.TxtShred.Text = "Overwriting $($s.At) of $($s.Total)..." })
+function Start-Shred([string[]]$Files) {
+    $l = @($Files | ForEach-Object { Test-Shred $_ }); $ok = @($l | Where-Object { -not $_.Why }); $no = @($l | Where-Object Why)
+    if ($ok) {
+        $names = @($ok | Select-Object -First 8 | ForEach-Object Path) -join "`n"; if ($ok.Count -gt 8) { $names += "`n+ $($ok.Count - 8)" }
+        $cloud = if ($env:OneDrive -and @($ok | Where-Object { $_.Path.StartsWith("$env:OneDrive\", 'OrdinalIgnoreCase') })) { "`n`nSome are in OneDrive: they also go away on your other devices, but OneDrive can keep copies online." }
+        if ((Show-Dialog "Delete $($ok.Count) for good?" "$names`n`nThey are overwritten and deleted now. There is no Undo and no Recycle Bin. SSDs, cloud copies and backups can still hold old data.$cloud" @('Overwrite and delete', 'Cancel') 'danger') -ne 'Overwrite and delete') { return }
+    }
+    $script:Shred = New-Object 'HT.Files+Shredder'; foreach ($x in $no) { $script:Shred.Left.Add("$($x.Path)`n$($x.Why)") }; if (-not $ok) { Show-Shred; return }
+    $ui.ShredBusy.Value = 0; $ui.ShredBusy.Visibility = $ui.BtnShredStop.Visibility = $ui.TxtShred.Visibility = 'Visible'; $ui.TxtShred.Text = ''; $ui.BtnShredStop.IsEnabled = $true; $ui.BtnShred.IsEnabled = $false; $script:Shred.Start([string[]]@($ok | ForEach-Object Path)); $ShredTimer.Start()
+}
+$ui.BtnShredStop.Add_Click({ if ($script:Shred) { $script:Shred.Cancel = $true; $this.IsEnabled = $false } })
+$ui.BtnShred.Add_Click({ $d = New-Object Microsoft.Win32.OpenFileDialog; $d.Title = [HT.Live]::Of('Pick the files to delete for good'); $d.Multiselect = $true; $d.DereferenceLinks = $false; if ($d.ShowDialog()) { Start-Shred $d.FileNames } })
+$Window.Add_Closed({ foreach ($j in $script:Find, $script:BinJob, $script:SumJob, $script:PicJob, $script:Ren, $script:Shred) { if ($j) { $j.Cancel = $true } } })
 
 # ---------------------------------------------------------------- toolbox: color picker, window tricks, hidden Windows tools
 function Get-Shot {   # the whole desktop as one picture. shortcut: on an HDR screen Windows hands out SDR colors, so codes can be a little off there; use Windows.Graphics.Capture if people ask
@@ -15855,6 +17961,195 @@ function Show-HiddenTools {
     foreach ($t in Get-HiddenTools) { $b = New-Object Windows.Controls.Button -Property @{ Content = 'Open'; Tag = $t; Style = $Window.FindResource('Ghost'); Margin = '0' }; $b.Add_Click({ Open-Hidden $this.Tag }); [Windows.Automation.AutomationProperties]::SetName($b, "Open: $($t[0])"); $c = New-Card $t[0] $t[1] @() $b; $c.Margin = '5'; $c.Child.Children[1].VerticalAlignment = 'Top'; [void]$ui.HiddenTools.Children.Add($c) }
 }
 
+# ---------------------------------------------------------------- toolbox: saved texts and the clipboard history
+function Get-SnipFile { Join-Path $DataDir "texts-$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value).dat" }   # one per Windows account: only that account can read it
+function Get-Snips {
+    if ($null -eq $script:Snips) {
+        $script:Snips = @(); $f = Get-SnipFile
+        if ([IO.File]::Exists($f)) {
+            try { $raw = [IO.File]::ReadAllBytes($f) } catch { $script:Snips = $null; return }   # another program holds it (antivirus): not damaged, read again next time
+            try { Add-Type -AssemblyName System.Security; $script:Snips = @([Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect($raw, $null, 'CurrentUser')) | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_ -is [string] }) }
+            catch { try { [IO.File]::Copy($f, "$f.damaged", $true) } catch { } }   # kept: the next save writes a new file
+        }
+    }
+    $script:Snips
+}
+function Save-Snips($List) {   # $false when it could not be saved; the list on the screen stays what is on the drive
+    try {
+        if ($null -eq $script:Snips) { throw 'Another program is using the file. Try again.' }   # never write over texts that were not read
+        Add-Type -AssemblyName System.Security; $l = [string[]]@($List); $f = Get-SnipFile; $j = if ($l.Count) { ConvertTo-Json $l -Compress } else { '[]' }
+        [IO.File]::WriteAllBytes("$f.tmp", [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($j), $null, 'CurrentUser')); [HT.Files]::Move("$f.tmp", $f, $true)
+    } catch { Set-Status "The texts could not be saved: $($_.Exception.GetBaseException().Message)" $true; return $false }
+    $n = [math]::Min(3, @($script:Snips).Count); $script:Snips = $l; if ([math]::Min(3, $l.Count) -ne $n -and -not $SelfTest -and -not $ScreenshotDir) { Set-Hotkeys ($AppSettings.Hotkeys -ne $false) }; $true
+}
+function Copy-Quiet([string]$S) { try { Set-Clipboard -Value $S -ErrorAction Stop; Set-Status 'Copied.'; $true } catch { Set-Status 'Another program is using the clipboard. Try again.' $true; $false } }   # the text itself is not shown in the status bar
+function New-TextRow([string]$Text, $Buttons, [string]$Note) {   # $Buttons: label -> click, with the text's number in the list as $this.Tag
+    $s = ($Text.Substring(0, [math]::Min(300, $Text.Length)) -replace '\s+', ' ').Trim(); $g = New-Object Windows.Controls.DockPanel -Property @{ Margin = '0,4,0,4' }; $sp = New-Object Windows.Controls.StackPanel -Property @{ Orientation = 'Horizontal'; Margin = '12,0,0,0' }; [Windows.Controls.DockPanel]::SetDock($sp, 'Right')
+    foreach ($k in $Buttons.Keys) { $b = New-Pill $k $false $script:RowNo $Buttons[$k]; [Windows.Automation.AutomationProperties]::SetName($b, "$([HT.Live]::Of($k)): $($s.Substring(0, [math]::Min(40, $s.Length)))"); [void]$sp.Children.Add($b) }; $b.Margin = '0'; [void]$g.Children.Add($sp)
+    $t = New-Object Windows.Controls.StackPanel -Property @{ VerticalAlignment = 'Center' }; [void]$t.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = $s; TextTrimming = 'CharacterEllipsis'; ToolTip = $Text.Substring(0, [math]::Min(600, $Text.Length)) })); if ($Note) { [void]$t.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = $Note; Style = $Window.FindResource('Small'); FontSize = 11.5; Margin = '0' })) }
+    [void]$g.Children.Add($t); $g
+}
+function Show-Snips {
+    $l = if ($ScreenshotDir) { 'GG, well played!', 'Discord: discord.gg/example', 'Playing tonight at 8, who is in?' } else { Get-Snips }; $l = @($l); $ui.SnipList.Children.Clear()
+    for ($script:RowNo = 0; $script:RowNo -lt $l.Count; $script:RowNo++) {
+        $b = [ordered]@{ 'Copy' = { [void](Copy-Quiet @(Get-Snips)[$this.Tag]) }; 'Edit' = { $script:SnipEdit = $this.Tag; $ui.TxtSnip.Text = @(Get-Snips)[$this.Tag]; $ui.BtnSnipNo.Visibility = 'Visible'; [void]$ui.TxtSnip.Focus() } }
+        if ($script:RowNo) { $b['Move up'] = { $x = @(Get-Snips); $i = $this.Tag; $x[$i - 1], $x[$i] = $x[$i], $x[$i - 1]; [void](Save-Snips $x); Reset-SnipEdit } }
+        $b['Delete'] = { $i = $this.Tag; if ((Show-Dialog 'Delete this text?' 'It is removed from your saved texts.' @('Delete', 'Cancel') 'danger') -eq 'Delete') { $x = @(Get-Snips); [void](Save-Snips @(for ($k = 0; $k -lt $x.Count; $k++) { if ($k -ne $i) { $x[$k] } })); Reset-SnipEdit } }
+        $h = if ($script:RowNo -lt 3 -and $AppSettings.Hotkeys -ne $false) { $h = Get-Hotkey (41 + $script:RowNo); Format-Hotkey $h[0] $h[1] }
+        [void]$ui.SnipList.Children.Add((New-TextRow $l[$script:RowNo] $b $h))
+    }
+}
+function Reset-SnipEdit { $script:SnipEdit = $null; $ui.TxtSnip.Text = ''; $ui.BtnSnipNo.Visibility = 'Collapsed'; Show-Snips }
+function Add-Snip([string]$Text, $At) {   # '' when saved, else why not
+    if (-not $Text.Trim()) { return 'Type a text first.' }; $l = @(Get-Snips); if ($Text.Length -gt 20000) { return 'This text is too long to save (20,000 characters at most).' }
+    if ($null -ne $At -and $At -lt $l.Count) { $l[$At] = $Text } elseif ($l -ccontains $Text) { return 'This text is already saved.' } elseif ($l.Count -ge 100) { return 'You have 100 saved texts. Delete one first.' } else { $l += $Text }
+    if (Save-Snips $l) { '' } else { "$($ui.TxtStatus.ToolTip)" }
+}
+$ui.BtnSnipSave.Add_Click({ $why = Add-Snip $ui.TxtSnip.Text $script:SnipEdit; if ($why) { Set-Status $why $true } else { Reset-SnipEdit; Set-Status 'Text saved.' } }); $ui.BtnSnipNo.Add_Click({ Reset-SnipEdit })
+$Clips = New-Object 'Collections.Generic.List[string]'   # only ever in memory
+function Add-Clip([string]$Text) {
+    if (@(Get-Snips) -ccontains $Text) { return }; [void]$Clips.Remove($Text); $Clips.Insert(0, $Text); if ($Clips.Count -gt 30) { $Clips.RemoveAt(30) }; if ($ui.PageToolbox.Visibility -eq 'Visible') { Show-Clips }
+}
+function Show-Clips {
+    $on = $ScreenshotDir -or [HT.Clip]::On; $ui.SwClip.IsChecked = $on; $ui.ClipList.Children.Clear(); $l = if ($ScreenshotDir) { 'https://example.com/patch-notes', 'sensitivity 0.35, DPI 800' } else { $Clips.ToArray() }; $l = @($l)
+    $ui.BtnClipClear.Visibility = if ($on -and $l) { 'Visible' } else { 'Collapsed' }; if (-not $on) { return }
+    if (-not $l) { [void]$ui.ClipList.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = 'Nothing copied yet. Copy a text anywhere and it shows up here.'; Style = $Window.FindResource('Small') })) }
+    for ($script:RowNo = 0; $script:RowNo -lt $l.Count; $script:RowNo++) {   # the text itself is the tag: the list can move while you look at it
+        $r = New-TextRow $l[$script:RowNo] ([ordered]@{ 'Copy' = { [void](Copy-Quiet $this.Tag) }; 'Keep' = { $why = Add-Snip $this.Tag; if ($why) { Set-Status $why $true } else { [void]$Clips.Remove($this.Tag); Show-Snips; Show-Clips; Set-Status 'Text saved.' } } })
+        foreach ($b in $r.Children[0].Children) { $b.Tag = $l[$script:RowNo] }; [void]$ui.ClipList.Children.Add($r)
+    }
+}
+function Set-ClipHist([bool]$On) {
+    if ($On) { if (-not [HT.Clip]::Start($Window)) { Set-Status 'Windows did not allow the clipboard history.' $true } } else { [HT.Clip]::Stop(); $Clips.Clear() }; Show-Clips
+}
+[HT.Clip]::add_Copied([Action[string]]{ param($t) Add-Clip $t })
+$ui.SwClip.Add_Click({ $on = [bool]$ui.SwClip.IsChecked; Set-ClipHist $on; Set-AppSetting 'ClipHist' $on }); $ui.BtnClipClear.Add_Click({ [HT.Clip]::Forget(); $Clips.Clear(); Show-Clips; Set-Status 'The clipboard history is empty.' })
+
+# ---------------------------------------------------------------- right-click menu: entries from programs. Verbs get LegacyDisable, handlers go on Windows' own Blocked list
+$CtxBlocked = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked'
+$CtxFns = @'
+function Open-Key([string]$P, [bool]$Write, [bool]$Make) {   # not the PowerShell registry drive: it trips over * and / in key names
+    $h, $r = $P -split ':\\', 2; $b = if ($h -eq 'HKLM') { [Microsoft.Win32.Registry]::LocalMachine } elseif ($h -eq 'HKCU') { [Microsoft.Win32.Registry]::CurrentUser } else { throw "Bad key $P" }; if ($Make) { $b.CreateSubKey($r) } else { $b.OpenSubKey($r, $Write) }
+}
+function Read-Key([string]$P, [string]$N) { $k = Open-Key $P; if ($k) { try { $k.GetValue($N) } finally { $k.Close() } } }
+'@
+$CtxWork = [scriptblock]::Create("param(`$o)`n$CtxFns`n" + @'
+$rows = [ordered]@{}; $guid = '^\{?[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}?$'
+function Get-Subs([string]$P) { $k = Open-Key $P; if ($k) { try { $k.GetSubKeyNames() } finally { $k.Close() } } }
+function Get-File([string]$C) {   # the program or library in a command line, '' when it is not there
+    $c = [Environment]::ExpandEnvironmentVariables($C).Trim(); if (-not $c) { return '' }
+    $f = if ($c -match '^"([^"]+)"\s*(.*)$') { $Matches[1] } elseif ($c -match '^(.+?\.(?:exe|dll|com|bat|cmd|ico))(?=$|[\s,])(.*)$') { $Matches[1] } else { ($c -split '\s')[0] }; $rest = "$($Matches[2])"
+    if ([IO.Path]::GetFileName($f) -match '^rundll32(\.exe)?$' -and $rest) { return Get-File ($rest -replace '^("[^"]+"|[^,]+),.*$', '$1') }
+    if ($f.StartsWith('\\')) { return $f }   # a network drive is not asked: it can take a minute
+    if (-not [IO.Path]::IsPathRooted($f)) { foreach ($d in "$env:windir\System32", $env:windir) { foreach ($e in '', '.exe') { if ([IO.File]::Exists("$d\$f$e")) { return "$d\$f$e" } } }; return '' }
+    if ([IO.File]::Exists($f)) { $f } else { '' }
+}
+function Get-Info([string]$F) { if ($F -and -not $F.StartsWith('\\')) { try { [Diagnostics.FileVersionInfo]::GetVersionInfo($F) } catch { } } }
+function Test-Own([string]$F) {   # Windows' own; drivers of NVIDIA, AMD and Intel are in the Windows folder too, but say who made them
+    if ($F -match '\\Windows Defender(\\| Advanced)') { return $true }; if (-not "$F\".StartsWith("$env:windir\", 'OrdinalIgnoreCase')) { return $false }; $c = "$((Get-Info $F).CompanyName)".Trim(); -not $c -or $c -match 'Microsoft'
+}
+function Get-ClsidFile([string]$Id) {   # @(file, name when it is a .NET one)
+    foreach ($r in $o.Classes) {
+        $p = "$r\CLSID\$Id\InprocServer32"; $d = "$(Read-Key $p '')"; if (-not $d) { continue }
+        if ($d -match 'mscoree\.dll"?$') { $a = "$(Read-Key $p 'Assembly')"; if ($a) { $cb = "$(Read-Key $p 'CodeBase')"; $f = try { ([uri]$cb).LocalPath } catch { '' }; return @($(if ($f) { $f } else { 'net' }), ($a -split ',')[0]) } }
+        return @((Get-File $d), '')
+    }
+    @('', '')
+}
+function Get-Prog([string]$F, [string]$Else) { $i = Get-Info $F; foreach ($x in "$($i.ProductName)", "$($i.FileDescription)", $Else) { $x = ($x -replace '[\x00-\x1F]').Trim(); if ($x -and $x -notmatch '^Microsoft.{0,2} Windows.{0,2} Operating System$') { return $x } }; [IO.Path]::GetFileName($F) }
+function Add-Row([string]$Id, [string]$Title, [string]$Prog, [string]$File, [string]$In, $Regs) {
+    if (-not $rows.Contains($Id)) { $rows[$Id] = @{ Id = $Id; Title = $Title; Prog = $Prog; File = $File; In = @(); Regs = @() } }; $r = $rows[$Id]; if ($In -notin $r.In) { $r.In += $In }
+    foreach ($x in $Regs) { if (-not @($r.Regs | Where-Object { $_.Path -eq $x.Path }).Count) { $r.Regs += $x } }
+}
+function Get-BlockRegs([string]$Id, [string]$Text) { $n = 0; foreach ($b in $o.Blocked) { @{ Path = $b; Name = $Id; Text = $Text; Read = [bool]$n++ } } }   # the second list is only read and cleaned: one is enough to switch off
+$places = [ordered]@{ '*' = 'Files'; 'AllFilesystemObjects' = 'Files and folders'; 'Directory' = 'Folders'; 'Folder' = 'Folders'; 'Directory\Background' = 'Empty space'; 'DesktopBackground' = 'Desktop'; 'Drive' = 'Drives' }
+$never = '^(open|explore|find|runas|runasuser|print|printto|edit|properties|delete|cut|copy|paste|rename|opennew.*|openas|pinto.*|cmd|powershell|removeproperties|updateencryptionsettings.*|.*-bde(-elev)?|change-(passphrase|pin)|display|personalize|\.spotlight.*|wsl)$'
+foreach ($s in $places.Keys) { foreach ($c in $o.Classes) {
+    $std = @($o.Classes | ForEach-Object { "$(Read-Key "$_\$s\shell" '')" })   # the action of a double click stays
+    foreach ($n in @(Get-Subs "$c\$s\shell")) { try {
+        $p = "$c\$s\shell\$n"; if ($n -match $never -or $n -in $std) { continue }; $k = Open-Key $p; if (-not $k) { continue }
+        try { $v = @{}; foreach ($x in $k.GetValueNames()) { $v[$x] = "$($k.GetValue($x))" }; $own = try { $k.GetAccessControl('Owner').GetOwner([Security.Principal.SecurityIdentifier]).Value } catch { 'S-1-5-18' } } finally { $k.Close() }
+        if ($v.ContainsKey('ProgrammaticAccessOnly')) { continue }   # never in the menu
+        $cmd = "$(Read-Key "$p\command" '')"; $id = @("$(Read-Key "$p\command" 'DelegateExecute')", $v['ExplorerCommandHandler'] | Where-Object { $_ -match $guid })[0]; $f = if ($cmd) { Get-File $cmd } elseif ($id) { (Get-ClsidFile $id)[0] } else { '' }
+        if (-not $f -and $v['Icon']) { $f = Get-File $v['Icon'] }
+        if ((-not $f -or (Test-Own $f)) -and $own -match '^S-1-5-(18|80-.*)$') { continue }   # made by Windows itself, or nobody can tell
+        $t = foreach ($x in $v['MUIVerb'], $v[''], $n) { $x = ([HT.Menus]::Text("$x") -replace '\(&\w\)|&(?!&)' -replace '[\x00-\x1F]').Trim(); if ($x) { $x; break } }
+        Add-Row "v|$($n.ToLower())|$("$f".ToLower())" $t $(if ($f -and -not (Test-Own $f)) { Get-Prog $f $n } else { '' }) $f $places[$s] @{ Path = $p; Name = 'LegacyDisable'; Text = ''; Read = $false }
+    } catch { } }
+    foreach ($n in @(Get-Subs "$c\$s\shellex\ContextMenuHandlers")) { try {
+        $id = "$(Read-Key "$c\$s\shellex\ContextMenuHandlers\$n" '')".Trim(); if ($id -notmatch $guid) { $id = $n }; if ($id -notmatch $guid) { continue }; $id = "{$($id.Trim('{}').ToUpper())}"
+        $f, $net = Get-ClsidFile $id; if (-not $f -or (Test-Own $f)) { continue }; $t = if ($net) { $net } else { Get-Prog $f $n }
+        Add-Row "h|$id" $t $(if ($n -notmatch $guid -and $n -ne $t) { $n } else { '' }) $(if ($f -ne 'net') { $f } else { '' }) $places[$s] (Get-BlockRegs $id $t)
+    } catch { } }
+} }
+# apps from the Store and newer programs say in their manifest what they add to the short Windows 11 menu
+foreach ($c in $o.Classes) { foreach ($n in @(Get-Subs "$c\PackagedCom\Package")) { try {
+    $rp = "$($o.Packages)\$n"; $dir = "$(Read-Key $rp 'PackageRootFolder')"; if (-not $dir -or "$dir\".StartsWith("$env:windir\", 'OrdinalIgnoreCase') ) { continue }
+    $mf = @("$dir\AppxManifest.xml", "$env:ProgramFiles\WindowsApps\$n\AppxManifest.xml" | Where-Object { [IO.File]::Exists($_) })[0]; if (-not $mf) { continue }   # programs with their own installer (WinRAR) keep theirs in the second place
+    $raw = [IO.File]::ReadAllText($mf); if ($raw -notmatch 'windows\.fileExplorerContextMenus') { continue }; $x = New-Object Xml.XmlDocument; $x.XmlResolver = $null; $x.LoadXml($raw)
+    $name = "$(Read-Key $rp 'DisplayName')"; if ($name -like 'ms-resource:*') { $u = $name.Substring(12).TrimStart('/'); if ($u -notlike '*/*') { $u = "Resources/$u" }; $name = "@{$n`?ms-resource://$(($n -split '_')[0])/$u}" }; $name = [HT.Menus]::Text($name); if (-not $name) { $name = ($n -split '_')[0] }
+    foreach ($e in $x.SelectNodes("//*[local-name()='Extension'][@Category='windows.fileExplorerContextMenus']//*[local-name()='ItemType']")) {
+        $ty = $e.GetAttribute('Type'); $in = if ($places.Contains($ty)) { $places[$ty] } else { 'Some file types' }
+        foreach ($vb in $e.SelectNodes("*[local-name()='Verb']")) { $id = $vb.GetAttribute('Clsid'); if ($id -notmatch $guid) { continue }; $id = "{$($id.Trim('{}').ToUpper())}"; Add-Row "h|$id" $name $vb.GetAttribute('Id') '' $in (Get-BlockRegs $id $name) }
+    }
+} catch { } } }
+foreach ($r in $rows.Values) { $hit = @($r.Regs | Where-Object { $null -ne (Read-Key $_.Path $_.Name) }).Count; $r.Off = if ($r.Id -like 'h|*') { $hit -gt 0 } else { $hit -eq @($r.Regs).Count } }
+ConvertTo-Json @($rows.Values | Sort-Object { $_.Title }, { $_.Id }) -Depth 5 -Compress
+'@)
+. ([scriptblock]::Create($CtxFns))
+function Set-CtxValue($E, [bool]$There, $Value, $Kind, [switch]$Make) {   # the key of a program that is gone is not made again
+    $k = Open-Key $E.Path $true ([bool]$Make); if (-not $k) { if ($There) { throw 'This entry is no longer there. Click Refresh.' }; return }
+    try { if ($There) { $k.SetValue($E.Name, $Value, $Kind) } else { $k.DeleteValue($E.Name, $false) } } finally { $k.Close() }
+}
+function Set-Ctx($Row, [bool]$On) {   # what each value was before the first change is saved first; when a value is back to that, its backup goes
+    $b = Read-Backup; $todo = @()
+    foreach ($r in $Row.Regs) {
+        $k = Open-Key $r.Path; $was = $null; $kind = 'String'; if ($k) { try { $was = $k.GetValue($r.Name, $null, 'DoNotExpandEnvironmentNames'); if ($null -ne $was) { $kind = "$($k.GetValueKind($r.Name))" } } finally { $k.Close() } }
+        if (($null -eq $was) -eq $On -or (-not $On -and $r.Read)) { continue }; $id = "ctx|$($r.Path)|$($r.Name)"
+        if (-not $b.ContainsKey($id)) { $b[$id] = @([pscustomobject]@{ Path = $r.Path; Name = $r.Name; Existed = $null -ne $was; Value = $was; Kind = $kind }) }; $todo += @{ Id = $id; R = $r }
+    }
+    if (-not $todo) { return }; Save-Backup $b
+    foreach ($x in $todo) {
+        $e = $b[$x.Id][0]; if ($On) { Set-CtxValue $e $false } elseif ($e.Existed) { Set-CtxValue $e $true $e.Value $e.Kind -Make:($x.R.Name -ne 'LegacyDisable') } else { Set-CtxValue $e $true $x.R.Text 'String' -Make:($x.R.Name -ne 'LegacyDisable') }
+        if ([bool]$e.Existed -ne $On) { $b.Remove($x.Id) }
+    }
+    Save-Backup $b
+}
+function Undo-Ctx {   # how many could not be put back
+    $b = Read-Backup; $bad = 0; foreach ($id in @($b.Keys -like 'ctx|*')) { $e = $b[$id][0]; try { $now = Read-Key $e.Path $e.Name; if (($null -ne $now) -eq [bool]$e.Existed -and "$now" -eq "$($e.Value)") { $b.Remove($id); continue }; if ($e.Existed -and $e.Name -eq 'LegacyDisable' -and -not (Open-Key $e.Path)) { } else { Set-CtxValue $e ([bool]$e.Existed) $e.Value $e.Kind -Make:($e.Existed -and $e.Name -ne 'LegacyDisable') }; $b.Remove($id) } catch { $bad++ } }
+    Save-Backup $b; [HT.Menus]::Changed(); $bad
+}
+function Start-Ctx {
+    if ($ScreenshotDir) { Show-Ctx (ConvertTo-Json -Depth 5 @(@{ Title = 'Edit with Code Editor'; Prog = 'Code Editor'; File = 'C:\Program Files\Code Editor\editor.exe'; In = @('Files', 'Folders', 'Empty space'); Regs = @(); Off = $true }, @{ Title = 'File Packer'; Prog = 'PackerShellExt'; File = 'C:\Program Files\File Packer\packer.dll'; In = @('Files', 'Folders', 'Drives'); Regs = @(); Off = $false }, @{ Title = 'Graphics Control Panel'; Prog = ''; File = 'C:\Windows\System32\gfxmenu.dll'; In = @('Desktop'); Regs = @(); Off = $false })); return }
+    if ($script:CtxBusy) { return }; $script:CtxBusy = $true; $ui.CtxBusy.Visibility = 'Visible'; $ui.BtnCtxRefresh.IsEnabled = $false
+    Invoke-Bg $CtxWork @{ Classes = @('HKCU:\Software\Classes', 'HKLM:\SOFTWARE\Classes'); Blocked = $CtxBlocked; Packages = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages' } { param($out) $script:CtxBusy = $false; $ui.CtxBusy.Visibility = 'Collapsed'; $ui.BtnCtxRefresh.IsEnabled = $true; Show-Ctx $out }
+}
+function Show-Ctx([string]$Out) {
+    $ui.CtxList.Children.Clear(); $ui.CtxClassic.Visibility = if ($WinBuild -ge 22000) { 'Visible' } else { 'Collapsed' }; $ui.TxtCtx.Visibility = 'Visible'
+    try { $script:CtxRows = @($Out | ConvertFrom-Json -ErrorAction Stop | ForEach-Object { $_ }) } catch { $script:CtxRows = $null; $ui.TxtCtx.Text = 'The list could not be read. Click Refresh.'; return }
+    foreach ($r in $script:CtxRows) {
+        $sw = New-Switch $r (-not $r.Off) {
+            $r = $this.Tag; $on = [bool]$this.IsChecked
+            try { Set-Ctx $r $on; [HT.Menus]::Changed(); $r.Off = -not $on; Set-Status $(if ($on) { "$($r.Title): back in the menu." } else { "$($r.Title): off. If you still see it, restart File Explorer." }) }
+            catch { $this.IsChecked = -not $on; Set-Status "Windows did not allow this change: $($_.Exception.GetBaseException().Message)" $true; Start-Ctx }
+            Show-CtxCount }
+        [Windows.Automation.AutomationProperties]::SetName($sw, "$($r.Title)"); $d = @($r.Prog, $r.File | Where-Object { $_ -and $_ -ne $r.Title }) -join "  $([char]0xB7)  "
+        [void]$ui.CtxList.Children.Add((New-Card $r.Title $d @($r.In) $sw))
+    }
+    Show-CtxCount
+}
+function Show-CtxCount {
+    $n = @($script:CtxRows).Count; $off = @($script:CtxRows | Where-Object Off).Count; $ui.TxtCtx.Text = if ($n) { "$n entries from programs, $off switched off." } else { 'No program added an entry to the right-click menu.' }
+    $ui.BtnCtxUndo.Visibility = if (-not $ScreenshotDir -and @((Read-Backup).Keys -like 'ctx|*').Count) { 'Visible' } else { 'Collapsed' }
+}
+$ui.BtnCtxRefresh.Add_Click({ Start-Ctx }); $ui.BtnCtxClassic.Add_Click({ $ui.TxtSearch.Text = 'Classic right-click menu' })
+$ui.BtnCtxUndo.Add_Click({
+    if ((Show-Dialog 'Put the right-click menu back?' 'Every entry you switched here goes back to how it was before.' @('Put back', 'Cancel') 'question') -ne 'Put back') { return }
+    $bad = Undo-Ctx; if ($bad) { Set-Status "$bad entries could not be put back." $true } else { Set-Status 'The right-click menu is back to how it was. If an entry is still missing, restart File Explorer.' }; Start-Ctx })
+$ui.BtnCtxShell.Add_Click({
+    if ((Show-Dialog 'Restart File Explorer?' 'The taskbar goes away for a few seconds and open folder windows close. Your programs and games keep running.' @('Restart', 'Cancel') 'question') -ne 'Restart') { return }
+    $ui.BtnCtxShell.IsEnabled = $false; Invoke-Bg $FixWork @{ Id = 'explorer'; Hidden = ${function:Invoke-Hidden}.ToString() } { param($out) $ui.BtnCtxShell.IsEnabled = $true; Set-Status "$out" } })
+
 # ---------------------------------------------------------------- events
 $ui.BtnChangeKey.Add_Click({ [void](Request-License 'Enter a new key. If you cancel, your current key stays active.' 'Cancel') })
 $Pages = @{ NavUninst = 'PageUninst'; NavRecApps = 'PageRecApps'; NavMacro = 'PageMacro'; NavSpotify = 'PageSpotify'; NavAbout = 'PageAbout'; NavDash = 'PageDash'; NavPerf = 'PagePerf'; NavInput = 'PageInput'; NavNet = 'PageNet'; NavPriv = 'PagePriv'; NavWin = 'PageWin'
@@ -15866,20 +18161,26 @@ $Pages.NavCross = 'PageCross'; $Pages.NavAim = 'PageAim'; $Pages.NavAch = 'PageA
 $PageWords = @{ NavMon = 'graphics driver nvidia amd rollback go back older'; NavUninst = 'uninstall uninstaller remove delete program leftovers revo force registry'; NavTools = 'mp3 mp4 youtube tiktok video audio song music download downloader converter link yt-dlp tools'; NavRecApps = 'recommended apps best browser launcher steam epic discord vencord obs install programs software'; NavMacro = 'macro auto clicker autoclicker anti afk idle kick record play keys mouse'; NavSpotify = 'spotify music song play pause skip next shuffle'; NavAbout = 'about help guide what does every tool explain'; NavFixer = 'repair fix sfc dism bluetooth winsock network reset search start menu sound audio printer'; NavFpsTool = 'overlay fps counter presentmon frame test 1% lows frametime lag lagging stutter slow why bottleneck before after compare proof'; NavLib = 'games hub library launch play steam epic riot battle.net config settings file'; NavStorage = 'ssd hdd trim drive disk page file space wear'
     NavSec = 'defender antivirus firewall tpm secure boot exclusion'; NavGpu = 'gpu nvidia amd clocks overclock afterburner pcie power'; NavAudio = 'sound headset headphones volume mixer per app booster eq equalizer bass footsteps loud'
     NavSvc = 'services background'; NavHist = 'history undo log changes'; NavHwid = 'hwid serial number hardware id uuid mac address motherboard disk'; NavSpecs = 'larp specs spec names rename manufacturer maker model oem brand cpu processor gpu graphics card ssd drive task manager fake'; NavStretch = 'stretched stretch res resolution 4:3 1440x1080 black bars native scaling centered refresh rate'; NavOc = 'overclock oc xmp expo pbo undervolt power limit afterburner'; NavClean = 'junk temp cache space clear cache delete stuck locked file in use open in another program unlock'; NavTasks = 'process end task'; NavBench = 'benchmark score report card share'; NavStart = 'boot time startup speed'; NavKeys = 'key tester chatter keyboard'; NavDisplay = 'dead pixel test ufo ghosting motion'; NavColor = 'oled black deep contrast dark mode'; NavMouse = 'polling rate hz dpi acceleration sensitivity converter cm 360 valorant cs2 fortnite r6 siege marvel rivals'
-    NavNet = 'ping dns tcp wifi ethernet server region mac address changer spoof'; NavBoost = 'priority'; NavRec = 'recommended best settings'; NavSettings = 'theme color accent alerts setup code customize size scale background hex start page hide' }
+    NavNet = 'ping dns tcp wifi ethernet server region mac address changer spoof'; NavBoost = 'priority graphics card gpu preference integrated dedicated power throttling efficiency mode eco per program'; NavRec = 'recommended best settings'; NavSettings = 'theme color accent alerts setup code customize size scale background hex start page hide' }
+$Pages.NavDrivers = 'PageDrivers'; $PageWords.NavDrivers = 'driver drivers backup export restore save reinstall windows graphics network sound oem inf'
 $Pages.NavCrash = 'PageCrash'; $PageWords.NavCrash = 'crash blue screen bsod bugcheck freeze restart power off event log error report whea minidump'
 $PageWords.NavStorage += ' what is filling my drive biggest folders files treesize full'; $PageWords.NavAudio += ' microphone mic test record too quiet voice'
 $ui.NavCrash.Add_Checked({ if (-not $script:CrashShown) { $script:CrashShown = $true; Show-Crash } })
 $PageWords.NavCross = 'crosshair overlay reticle dot aim center share code'; $PageWords.NavAim = 'aim trainer reaction time test click speed targets accuracy mouse ms'
 $Pages.NavTime = 'PageTime'; $PageWords.NavTime = 'sleep timer shutdown shut down turn off pc later keep awake caffeine break reminder pause weekly recap playtime free games epic steam gog giveaway alert goal limit parental sleep'
-$PageWords.NavMon += ' temperature history graph heat days'; $PageWords.NavAudio += ' mute mic hotkey swap switch output device headset speakers'; $PageWords.NavDisplay += ' second monitor dim dimmer darken other screens'; $PageWords.NavSettings += ' language idioma espanol spanish portuguese portugues matrix theme rain'
-$Pages.NavRgb = 'PageRgb'; $PageWords.NavRgb = 'rgb lighting lights led color keyboard mouse headset openrgb dynamic lighting rainbow breathing wave'; $PageWords.NavProfiles = 'fortnite rainbow six siege r6 roblox fast flags fps limit unlock graphics settings per game competitive'
+$Pages.NavRoutines = 'PageRoutines'; $PageWords.NavRoutines = 'routine routines automation automatic automate rule rules when then trigger schedule scheduled idle battery charger hot temperature start close program dim mute plan'
+$PageWords.NavMon += ' temperature history graph heat days'; $PageWords.NavAudio += ' mute mic hotkey swap switch output device headset speakers'; $PageWords.NavDisplay += ' screen setup display profile save switch position main hdr second monitor dim dimmer darken other screens'; $PageWords.NavSettings += ' language idioma espanol spanish portuguese portugues matrix theme rain'
+$Pages.NavRgb = 'PageRgb'; $PageWords.NavRgb = 'rgb lighting lights led color keyboard mouse headset openrgb dynamic lighting rainbow breathing wave'; $PageWords.NavProfiles = 'fortnite overwatch marvel rivals gta v fivem rainbow six siege r6 roblox fast flags fps limit unlock graphics settings per game competitive'
 $Pages.NavTips = 'PageTips'; $PageWords.NavTips = 'tips tricks help advice how to more fps lower ping delay shortcuts upgrade ideas for your pc'
 $Pages.NavSaves = 'PageSaves'; $PageWords.NavSaves = 'game saves save backup restore progress savegame minecraft worlds cloud copy'
+$Pages.NavSess = 'PageSess'; $PageWords.NavSess = 'game sessions log history playtime hours played average fps 1% low temperature trend graph export csv'
+$Pages.NavSound = 'PageSound'; $PageWords.NavSound = 'soundboard sound board effects wav mp3 meme play hotkey discord voice chat virtual cable'
 $PageWords.NavSettings += ' menu layout sidebar pin rename icon font corners look preset simple mode'; $PageWords.NavLib += ' per game settings profile volume refresh rate colors'
 $PageWords.NavAch = 'achievements trophies xp level rank unlock streak share picture pc card specs discord'; $PageWords.NavMon += ' desktop widget gadget clock always on desktop'
-$Pages.NavFiles = 'PageFiles'; $PageWords.NavFiles = 'duplicate duplicates files same twice copies empty folders checksum sha256 sha-256 md5 sha1 hash verify download picture image photo convert converter shrink resize compress smaller jpg png webp heic'
-$Pages.NavToolbox = 'PageToolbox'; $PageWords.NavToolbox = 'toolbox color picker eyedropper hex rgb pixel always on top pin window transparent see-through borderless fullscreen windowed god mode reliability monitor battery report resource monitor steps recorder hidden windows tools memory test dxdiag cleartype'
+$Pages.NavFiles = 'PageFiles'; $PageWords.NavFiles = 'duplicate duplicates files same twice copies empty folders checksum sha256 sha-256 md5 sha1 hash verify download picture image photo convert converter shrink resize compress smaller jpg png webp heic bulk rename batch names numbers date replace shred secure delete erase overwrite wipe for good'
+$Pages.NavNetTools = 'PageNetTools'; $PageWords.NavNetTools = 'network tools wifi wi-fi analyzer scanner channel crowded signal router bandwidth usage per app program data lag download who is using firewall block unblock internet access server ip'
+$Pages.NavToolbox = 'PageToolbox'; $PageWords.NavToolbox = 'toolbox color picker eyedropper hex rgb pixel always on top pin window transparent see-through borderless fullscreen windowed god mode reliability monitor battery report resource monitor steps recorder hidden windows tools memory test dxdiag cleartype saved texts snippets clipboard history copy paste hotkey'
+$Pages.NavCtx = 'PageCtx'; $PageWords.NavCtx = 'right click right-click menu context menu entries shell extension explorer show more options classic clean remove'
 foreach ($n in $Pages.Keys) {
     $ui[$n].Add_Checked({
         if ($ui.TxtSearch.Text) { $ui.TxtSearch.Text = '' }   # leaving search puts the cards back
@@ -15895,13 +18196,14 @@ foreach ($n in $Pages.Keys) {
             $page.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, $slide)
         }
         if ($this.Name -eq 'NavSaves') { Show-SaveList; if (-not $ScreenshotDir) { Start-SaveWork 'scan' } }
+        if ($this.Name -eq 'NavRoutines') { Show-Routines }
         switch ($this.Name) {
-            'NavStart' { Show-Startup; Show-Boot } 'NavBoost' { Show-Boost } 'NavNet' { Show-Dns; Show-Mac; Show-Drops } 'NavDebloat' { Show-Debloat }
+            'NavStart' { Show-Startup; Show-Boot } 'NavBoost' { Show-Boost; Show-Progs } 'NavNet' { Show-Dns; Show-Mac; Show-Drops } 'NavNetTools' { Show-NetTools } 'NavDebloat' { Show-Debloat }
             'NavClean' { Show-AutoClean; Show-Disk; if (-not $script:CleanScanned) { $script:CleanScanned = $true; Start-Clean $true } } 'NavBench' { Show-Bench (Read-Bench) } 'NavTools' { Update-DlInstalled } 'NavRecApps' { Show-RecApps; Update-DlInstalled } 'NavUninst' { Show-Uninst } 'NavFans' { Show-Fans; Update-DlInstalled } 'NavSettings' { Show-Settings; Show-Customize } 'NavDisplay' { Show-Display } 'NavPad' { $PadTimer.Start() } 'NavApps' { Show-Apps } 'NavInput' { Show-Timer }
             'NavRgb' { if (-not $ScreenshotDir) { Show-Rgb } else { Show-RgbLook } } 'NavProfiles' { Show-Profiles } 'NavColor' { Show-Color } 'NavSpotify' { Update-Spotify; Show-SpOptions; $SpTimer.Start() } 'NavAbout' { Show-About } 'NavMacro' { Show-Macro; $MacroTimer.Start() } 'NavTasks' { $Tasks.Refresh(); Update-TaskStats; $TaskTimer.Start() }
             'NavAch' { Show-Ach } 'NavMon' { Show-TempHist; Show-Desk; if (-not $script:UpdChecked) { $script:UpdChecked = $true; Start-UpdateCheck } }
-            'NavRec' { Show-Rec } 'NavMouse' { Show-Mouse; Show-Sens } 'NavKeys' { Show-FilterKeys } 'NavPerf' { Show-Fps }
-            'NavTips' { Show-Tips } 'NavCross' { Show-Cross } 'NavAim' { Show-Aim } 'NavFiles' { Show-FindRoot; Show-Pic } 'NavToolbox' { Show-Eye; Show-Wins; Show-HiddenTools } 'NavTime' { Show-Time } 'NavDisplay' { Show-Dim }
+            'NavDrivers' { Show-Dbk } 'NavRec' { Show-Rec } 'NavMouse' { Show-Mouse; Show-Sens } 'NavKeys' { Show-FilterKeys } 'NavPerf' { Show-Fps }
+            'NavTips' { Show-Tips } 'NavSess' { Show-Sessions } 'NavSound' { Show-Sounds } 'NavCross' { Show-Cross } 'NavAim' { Show-Aim } 'NavFiles' { Show-FindRoot; Show-Pic; Show-Ren } 'NavToolbox' { Show-Snips; Show-Clips; Show-Eye; Show-Wins; Show-HiddenTools } 'NavCtx' { if (-not $script:CtxRows) { Start-Ctx } } 'NavTime' { Show-Time } 'NavDisplay' { Show-Dim; Show-ScreenSets }
             'NavGpu' { Show-Gpu } 'NavAudio' { Show-Audio; Show-Mixer; Show-Eq; Show-AudKeys } 'NavStorage' { if (-not $script:DiskShown) { $script:DiskShown = $true; Show-Storage } } 'NavSec' { if (-not $script:SecShown) { $script:SecShown = $true; Show-Security } }
             'NavLib' { if (-not $ScreenshotDir -and -not (Test-Path -LiteralPath $FoundFile)) { Start-LibScan -Deep } elseif ($null -eq $script:LibGames) { Start-LibScan } else { Show-Lib }; if (-not $script:CapsShown) { $script:CapsShown = $true; Start-CapScan } } 'NavFpsTool' { Show-FpsTool } 'NavHist' { Show-History } 'NavHwid' { if (-not $script:HwidItems) { Show-Hwid } } 'NavSpecs' { Show-Specs } 'NavStretch' { Show-Stretch } 'NavOc' { Show-Oc }
         }
@@ -16227,11 +18529,12 @@ $ui.BtnRestore.Add_Click({
 })
 $ui.BtnRevertAll.Add_Click({
     $b = Read-Backup
-    $set = @($Tweaks | Where-Object { $b.ContainsKey($_.Id) })
-    if (-not $set) { Set-Status 'Nothing to revert. No changes have been made by Hype Tweaks.'; return }
-    if ((Show-Dialog $AppName "Restore the original settings for $($set.Count) optimization$(if ($set.Count -ne 1) { 's' })?" @('Revert', 'Cancel') 'question') -ne 'Revert') { return }
+    $set = @($Tweaks | Where-Object { $b.ContainsKey($_.Id) }); $menu = @($b.Keys -like 'ctx|*').Count
+    if (-not $set -and -not $menu) { Set-Status 'Nothing to revert. No changes have been made by Hype Tweaks.'; return }
+    if ((Show-Dialog $AppName "Restore the original settings for $($set.Count) optimization$(if ($set.Count -ne 1) { 's' })?$(if ($menu) { ' Your changes to the right-click menu go back too.' })" @('Revert', 'Cancel') 'question') -ne 'Revert') { return }
     [array]::Reverse($set)   # the power plan itself goes back last, so old backups of its settings do not land in another plan
     $fail = @(); foreach ($t in $set) { try { Undo-Tweak $t } catch { $fail += $t.Title } }
+    if ($menu) { if (Undo-Ctx) { $fail += 'Right-Click Menu' }; $script:CtxRows = $null; if ($ui.NavCtx.IsChecked) { Start-Ctx } }
     Update-AllSwitches
     if ($fail) { Set-Status "Reverted with errors: $($fail -join ', ')" $true } else { Set-Status "Restored $($set.Count) optimization$(if ($set.Count -ne 1) { 's' }) to original. Restart to fully apply." }
 })
@@ -16329,9 +18632,9 @@ foreach ($id in $Fixes.Keys) {
         $script:FixTitle = $title = $Fixes[$this.Tag][0]
         foreach ($c in $ui.FixList.Children) { $c.FindName('Slot').Content.IsEnabled = $false }
         $ui.TxtFixOut.Text = "$title`r`nRunning... (you can keep using the app)"
-        Set-Status "Running fix: $title..."
+        Set-Status "Running fix: $title..."; $script:FixBusy = $true
         Invoke-Bg $FixWork @{ Id = $this.Tag; Hidden = ${function:Invoke-Hidden}.ToString() } {
-            param($out)
+            param($out); $script:FixBusy = $false
             foreach ($c in $ui.FixList.Children) { $c.FindName('Slot').Content.IsEnabled = $true }
             $ui.TxtFixOut.Text = "$script:FixTitle`r`n$('-' * 44)`r`n$out"
             Set-Status $(if ($out -like 'ERROR*') { "Fix failed: $out" } else { "Fix finished: $script:FixTitle" }) ($out -like 'ERROR*')
@@ -16428,7 +18731,7 @@ function Show-Trace([string]$Out) {
     $hops = @(Read-Trace $Out); if (-not $hops) { $ui.TxtTrace.Text = 'The trace got no answers. Check the address and your connection.'; return }
     $lag = Get-LagHop $hops; $max = [math]::Max(1, ($hops | Where-Object Ms | Measure-Object Ms -Maximum).Maximum)
     foreach ($x in $hops) {
-        $who = if ($x.N -eq 1) { 'Your router' } elseif ($x -eq $hops[-1]) { 'Destination' } elseif (Test-PrivateIp $x.Ip) { 'Your internet provider' } elseif (-not $x.Ip) { 'No answer (normal for some routers)' } else { 'Internet' }
+        $who = if ($x.N -eq 1) { 'Your router' } elseif (-not $x.Ip) { 'No answer (normal for some routers)' } elseif ($x -eq $hops[-1]) { 'Destination' } elseif (Test-PrivateIp $x.Ip) { 'Your internet provider' } else { 'Internet' }
         $isLag = $lag -and $x.N -eq $lag.N
         [void]$ui.TraceList.Children.Add([HT.Theme]::Parse(@"
 <Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Margin='0,2'>
@@ -16444,6 +18747,7 @@ function Show-Trace([string]$Out) {
         elseif ($lag.N -eq 1) { "Your own network adds the delay (+$($lag.Ms) ms at your router). Use a cable instead of Wi-Fi, move closer to the router, or restart it." }
         elseif ((Test-PrivateIp $lag.Ip) -or $lag.N -le 3) { "The delay starts at your internet provider (hop $($lag.N), $($lag.Ms) ms). Restart your modem; if it stays, contact your provider." }
         else { "The delay starts far away (hop $($lag.N), $($lag.Ms) ms), on the way to the server. Not something you can fix at home: try a closer server or region." }
+    if (-not $hops[-1].Ip) { $ui.TxtTrace.Text += ' The last stops do not answer, which is normal for game servers, so the end of the way is not measured.' }
 }
 $ui.BtnTrace.Add_Click({
     $t = $ui.TxtTraceHost.Text.Trim()
@@ -16451,6 +18755,395 @@ $ui.BtnTrace.Add_Click({
     $ui.BtnTrace.IsEnabled = $false; $ui.TraceBusy.Visibility = 'Visible'; $ui.TxtTrace.Text = "Tracing the route to $t (up to a minute)..."; $ui.TraceList.Children.Clear()
     Invoke-Bg $TraceWork @{ Target = $t; Hidden = ${function:Invoke-Hidden}.ToString() } { param($out) $ui.BtnTrace.IsEnabled = $true; $ui.TraceBusy.Visibility = 'Collapsed'; Show-Trace "$out" }
 })
+
+# ---------------------------------------------------------------- network tools page: usage per program, blocked programs, Wi-Fi analyzer
+$NetSrc = @'
+using System; using System.Collections.Generic; using System.Net; using System.Net.NetworkInformation; using System.Runtime.InteropServices; using System.Text; using System.Threading;
+namespace HT {
+// nearby Wi-Fi from wlanapi.dll: numbers, not text, so it works in every Windows language
+public static class Air {
+    [DllImport("wlanapi.dll")] static extern int WlanOpenHandle(uint v, IntPtr r, out uint got, out IntPtr h);
+    [DllImport("wlanapi.dll")] static extern int WlanCloseHandle(IntPtr h, IntPtr r);
+    [DllImport("wlanapi.dll")] static extern int WlanEnumInterfaces(IntPtr h, IntPtr r, out IntPtr list);
+    [DllImport("wlanapi.dll")] static extern int WlanScan(IntPtr h, ref Guid g, IntPtr ssid, IntPtr ie, IntPtr r);
+    [DllImport("wlanapi.dll")] static extern int WlanGetNetworkBssList(IntPtr h, ref Guid g, IntPtr ssid, int type, bool sec, IntPtr r, out IntPtr list);
+    [DllImport("wlanapi.dll")] static extern int WlanQueryInterface(IntPtr h, ref Guid g, int op, IntPtr r, out int size, out IntPtr data, IntPtr type);
+    [DllImport("wlanapi.dll")] static extern void WlanFreeMemory(IntPtr p);
+    public class Net { public string Ssid = "", Mac = "", Sec = "", Band = ""; public int Dbm, Ch, Low, High, Mhz = 20, Busy = -1; public bool Mine; }
+    public static int Code;   // 0 = fine, -1 = no Wi-Fi adapter, else the Windows error
+    public static List<Net> Scan() {
+        var all = new Dictionary<string, Net>(); Code = -1; IntPtr h, list = IntPtr.Zero; uint got;
+        try { Code = WlanOpenHandle(2, IntPtr.Zero, out got, out h); } catch (DllNotFoundException) { return new List<Net>(); }   // Windows Server without Wi-Fi
+        if (Code != 0) return new List<Net>();
+        try {
+            Code = WlanEnumInterfaces(h, IntPtr.Zero, out list); if (Code != 0) return new List<Net>();
+            int n = Marshal.ReadInt32(list); if (n == 0) { Code = -1; return new List<Net>(); }
+            bool asked = false; var ids = new Guid[n]; for (int i = 0; i < n; i++) { ids[i] = (Guid)Marshal.PtrToStructure(new IntPtr(list.ToInt64() + 8 + i * 532), typeof(Guid)); int e = WlanScan(h, ref ids[i], IntPtr.Zero, IntPtr.Zero, IntPtr.Zero); if (e != 0) Code = e; else asked = true; }
+            if (Code == 5 || !asked) return new List<Net>();
+            Thread.Sleep(4200);   // drivers have 4 seconds to finish a scan
+            for (int i = 0; i < n; i++) {
+                string mine = ""; int size; IntPtr p; if (WlanQueryInterface(h, ref ids[i], 7, IntPtr.Zero, out size, out p, IntPtr.Zero) == 0) { if (size >= 566) { var m = new byte[6]; Marshal.Copy(new IntPtr(p.ToInt64() + 560), m, 0, 6); mine = BitConverter.ToString(m); } WlanFreeMemory(p); }
+                int e = WlanGetNetworkBssList(h, ref ids[i], IntPtr.Zero, 3, false, IntPtr.Zero, out p); if (e != 0) { if (Code == 0) Code = e; continue; }
+                var b = new byte[Marshal.ReadInt32(p)]; Marshal.Copy(p, b, 0, b.Length); WlanFreeMemory(p);
+                foreach (var x in Parse(b, mine)) { Net o; if (!all.TryGetValue(x.Mac, out o) || (x.Mine && !o.Mine) || (x.Mine == o.Mine && x.Dbm > o.Dbm)) all[x.Mac] = x; }
+            }
+            if (all.Count > 0) Code = 0;   // one of two adapters may be off
+            return new List<Net>(all.Values);
+        } finally { if (list != IntPtr.Zero) WlanFreeMemory(list); WlanCloseHandle(h, IntPtr.Zero); }
+    }
+    public static List<Net> Parse(byte[] b, string mine) {   // WLAN_BSS_LIST: a count, then entries of 360 bytes that point to what the router announced
+        var r = new List<Net>(); if (b.Length < 8) return r; int n = BitConverter.ToInt32(b, 4);
+        for (int i = 0; i < n && 8 + (i + 1) * 360 <= b.Length; i++) {
+            int o = 8 + i * 360, mhz = BitConverter.ToInt32(b, o + 92) / 1000; var x = new Net { Mac = BitConverter.ToString(b, o + 40, 6), Dbm = BitConverter.ToInt32(b, o + 56) };
+            int len = Math.Min(32, Math.Max(0, BitConverter.ToInt32(b, o))); x.Ssid = Encoding.UTF8.GetString(b, o + 4, len).Trim('\0'); x.Mine = x.Mac == mine;
+            if (mhz == 2484) { x.Band = "2.4"; x.Ch = 14; } else if (mhz >= 2412 && mhz < 2484) { x.Band = "2.4"; x.Ch = (mhz - 2407) / 5; } else if (mhz >= 5160 && mhz <= 5895) { x.Band = "5"; x.Ch = (mhz - 5000) / 5; } else if (mhz >= 5955 && mhz <= 7115) { x.Band = "6"; x.Ch = (mhz - 5950) / 5; } else continue;
+            long io = o + (long)BitConverter.ToUInt32(b, o + 352), isz = BitConverter.ToUInt32(b, o + 356); if (io + isz > b.Length) { io = 0; isz = 0; }
+            Says(x, b, (int)io, (int)isz, (b[o + 88] & 0x10) != 0); r.Add(x);
+        }
+        return r;
+    }
+    static void Says(Net x, byte[] b, int at, int size, bool locked) {   // information elements: id, length, data
+        int mid = x.Ch; bool wpa = false; string rsn = null; int end = at + size;
+        for (int i = at; i + 2 <= end; ) {
+            int id = b[i], n = b[i + 1], d = i + 2; i = d + n; if (i > end) break;
+            if (id == 11 && n >= 5) x.Busy = b[d + 2] * 100 / 255;
+            else if (id == 48) rsn = Rsn(b, d, n);
+            else if (id == 221 && n >= 4 && b[d] == 0 && b[d + 1] == 0x50 && b[d + 2] == 0xF2 && b[d + 3] == 1) wpa = true;
+            else if (id == 61 && n >= 2 && x.Mhz == 20) { int s = b[d + 1] & 3; if (s == 1 || s == 3) { x.Mhz = 40; mid = x.Ch + (s == 1 ? 2 : -2); } }
+            else if (id == 192 && n >= 3 && b[d] >= 1 && b[d] <= 3 && b[d + 1] > 0 && x.Band == "5") { bool w = b[d] == 2 || (b[d + 2] > 0 && Math.Abs(b[d + 2] - b[d + 1]) == 8); x.Mhz = w ? 160 : 80; mid = w && b[d] != 2 ? b[d + 2] : b[d + 1]; }
+            else if (id == 255 && n >= 7 && b[d] == 36 && x.Band == "6") {
+                int f = b[d + 1] | b[d + 2] << 8 | b[d + 3] << 16, k = d + 7 + ((f & 0x4000) != 0 ? 3 : 0) + ((f & 0x8000) != 0 ? 1 : 0);
+                if ((f & 0x20000) != 0 && k + 5 <= d + n) { int w = b[k + 1] & 3; x.Mhz = 20 << w; mid = w == 3 && b[k + 3] > 0 ? b[k + 3] : b[k + 2]; }
+            }
+        }
+        int half = x.Mhz / 10 - 2; x.Low = mid - half; x.High = mid + half; if (x.Ch < x.Low || x.Ch > x.High) { x.Low = x.High = x.Ch; x.Mhz = 20; }   // a router that announces nonsense
+        x.Sec = rsn != null ? rsn : wpa ? "WPA (old)" : locked ? "WEP (not safe)" : "Open";
+    }
+    static string Rsn(byte[] b, int d, int n) {
+        int k = d + 6, end = d + n; bool psk = false, sae = false, ent = false, top = false, owe = false; if (k + 2 > end) return "WPA2"; k += 2 + 4 * BitConverter.ToUInt16(b, k); if (k + 2 > end) return "WPA2";
+        int c = BitConverter.ToUInt16(b, k); k += 2; for (; c > 0 && k + 4 <= end; c--, k += 4) { int t = b[k + 3]; if (t == 2 || t == 4 || t == 6) psk = true; else if (t == 8 || t == 9 || t == 24 || t == 25) sae = true; else if (t == 18) owe = true; else if (t == 12 || t == 13) top = true; else ent = true; }
+        return sae ? (psk ? "WPA2 / WPA3" : "WPA3") : psk ? "WPA2" : owe ? "Open, encrypted" : top ? "WPA3 (company)" : ent ? "WPA2 (company)" : "WPA2";
+    }
+}
+// bytes per program from Microsoft-Windows-Kernel-Network, the event source Windows itself offers for this (TCP and UDP). Needs admin rights
+public static class NetWatch {
+    delegate void OnEvent(IntPtr rec);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern int StartTraceW(out ulong s, string name, IntPtr p);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern int ControlTraceW(ulong s, string name, IntPtr p, uint code);
+    [DllImport("advapi32.dll")] static extern int EnableTraceEx2(ulong s, ref Guid g, uint code, byte level, ulong any, ulong all, uint wait, IntPtr p);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern ulong OpenTraceW(IntPtr log);
+    [DllImport("advapi32.dll")] static extern int ProcessTrace(ref ulong h, uint n, IntPtr a, IntPtr b);
+    [DllImport("advapi32.dll")] static extern int CloseTrace(ulong h);
+    public class Row { public uint Pid; public long Down, Up; public string Peer = ""; }
+    struct Key : IEquatable<Key> { public uint Pid; public ulong Hi, Lo; public ushort Port; public bool Udp;
+        public bool Equals(Key k) { return Pid == k.Pid && Lo == k.Lo && Hi == k.Hi && Port == k.Port && Udp == k.Udp; } public override bool Equals(object o) { return o is Key && Equals((Key)o); }
+        public override int GetHashCode() { return (int)Pid * 397 ^ Lo.GetHashCode() ^ Hi.GetHashCode() ^ Port; } }
+    const string Name = "HypeTweaks-NetWatch"; static readonly object gate = new object(), sums = new object(); static bool on; static ulong trace; static readonly OnEvent call = Hear;   // kept: Windows calls it from outside
+    static Dictionary<uint, Row> rows = new Dictionary<uint, Row>(); static Dictionary<Key, long> peers = new Dictionary<Key, long>(); static HashSet<KeyValuePair<ulong, ulong>> own = new HashSet<KeyValuePair<ulong, ulong>>(); static DateTime ownAt;
+    static IntPtr Props() {   // EVENT_TRACE_PROPERTIES (64-bit) with room for the name
+        int size = 120 + 2 * 128; IntPtr p = Marshal.AllocHGlobal(size); for (int i = 0; i < size; i += 4) Marshal.WriteInt32(p, i, 0);
+        Marshal.WriteInt32(p, 0, size); Marshal.WriteInt32(p, 40, 1); Marshal.WriteInt32(p, 44, 0x20000); Marshal.WriteInt32(p, 48, 64); Marshal.WriteInt32(p, 52, 8); Marshal.WriteInt32(p, 56, 64); Marshal.WriteInt32(p, 64, 0x100); Marshal.WriteInt32(p, 68, 1); Marshal.WriteInt32(p, 116, 120); return p;
+    }
+    static void End() { IntPtr p = Props(); try { ControlTraceW(0, Name, p, 1); } finally { Marshal.FreeHGlobal(p); } }
+    public static int Start() {   // 0 = running, else the Windows error
+        lock (gate) {
+            if (on) return 0; if (IntPtr.Size != 8) return -1; End();   // left over when the app was killed
+            IntPtr p = Props(); ulong s; int e; try { e = StartTraceW(out s, Name, p); } finally { Marshal.FreeHGlobal(p); } if (e != 0) return e;
+            var g = new Guid("7dd42a49-5329-4832-8dfd-43d979153a88"); e = EnableTraceEx2(s, ref g, 1, 5, 0x30, 0, 0, IntPtr.Zero); if (e != 0) { End(); return e; }
+            ReadOwn(); Take(); trace = Open(Name, null); if (trace == ulong.MaxValue) { e = Marshal.GetLastWin32Error(); End(); return e == 0 ? -2 : e; }
+            var t = new Thread(() => { ulong h = trace; ProcessTrace(ref h, 1, IntPtr.Zero, IntPtr.Zero); CloseTrace(h); }); t.IsBackground = true; t.Start(); on = true; return 0;
+        }
+    }
+    public static void Stop() { lock (gate) { if (!on) return; on = false; End(); } }   // ProcessTrace returns once the session is gone
+    static ulong Open(string live, string file) {   // EVENT_TRACE_LOGFILEW (64-bit)
+        IntPtr l = Marshal.AllocHGlobal(448), n = Marshal.StringToHGlobalUni(live != null ? live : file);
+        try { for (int i = 0; i < 448; i += 4) Marshal.WriteInt32(l, i, 0); Marshal.WriteIntPtr(l, live != null ? 8 : 0, n); Marshal.WriteInt32(l, 28, 0x10000000 | (live != null ? 0x100 : 0)); Marshal.WriteIntPtr(l, 424, Marshal.GetFunctionPointerForDelegate(call)); return OpenTraceW(l); }
+        finally { Marshal.FreeHGlobal(l); Marshal.FreeHGlobal(n); }
+    }
+    static void Hear(IntPtr r) { try { Count(Marshal.ReadInt16(r, 40), Marshal.ReadIntPtr(r, 96), (ushort)Marshal.ReadInt16(r, 86)); } catch (Exception) { } }   // EVENT_RECORD: id, data, length
+    public static void Feed(int id, byte[] d) { var h = GCHandle.Alloc(d, GCHandleType.Pinned); try { Count(id, h.AddrOfPinnedObject(), d.Length); } finally { h.Free(); } }
+    static void Count(int id, IntPtr d, int n) {
+        bool udp = id == 42 || id == 43 || id == 58 || id == 59, six = id == 26 || id == 27 || id == 58 || id == 59; if (!udp && !six && id != 10 && id != 11) return; if (n < (six ? 44 : 20)) return;
+        uint pid = (uint)Marshal.ReadInt32(d), size = (uint)Marshal.ReadInt32(d, 4); ulong ah = 0, al, bh = 0, bl;
+        if (six) { ah = (ulong)Marshal.ReadInt64(d, 8); al = (ulong)Marshal.ReadInt64(d, 16); bh = (ulong)Marshal.ReadInt64(d, 24); bl = (ulong)Marshal.ReadInt64(d, 32); } else { al = (uint)Marshal.ReadInt32(d, 8); bl = (uint)Marshal.ReadInt32(d, 12); }
+        int ports = six ? 40 : 16; bool aMine = Mine(ah, al), bMine = Mine(bh, bl); if (aMine && bMine) return;   // from this PC to this PC
+        var k = new Key { Pid = pid, Udp = udp, Hi = aMine ? bh : ah, Lo = aMine ? bl : al, Port = (ushort)IPAddress.NetworkToHostOrder(Marshal.ReadInt16(d, aMine ? ports + 2 : ports)) };
+        lock (sums) {
+            Row r; if (!rows.TryGetValue(pid, out r)) rows[pid] = r = new Row { Pid = pid }; bool sent = id == 10 || id == 26 || id == 42 || id == 58; if (sent) r.Up += size; else r.Down += size;
+            long was; if (peers.TryGetValue(k, out was)) peers[k] = was + size; else if (peers.Count < 5000) peers[k] = size;
+        }
+    }
+    static bool Mine(ulong hi, ulong lo) { if (hi == 0 && ((lo <= 0xFFFFFFFF && (lo & 0xFF) == 127) || lo == 0 || lo == 0x0100000000000000)) return true; return own.Contains(new KeyValuePair<ulong, ulong>(hi, lo)); }
+    public static void SetOwn(IEnumerable<IPAddress> list) { var s = new HashSet<KeyValuePair<ulong, ulong>>(); foreach (var a in list) { var b = a.GetAddressBytes(); s.Add(b.Length == 4 ? new KeyValuePair<ulong, ulong>(0, BitConverter.ToUInt32(b, 0)) : new KeyValuePair<ulong, ulong>(BitConverter.ToUInt64(b, 0), BitConverter.ToUInt64(b, 8))); } own = s; ownAt = DateTime.UtcNow; }
+    public static void ReadOwn() { if ((DateTime.UtcNow - ownAt).TotalSeconds < 10) return; var l = new List<IPAddress>(); foreach (var n in NetworkInterface.GetAllNetworkInterfaces()) try { foreach (var u in n.GetIPProperties().UnicastAddresses) l.Add(u.Address); } catch (NetworkInformationException) { } SetOwn(l); }
+    static string Text(Key k) { return (k.Hi == 0 && k.Lo <= uint.MaxValue ? new IPAddress((long)k.Lo) : new IPAddress(Join(k.Hi, k.Lo))).ToString(); }
+    static byte[] Join(ulong a, ulong b) { var r = new byte[16]; BitConverter.GetBytes(a).CopyTo(r, 0); BitConverter.GetBytes(b).CopyTo(r, 8); return r; }
+    public static Row[] Take() {   // what came in since the last call
+        Dictionary<uint, Row> r; Dictionary<Key, long> p; lock (sums) { r = rows; p = peers; rows = new Dictionary<uint, Row>(); peers = new Dictionary<Key, long>(); }
+        var best = new Dictionary<uint, long>();
+        foreach (var x in p) {   // games talk UDP: such a server wins over a web server, even one that sends more
+            byte f = (byte)(x.Key.Lo & 0xFF); if (x.Key.Port == 53 || (x.Key.Hi == 0 ? f >= 224 : (x.Key.Hi & 0xFF) == 0xFF)) continue; long v = x.Value; if (x.Key.Udp && x.Key.Port != 443 && v >= 1000) v += 1L << 50;
+            long b; Row o; if ((!best.TryGetValue(x.Key.Pid, out b) || v > b) && r.TryGetValue(x.Key.Pid, out o)) { best[x.Key.Pid] = v; o.Peer = Text(x.Key); }
+        }
+        var a = new Row[r.Count]; r.Values.CopyTo(a, 0); return a;
+    }
+}
+}
+'@
+$NetLoad = { param($o) if (-not ('HT.NetWatch' -as [type])) { Add-Type -TypeDefinition $o.Src -ErrorAction Stop } }   # compiled when the page is first used, so the app does not start slower
+
+# usage per program
+$Use = @{ On = $false; Rows = @{}; Svc = @{}; SvcAt = [datetime]::MinValue; At = $null }
+$UseWork = { param($o) . ([scriptblock]::Create($o.Load)) $o; [HT.NetWatch]::Start() }
+$SvcWork = { $m = @{}; foreach ($s in @(Get-CimInstance Win32_Service -Filter 'ProcessId <> 0' -ErrorAction SilentlyContinue)) { $k = "$($s.ProcessId)"; $m[$k] = @($m[$k] | Where-Object { $_ }) + "$($s.DisplayName)" }; ConvertTo-Json $m -Compress }
+function Format-Rate([double]$BitsPerSec) { if ($BitsPerSec -ge 1e6) { '{0:N1} Mbps' -f ($BitsPerSec / 1e6) } elseif ($BitsPerSec -ge 500) { '{0:N0} kbps' -f ($BitsPerSec / 1e3) } else { '0 kbps' } }
+function Start-Use {
+    if ($Use.On -or $Use.Starting -or $SelfTest -or $ScreenshotDir) { return }
+    $Use.Starting = $true; $ui.TxtUse.Text = 'Listening...'
+    Invoke-Bg $UseWork @{ Src = $NetSrc; Load = "$NetLoad" } { param($out)
+        $Use.Starting = $false; $Use.On = "$out".Trim() -eq '0'; $Use.At = [datetime]::UtcNow
+        if (-not $Use.On) { $ui.TxtUse.Text = if ("$out" -match '^\s*5\s*$') { 'Windows did not allow it. Start Hype Tweaks as administrator.' } else { "Windows could not count the traffic ($("$out".Trim()))." } }
+        elseif (-not (Test-UsePage)) { $Use.Was = $true; Stop-Use } }
+}
+function Stop-Use { if ($Use.On) { $Use.On = $false; [HT.NetWatch]::Stop() } }
+function Test-UsePage { $ui.PageNetTools.IsVisible -and $Window.WindowState -ne 'Minimized' }
+function Update-SvcNames {   # which services a svchost.exe runs
+    if (([datetime]::UtcNow - $Use.SvcAt).TotalSeconds -lt 20) { return }; $Use.SvcAt = [datetime]::UtcNow
+    Invoke-Bg $SvcWork $null { param($out) $j = try { $out | ConvertFrom-Json } catch { $null }; if ($j) { $m = @{}; foreach ($x in $j.PSObject.Properties) { $m[$x.Name] = @($x.Value) }; $Use.Svc = $m } }
+}
+function Get-UseName([string]$Path, [uint32]$ProcId) {   # name, small text
+    if (-not $Path) { return $(if ($ProcId -eq 4) { @('Windows', 'File sharing, VPN and drivers') } else { @('Closed or protected program', "PID $ProcId") }) }
+    $f = [IO.Path]::GetFileName($Path)
+    if ($f -eq 'svchost.exe') { $s = @($Use.Svc["$ProcId"] | Where-Object { $_ }); return @($(if ($s) { $s[0..([math]::Min(2, $s.Count - 1))] -join ', ' } else { 'Windows service' }), 'Part of Windows') }
+    $d = try { "$([Diagnostics.FileVersionInfo]::GetVersionInfo($Path).FileDescription)".Trim() } catch { '' }
+    @($(if ($d) { $d } else { $f }), $f)
+}
+function Add-Use($Got, [double]$Secs) {   # adds what came in to the rows; the shown speed is smoothed a little so the list stays calm
+    $new = @{}
+    foreach ($g in $Got) {
+        $k = if (-not $g.Path) { if ($g.Pid -eq 4) { '4' } else { '?' } } elseif ($g.Path -like '*\svchost.exe') { "$($g.Path)|$($g.Pid)" } else { $g.Path }
+        if (-not $new[$k]) { $new[$k] = @{ Down = 0.0; Up = 0.0; Path = $g.Path; Pid = $g.Pid } }
+        $new[$k].Down += $g.Down; $new[$k].Up += $g.Up; if ($g.Peer -and -not (Test-PrivateIp $g.Peer)) { $new[$k].Peer = $g.Peer }
+    }
+    foreach ($k in $new.Keys) { if (-not $Use.Rows[$k]) { $Use.Rows[$k] = @{ Key = $k; Path = $new[$k].Path; Pid = $new[$k].Pid; Down = 0.0; Up = 0.0; Total = 0.0 } } }
+    foreach ($r in $Use.Rows.Values) {
+        $n = $new[$r.Key]; $d = if ($n) { 8 * $n.Down / $Secs } else { 0 }; $u = if ($n) { 8 * $n.Up / $Secs } else { 0 }
+        $r.Down = 0.5 * $r.Down + 0.5 * $d; $r.Up = 0.5 * $r.Up + 0.5 * $u; if ($n) { $r.Total += $n.Down + $n.Up; if ($n.Peer) { $r.Peer = $n.Peer } }
+    }
+}
+function New-UseRow($R) {
+    $g = [HT.Theme]::Parse("<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Margin='0,5'><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width='92'/><ColumnDefinition Width='92'/><ColumnDefinition Width='76'/><ColumnDefinition Width='150'/></Grid.ColumnDefinitions>
+ <StackPanel Margin='0,0,12,0' VerticalAlignment='Center'><TextBlock x:Name='N' Foreground='#F2F4F8' TextTrimming='CharacterEllipsis'/><TextBlock x:Name='F' FontSize='11.5' Foreground='#8E8E96' TextTrimming='CharacterEllipsis'/></StackPanel>
+ <TextBlock x:Name='D' Grid.Column='1' Foreground='#E8EAF0' VerticalAlignment='Center' HorizontalAlignment='Right'/><TextBlock x:Name='U' Grid.Column='2' Foreground='#E8EAF0' VerticalAlignment='Center' HorizontalAlignment='Right'/><TextBlock x:Name='T' Grid.Column='3' Foreground='#8E8E96' VerticalAlignment='Center' HorizontalAlignment='Right'/>
+ <StackPanel x:Name='B' Grid.Column='4' Orientation='Horizontal' HorizontalAlignment='Right' VerticalAlignment='Center'/></Grid>")
+    $R.Ui = @{ Grid = $g }; foreach ($n in 'N', 'F', 'D', 'U', 'T', 'B') { $R.Ui[$n] = $g.FindName($n) }
+    $t = New-Object Windows.Controls.Button -Property @{ Content = 'Trace'; Tag = $R; Style = $Window.FindResource('Ghost'); Padding = '10,4'; Margin = '0,0,6,0'; ToolTip = 'Finds where the lag starts on the way to the server this program talks to most' }
+    $t.Add_Click({ if ($this.Tag.Peer) { Start-TraceTo $this.Tag.Peer } })
+    $b = New-Object Windows.Controls.Button -Property @{ Content = 'Block'; Tag = $R; Style = $Window.FindResource('Ghost'); Padding = '10,4'; Margin = '0' }
+    $b.Add_Click({ Add-Block $this.Tag.Path })
+    if (Test-BlockPath $R.Path) { $b.Visibility = 'Collapsed' }
+    $R.Ui.Trace = $t; $R.Ui.Block = $b; [void]$R.Ui.B.Children.Add($t); [void]$R.Ui.B.Children.Add($b)
+}
+function Show-Use {
+    $now = @($Use.Rows.Values | Sort-Object { -[math]::Round(($_.Down + $_.Up) / 1e5) }, { -$_.Total })
+    $sum = ($now | ForEach-Object { $_.Down } | Measure-Object -Sum).Sum; $up = ($now | ForEach-Object { $_.Up } | Measure-Object -Sum).Sum
+    $top = @($now | Select-Object -First 12)
+    foreach ($r in $top) {
+        if (-not $r.Ui) { New-UseRow $r }; $n = if ($r.Name) { $r.Name, $r.File } else { $x = @(Get-UseName $r.Path $r.Pid); if ($r.Path -and $r.Path -notlike '*\svchost.exe') { $r.Name, $r.File = $x }; $x }   # kept: reading the file every 2 s could wait for a sleeping drive
+        $u = $r.Ui; $u.N.Text = $n[0]; $u.F.Text = $n[1]; $u.N.ToolTip = $(if ($r.Path) { $r.Path }); $u.D.Text = "$([char]0x2193) $(Format-Rate $r.Down)"; $u.U.Text = "$([char]0x2191) $(Format-Rate $r.Up)"; $u.T.Text = Format-Size $r.Total
+        $u.Trace.Visibility = if ($r.Peer) { 'Visible' } else { 'Collapsed' }
+        foreach ($b in 'Trace', 'Block') { [Windows.Automation.AutomationProperties]::SetName($u[$b], "$([HT.Live]::Of("$($u[$b].Content)")): $($n[0])") }
+    }
+    $big = $top | Select-Object -First 1
+    $ui.TxtUse.Text = if (-not $top) { 'Nothing uses the internet right now.' } else { "All programs: $(Format-Rate $sum) down, $(Format-Rate $up) up.$(if ($big.Down + $big.Up -ge 5e6) { " Uses the most: $($big.Ui.N.Text). If your game lags, pause that first." })" }
+    $want = @($top | ForEach-Object { $_.Ui.Grid }); $have = @($ui.UseList.Children)
+    $busy = $have.Count -and ($ui.UseList.IsMouseOver -or $ui.UseList.IsKeyboardFocusWithin)   # rows never move away from under the mouse
+    if ($busy) { foreach ($g in $want) { if ($have -notcontains $g -and $ui.UseList.Children.Count -lt 12) { [void]$ui.UseList.Children.Add($g) } } }
+    elseif (($want | ForEach-Object { $_.GetHashCode() }) -join ',' -ne (($have | ForEach-Object { $_.GetHashCode() }) -join ',')) { $ui.UseList.Children.Clear(); foreach ($g in $want) { [void]$ui.UseList.Children.Add($g) } }
+}
+$UseTimer = New-Object Windows.Threading.DispatcherTimer; $UseTimer.Interval = [TimeSpan]::FromSeconds(2)
+$UseTimer.Add_Tick({
+    if (-not (Test-UsePage)) { Stop-Use; return }
+    if (-not $Use.On) { if ($Use.Was) { $Use.Was = $false; Start-Use }; return }
+    $Use.Was = $true; $n = [datetime]::UtcNow; $s = [math]::Max(0.5, ($n - $Use.At).TotalSeconds); $Use.At = $n
+    [HT.NetWatch]::ReadOwn(); $got = @([HT.NetWatch]::Take() | ForEach-Object { [pscustomobject]@{ Pid = $_.Pid; Path = [HT.Wins]::PathOf($_.Pid); Down = $_.Down; Up = $_.Up; Peer = $_.Peer } })
+    if (@($got | Where-Object { $_.Path -like '*\svchost.exe' -and -not $Use.Svc["$($_.Pid)"] })) { Update-SvcNames }
+    Add-Use $got $s; Show-Use
+})
+$ui.PageNetTools.Add_IsVisibleChanged({ if ($SelfTest -or $ScreenshotDir) { return }; if ($ui.PageNetTools.IsVisible) { $Use.Rows = @{}; $ui.UseList.Children.Clear(); Start-Use; $UseTimer.Start() } else { $UseTimer.Stop(); Stop-Use } })
+$Window.Add_Closed({ Stop-Use })   # shortcut: a killed app leaves the empty Windows trace session until the page opens again or the PC restarts
+function Start-TraceTo([string]$Ip) {
+    if (-not $ui.BtnTrace.IsEnabled) { Set-Status 'A trace is already running. Wait until it is done.' $true; return }
+    $ui.TxtTraceHost.Text = $Ip; $ui.NavNet.IsChecked = $true; [void]$Window.Dispatcher.BeginInvoke([Action]{ $ui.TraceList.Parent.BringIntoView() }, [Windows.Threading.DispatcherPriority]::Background)
+    $ui.BtnTrace.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Button]::ClickEvent)))
+}
+$ui.BtnTraceGame.Add_Click({ $ui.NavNetTools.IsChecked = $true; Set-Status 'Start your game and join a match. Then come back here and click Trace next to it.' })
+
+# blocked programs: two Windows Firewall rules per program (out and in), found again by their group, so nothing else is ever touched and undo needs no backup
+$FwGroup = 'Hype Tweaks'
+$FwWork = {
+    param($o)
+    $r = @{ Ok = $true; Msg = ''; On = $true; Policy = $false; Rows = @() }
+    try {
+        $p = if ($o.Fake) { $o.Fake } else { New-Object -ComObject HNetCfg.FwPolicy2 -ErrorAction Stop }
+        $mine = { @($p.Rules | Where-Object { $_.Grouping -eq $o.Group -and $_.ApplicationName }) }
+        $live = { param($l, $path, $dir) @($l | Where-Object { $_.ApplicationName -eq $path -and $_.Direction -eq $dir -and $_.Enabled -and $_.Action -eq 0 }).Count -gt 0 }
+        $drop = { param($path) foreach ($x in @(& $mine | Where-Object { $_.ApplicationName -eq $path })) {
+                if (@($p.Rules | Where-Object { $_.Name -eq $x.Name -and $_.Grouping -ne $o.Group }).Count) { throw 'Another rule in Windows Firewall has the same name.' }   # Windows removes by name only
+                $p.Rules.Remove($x.Name) } }
+        if ($o.Op -eq 'block') {
+            $sha = [Security.Cryptography.SHA256]::Create(); $id = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($o.Path.ToLowerInvariant()))[0..7] | ForEach-Object { $_.ToString('x2') })
+            & $drop $o.Path   # half a block, or one switched off in Windows
+            try {
+                foreach ($d in 2, 1) {
+                    $n = if ($o.Fake) { [pscustomobject]@{ Name = ''; Description = ''; ApplicationName = ''; Action = 1; Direction = 0; Grouping = ''; Profiles = 0; Enabled = $false } } else { New-Object -ComObject HNetCfg.FWRule -ErrorAction Stop }
+                    $n.Name = "Hype Tweaks: $([IO.Path]::GetFileName($o.Path)) $id $(if ($d -eq 2) { 'out' } else { 'in' })"; $n.Description = 'Blocked with Hype Tweaks. Delete this rule to allow the program again.'
+                    $n.ApplicationName = $o.Path; $n.Action = 0; $n.Direction = $d; $n.Grouping = $o.Group; $n.Profiles = 0x7FFFFFFF; $n.Enabled = $true; $p.Rules.Add($n)
+                }
+                $l = & $mine; if (-not (& $live $l $o.Path 1) -or -not (& $live $l $o.Path 2)) { throw 'Windows Firewall did not keep the rule.' }
+            } catch { $e = $_; & $drop $o.Path; throw $e }
+        } elseif ($o.Op -eq 'unblock') { & $drop $o.Path; if (@(& $mine | Where-Object { $_.ApplicationName -eq $o.Path }).Count) { throw 'Windows Firewall did not remove the rule.' } }
+    } catch { $r.Ok = $false; $r.Msg = "$($_.Exception.GetBaseException().Message)".Trim() }
+    if ($p) { try {
+        $l = & $mine; $r.Rows = @($l | ForEach-Object { $_.ApplicationName } | Sort-Object -Unique | ForEach-Object { @{ Path = $_; Full = (& $live $l $_ 1) -and (& $live $l $_ 2); Here = [IO.File]::Exists($_) } })
+        $cur = [int]$p.CurrentProfileTypes; foreach ($k in 1, 2, 4) { if (($cur -band $k) -and -not $p.FirewallEnabled($k)) { $r.On = $false } }; $r.Policy = [int]$p.LocalPolicyModifyState -eq 1
+    } catch { if ($r.Ok) { $r.Ok = $false; $r.Msg = "$($_.Exception.GetBaseException().Message)".Trim() } } }
+    ConvertTo-Json $r -Depth 4 -Compress
+}
+function Test-BlockPath([string]$P) {   # empty = may be blocked, else why not
+    if ($P -notmatch '^[A-Za-z]:\\[^<>"|?*%\x00-\x1F]+\.exe$') { return 'Pick a program (.exe) on this PC.' }
+    $f = try { [IO.Path]::GetFullPath($P) } catch { return 'Pick a program (.exe) on this PC.' }
+    if ($f -eq (Get-Process -Id $PID).Path -or [IO.Path]::GetFileName($f) -match '^Hype[ .]?Tweaks\.exe$') { return 'Hype Tweaks cannot block itself: it needs the internet to check your key and update.' }
+    foreach ($d in $env:windir, "$env:ProgramFiles\Windows Defender", "$env:ProgramFiles\Windows Defender Advanced Threat Protection", "$env:ProgramData\Microsoft\Windows Defender") { if ($f -like "$($d.TrimEnd('\'))\*") { return 'That is part of Windows. Blocking it could break updates, sign-in or your virus protection.' } }
+    if (-not [IO.File]::Exists($f)) { return 'That program is not there anymore.' }
+    ''
+}
+function Start-FwWork([string]$Op, [string]$Path) {
+    if ($Use.FwBusy) { Set-Status 'Wait until the last change is done.' $true; return }
+    $Use.FwBusy = $true; $Use.FwDo = @($Op, $Path); if ($Op -eq 'list' -and -not $ui.BlockList.Children.Count) { $ui.TxtBlock.Text = 'Checking...' }
+    Invoke-Bg $FwWork @{ Op = $Op; Path = $Path; Group = $FwGroup } { param($out)
+        $Use.FwBusy = $false; $op, $path = $Use.FwDo; $r = try { "$out" | ConvertFrom-Json } catch { $null }
+        if (-not $r) { $r = [pscustomobject]@{ Ok = $false; Msg = "$out"; On = $true; Policy = $false; Rows = @() } }
+        $name = if ($path) { [IO.Path]::GetFileName($path) }
+        if (-not $r.Ok) { Set-Status "Windows Firewall refused it: $($r.Msg)" $true }
+        elseif ($op -eq 'block') { Add-History 'block' "Internet blocked: $name" 'Applied'; Set-Status "$name is blocked. If it was already online, restart it." }
+        elseif ($op -eq 'unblock') { Add-History 'block' "Internet blocked: $name" 'Undone'; Set-Status "$name may use the internet again." }
+        Show-Blocks $r }
+}
+function Add-Block([string]$Path) {
+    $no = Test-BlockPath $Path; if ($no) { Set-Status $no $true; return }
+    $Path = [IO.Path]::GetFullPath($Path)
+    if ((Test-Strict $Path) -and (Show-Dialog 'Block an online game?' "$([IO.Path]::GetFileName($Path)) looks like an online game or belongs to one. Without internet it will not start or not find a match. You can unblock it here at any time." @('Block', 'Cancel') 'warn') -ne 'Block') { return }
+    Start-FwWork 'block' $Path
+}
+function Show-Blocks($R) {
+    $ui.BlockList.Children.Clear(); $l = @($R.Rows | Where-Object { $_ })
+    foreach ($x in $l) {
+        $b = New-Object Windows.Controls.Button -Property @{ Content = 'Unblock'; Tag = "$($x.Path)"; Style = $Window.FindResource('Ghost'); Margin = '0' }; $b.Add_Click({ Start-FwWork 'unblock' $this.Tag })
+        $n = [IO.Path]::GetFileName($x.Path); [Windows.Automation.AutomationProperties]::SetName($b, "$([HT.Live]::Of('Unblock')): $n")
+        [void]$ui.BlockList.Children.Add((New-Card $n $x.Path @($(if (-not $x.Here) { 'Program is gone' } elseif (-not $x.Full) { 'Only partly blocked: block it again' })) $b))
+    }
+    $ui.TxtBlock.Text = if ($l) { "$($l.Count) blocked. Only blocks made with Hype Tweaks are listed." } elseif ($R.Ok) { 'Nothing is blocked. Pick a program, or click Block in the list above.' } else { 'Could not read Windows Firewall.' }
+    $ui.TxtFwWarn.Text = if (-not $R.On) { 'Windows Firewall is off, so blocks do nothing until you turn it on. If another security program runs your firewall, block programs there.' } elseif ($R.Policy) { 'Your company or school controls the firewall of this PC, so blocks may do nothing.' } else { '' }
+    $ui.FwWarn.Visibility = if ($ui.TxtFwWarn.Text) { 'Visible' } else { 'Collapsed' }
+}
+$ui.BtnBlockPick.Add_Click({
+    $d = New-Object Microsoft.Win32.OpenFileDialog; $d.Title = 'Pick the program to block'; $d.Filter = 'Programs (*.exe)|*.exe'; $d.InitialDirectory = $env:ProgramFiles
+    if ($d.ShowDialog($Window)) { Add-Block $d.FileName }
+})
+$ui.BtnFwOpen.Add_Click({ Start-Process 'windowsdefender://network' })
+
+# Wi-Fi analyzer
+$WifiWork = { param($o) . ([scriptblock]::Create($o.Load)) $o; $n = @([HT.Air]::Scan()); ConvertTo-Json @{ Code = [HT.Air]::Code; Nets = $n } -Depth 3 -Compress }
+function Get-WifiWeight([int]$Dbm) { [math]::Max(0.05, [math]::Min(1.0, ($Dbm + 90) / 50)) }   # -40 dBm next door counts fully, -85 dBm hardly
+function Get-WifiLoad($Nets, [string]$Band, [int]$From, [int]$To) {   # the networks that reach these channels, and how strongly
+    $seen = @{}
+    foreach ($n in $Nets) {
+        if ($n.Band -ne $Band) { continue }
+        $gap = [math]::Max(0, [math]::Max($n.Low - $To, $From - $n.High)); $part = if ($Band -eq '2.4') { [math]::Max(0.0, 1 - $gap / 5) } elseif ($gap) { 0 } else { 1 }
+        $k = "$($n.Ch)|$("$($n.Mac)".Substring(3, 11))"; $w = $part * (Get-WifiWeight $n.Dbm); if ($part -and $w -gt [double]$seen[$k]) { $seen[$k] = $w }   # one router with a guest network is one neighbor
+    }
+    [pscustomobject]@{ N = $seen.Count; Load = [double]($seen.Values | Measure-Object -Sum).Sum }
+}
+function Get-WifiOthers($Nets, [string]$Mine) {   # every network that is not your own router: same name, or the same radio with a guest name
+    if (-not $Mine) { return $Nets }; $own = @($Nets | Where-Object { $_.Ssid -ceq $Mine } | ForEach-Object { "$($_.Ch)|$($_.Mac.Substring(3, 11))" })
+    $Nets | Where-Object { $_.Ssid -cne $Mine -and "$($_.Ch)|$($_.Mac.Substring(3, 11))" -notin $own }
+}
+function Get-WifiTip($Nets, [string]$Band, [string]$Mine) {
+    $o = @(Get-WifiOthers $Nets $Mine); $me = @($Nets | Where-Object { $Mine -and $_.Ssid -ceq $Mine -and $_.Band -eq $Band } | Sort-Object Dbm -Descending)[0]
+    $wide = if ($Band -eq '2.4') { 0 } else { 12 }; $first = @(if ($Band -eq '2.4') { 1, 6, 11 } else { 36; if (@($Nets | Where-Object { $_.Band -eq '5' -and $_.Ch -ge 149 }).Count) { 149 } })   # 149 and up is not allowed at home everywhere: only named when someone here uses it
+    $rate = { param($c) [pscustomobject]@{ Ch = $c; Load = (Get-WifiLoad $o $Band $c ($c + $wide)).Load } }
+    $best = @($first | ForEach-Object { & $rate $_ } | Sort-Object Load, Ch)[0]; $r = @{ Best = $best.Ch; Now = $(if ($me) { $me.Ch }); Good = $false; Note = '' }
+    if ($me) { $s = if ($wide) { @(36, 52, 100, 116, 132, 149, 165 | Where-Object { $_ -le $me.Ch })[-1] } else { $me.Ch }; $r.Good = (& $rate $s).Load -le $best.Load + 0.5 }
+    if ($Band -eq '5' -and $best.Load -ge 1 -and -not $r.Good) { $d = @(52, 100, 116 | ForEach-Object { & $rate $_ } | Sort-Object Load, Ch)[0]; if ($d.Load -lt $best.Load / 2) { $r.Note = "Channel $($d.Ch) is calmer still, but radar can use it: your router then has to leave it at once and Wi-Fi drops for a moment." } }
+    $r.Text = if ($r.Good) { "$Band GHz: your channel $($r.Now) is a good one. Leave it." } elseif ($me) { "$Band GHz: your router is on channel $($r.Now). Channel $($r.Best) is calmer here." } else { "$Band GHz: channel $($r.Best) is the calmest here." }
+    [pscustomobject]$r
+}
+function New-WifiChart([string]$Band, $Others, [int]$Best, $Now) {   # one bar per channel
+    $ch = switch ($Band) { '2.4' { 1..13 } '5' { @(36, 40, 44, 48, 52, 56, 60, 64) + @(0..11 | ForEach-Object { 100 + 4 * $_ }) + @(149, 153, 157, 161, 165) } default { 0..14 | ForEach-Object { 5 + 16 * $_ } } }
+    $l = @($ch | ForEach-Object { $x = Get-WifiLoad $Others $Band $_ $_; [pscustomobject]@{ Ch = $_; N = $x.N; Load = $x.Load } }); $max = [math]::Max(2.0, ($l | Measure-Object Load -Maximum).Maximum)
+    $bars = ($l | ForEach-Object {
+        $c = if ($_.Load -ge 1.5) { '#FF4A62' } elseif ($_.Load -ge 0.5) { '#FFB648' } else { '#3DDC97' }; $mark = $_.Ch -eq $Now -or $_.Ch -eq $Best
+        "<StackPanel VerticalAlignment='Bottom' Margin='1,0' ToolTip='Channel $($_.Ch): $($_.N) networks'><TextBlock Text='$(if ($_.N) { $_.N })' FontSize='10.5' Foreground='#8E8E96' HorizontalAlignment='Center'/><Border Height='$([math]::Max(3, [math]::Round(56 * $_.Load / $max)))' CornerRadius='3,3,0,0' Background='$c'/><TextBlock Text='$($_.Ch)' FontSize='10.5' Margin='0,3,0,0' HorizontalAlignment='Center' Foreground='$(if ($mark) { '#F2F4F8' } else { '#8E8E96' })' FontWeight='$(if ($mark) { 'Bold' } else { 'Normal' })'/></StackPanel>" }) -join ''
+    [HT.Theme]::Parse("<StackPanel xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Margin='0,14,0,0'><TextBlock Text='$Band GHz: other networks per channel' FontSize='12.5' Foreground='#8E8E96' Margin='0,0,0,4'/><UniformGrid Rows='1' Height='90'>$bars</UniformGrid></StackPanel>")
+}
+function Show-Wifi {
+    $nets = @($Use.Nets); foreach ($p in 'WifiTips', 'WifiCharts', 'WifiList') { $ui[$p].Children.Clear() }; $mine = "$($Use.Mine)"; $others = @(Get-WifiOthers $nets $mine)
+    $say = { param($t, $good) $x = New-Object Windows.Controls.TextBlock -Property @{ Text = $t; TextWrapping = 'Wrap'; Margin = '0,0,0,4'; FontWeight = 'SemiBold'; Foreground = $(if ($good) { '#3DDC97' } else { '#F2F4F8' }) }; [void]$ui.WifiTips.Children.Add($x) }
+    foreach ($b in '2.4', '5') {
+        if (-not @($nets | Where-Object Band -eq $b)) { & $say "$b GHz: no networks in range, so any channel is fine." $true; continue }
+        $t = Get-WifiTip $nets $b $mine; & $say $t.Text $t.Good; if ($t.Note) { [void]$ui.WifiTips.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = $t.Note; Style = $Window.FindResource('Small'); Margin = '0,0,0,4' })) }
+        [void]$ui.WifiCharts.Children.Add((New-WifiChart $b $others $t.Best $t.Now))
+    }
+    if (@($nets | Where-Object Band -eq '6')) { & $say '6 GHz: there is a lot of room. Leave the channel on automatic.' $true; [void]$ui.WifiCharts.Children.Add((New-WifiChart '6' $others 0 0)) }
+    $on = @($nets | Where-Object Mine)[0]; if ($on -and $on.Band -eq '2.4' -and @($nets | Where-Object { $_.Ssid -ceq $on.Ssid -and $_.Band -ne '2.4' -and $_.Dbm -ge -70 })) { & $say 'You are connected on 2.4 GHz, but your router also has a faster band in good range. Reconnect, or turn on "Wi-Fi: prefer the 5 GHz band" on the Network page.' $false }
+    $l = @($nets | Sort-Object { -not ($mine -and $_.Ssid -ceq $mine) }, { -$_.Dbm })
+    foreach ($n in ($l | Select-Object -First 40)) {
+        $my = $mine -and $n.Ssid -ceq $mine; $name = if ("$($n.Ssid)".Trim()) { $n.Ssid } else { 'Hidden network' }; $sig = if ($n.Dbm -ge -55) { 'Very strong' } elseif ($n.Dbm -ge -67) { 'Strong' } elseif ($n.Dbm -ge -75) { 'Fair' } else { 'Weak' }
+        $c = if ($n.Dbm -ge -67) { '#3DDC97' } elseif ($n.Dbm -ge -75) { '#FFB648' } else { '#FF4A62' }; $bad = $n.Sec -match '^(Open$|WEP|WPA \()'
+        $g = [HT.Theme]::Parse("<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Margin='0,4'><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width='140'/><ColumnDefinition Width='150'/><ColumnDefinition Width='112'/><ColumnDefinition Width='62'/></Grid.ColumnDefinitions>
+ <TextBlock x:Name='N' Foreground='#F2F4F8' TextTrimming='CharacterEllipsis' VerticalAlignment='Center' Margin='0,0,12,0'/>
+ <StackPanel Grid.Column='1' VerticalAlignment='Center' Margin='0,0,16,0'><TextBlock Text='$sig ($($n.Dbm) dBm)' FontSize='12' Foreground='#C9C9CF'/><Border Height='4' CornerRadius='2' Background='#1E1E22' Margin='0,3,0,0'><Border HorizontalAlignment='Left' CornerRadius='2' Width='$([math]::Round(124 * [math]::Max(0.03, [math]::Min(1.0, ($n.Dbm + 95) / 60))))' Background='$c'/></Border></StackPanel>
+ <StackPanel Grid.Column='2' VerticalAlignment='Center'><TextBlock Text='$($n.Band) GHz, channel $($n.Ch)' FontSize='12' Foreground='#C9C9CF'/><TextBlock Text='$(if ($n.Busy -ge 0) { "$($n.Mhz) MHz wide, $($n.Busy)% busy" } else { "$($n.Mhz) MHz wide" })' FontSize='11' Foreground='#8E8E96'/></StackPanel>
+ <TextBlock Grid.Column='3' Text='$($n.Sec)' FontSize='12' Foreground='$(if ($bad) { '#FFB648' } else { '#9A9AA2' })' VerticalAlignment='Center' TextTrimming='CharacterEllipsis'/></Grid>")
+        $t = $g.FindName('N'); $t.Text = $name; $t.ToolTip = $name; if ($my) { $t.FontWeight = 'Bold' }
+        if ("$($n.Ssid)".Trim()) { $b = New-Pill 'Mine' $my $n.Ssid { $Use.Mine = if ($Use.Mine -ceq $this.Tag) { '' } else { $this.Tag }; Show-Wifi }; $b.Margin = '0'; $b.HorizontalAlignment = 'Right'; [Windows.Automation.AutomationProperties]::SetName($b, "$([HT.Live]::Of('Mine')): $name"); [Windows.Controls.Grid]::SetColumn($b, 4); [void]$g.Children.Add($b) }
+        [void]$ui.WifiList.Children.Add($g)
+    }
+    if ($l.Count -gt 40) { [void]$ui.WifiList.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = "And $($l.Count - 40) weaker ones."; Style = $Window.FindResource('Small'); Margin = '0,6,0,0' })) }
+}
+function Show-WifiResult([string]$Out) {
+    $r = try { $Out | ConvertFrom-Json } catch { $null }; $n = @($r.Nets | Where-Object { $_ }); $code = if ($r) { [int]$r.Code } else { -2 }
+    $ui.BtnWifiLoc.Visibility = if ($code -eq 5) { 'Visible' } else { 'Collapsed' }; $ui.WifiOut.Visibility = if ($code -eq 0 -and $n) { 'Visible' } else { 'Collapsed' }
+    $msg = switch ($code) {
+        0 { if (-not $n) { 'No Wi-Fi networks in range.' } }
+        5 { 'Windows keeps the list of Wi-Fi networks back, because it can show where you are. Turn on "Location services" and "Let desktop apps access your location", then scan again. If you used the Hype Tweaks setting "Disable location access", undo it first. You can turn it all off again afterwards.' }
+        (-1) { 'This PC has no Wi-Fi adapter, or it is unplugged or disabled. On a cable you do not need this: a cable beats Wi-Fi.' }
+        1062 { 'The Windows Wi-Fi service (WLAN AutoConfig) is off. Turn it on in the Services app of Windows, then scan again.' }
+        (-2144067582) { 'Wi-Fi is switched off. Turn it on in the Windows settings (or turn off airplane mode), then scan again.' }
+        default { "The scan did not work ($(if ($code -eq -2) { "$Out".Trim() } else { $code })). Turn Wi-Fi off and on, then try again." }
+    }
+    $ui.TxtWifi.Text = "$msg"; $ui.TxtWifi.Visibility = if ($msg) { 'Visible' } else { 'Collapsed' }
+    if ($code -eq 0 -and $n) { $Use.Nets = $n; $on = @($n | Where-Object Mine)[0]; if ($on -and "$($on.Ssid)".Trim()) { $Use.Mine = $on.Ssid }; Show-Wifi }
+}
+$ui.BtnWifiScan.Add_Click({
+    $ui.BtnWifiScan.IsEnabled = $false; $ui.WifiBusy.Visibility = 'Visible'
+    Invoke-Bg $WifiWork @{ Src = $NetSrc; Load = "$NetLoad" } { param($out) $ui.BtnWifiScan.IsEnabled = $true; $ui.WifiBusy.Visibility = 'Collapsed'; Show-WifiResult "$out" }
+})
+$ui.BtnWifiLoc.Add_Click({ Start-Process 'ms-settings:privacy-location' })
+$ui.BtnRouter.Add_Click({
+    $g = @([Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object { $_.OperationalStatus -eq 'Up' } | ForEach-Object { $_.GetIPProperties().GatewayAddresses } | ForEach-Object { "$($_.Address)" } | Where-Object { $_ -match '^\d+(\.\d+){3}$' -and (Test-PrivateIp $_) })[0]
+    if ($g) { Start-Process explorer.exe "http://$g/" } else { Set-Status 'No router found. Connect to your network first.' $true }
+})
+function Show-NetTools {
+    if ($SelfTest) { return }; if (-not $ScreenshotDir) { Start-FwWork 'list'; return }
+    # made-up programs and networks, never this PC's own
+    foreach ($x in @('Steam', 'steam.exe', 48.2, 0.9, '203.0.113.20'), @('Your Game', 'game.exe', 0.6, 0.2, '198.51.100.7'), @('Discord', 'Discord.exe', 0.1, 0.1, '192.0.2.4'), @('Windows Update', 'Part of Windows', 0, 0, '')) { $Use.Rows[$x[1]] = @{ Key = $x[1]; Name = $x[0]; File = $x[1]; Path = ''; Pid = 1; Down = 1e6 * $x[2]; Up = 1e6 * $x[3]; Total = 3e6 * ($x[2] + $x[3]) + 1e6; Peer = $x[4] } }
+    Show-Use; foreach ($k in 'steam.exe', 'game.exe', 'Discord.exe') { $Use.Rows[$k].Ui.Block.Visibility = 'Visible' }
+    Show-Blocks ([pscustomobject]@{ Ok = $true; On = $true; Policy = $false; Rows = @([pscustomobject]@{ Path = 'C:\Program Files\Example Launcher\launcher.exe'; Full = $true; Here = $true }) })
+    $i = 0; $l = foreach ($x in @('My Home', 6, '2.4', -48, 20, 'WPA2 / WPA3'), @('My Home', 36, '5', -55, 80, 'WPA2 / WPA3'), @('Sunflower', 6, '2.4', -61, 20, 'WPA2'), @('Neighbor 12', 1, '2.4', -78, 20, 'WPA2'), @('Cafe Guest', 6, '2.4', -70, 20, 'Open'), @('Upstairs', 40, '5', -66, 80, 'WPA3'), @('Garden', 100, '5', -81, 80, 'WPA2')) { $i++; $h = $x[4] / 10 - 2; $m = if ($h) { 42 + 64 * ($x[1] -ge 100) } else { $x[1] }; [pscustomobject]@{ Ssid = $x[0]; Mac = "00-0$i-00-00-00-01"; Ch = $x[1]; Band = $x[2]; Dbm = $x[3]; Mhz = $x[4]; Sec = $x[5]; Low = $m - $h; High = $m + $h; Busy = -1; Mine = $i -eq 2 } }
+    Show-WifiResult (ConvertTo-Json @{ Code = 0; Nets = @($l) } -Depth 3)
+}
 
 # ---------------------------------------------------------------- share report card: a picture of the results for Discord
 $CardLogo = "<Border Width='44' Height='44' CornerRadius='10' Background='#0E0E10' BorderBrush='#3A0D14' BorderThickness='1'><Viewbox Margin='8'><Canvas Width='24' Height='24'><Rectangle Canvas.Left='1' Canvas.Top='8.6' Width='4.4' Height='11.4' RadiusX='1.2' RadiusY='1.2' Fill='White'/><Rectangle Canvas.Left='5' Canvas.Top='12.4' Width='5' Height='3.6' Fill='White'/><Rectangle Canvas.Left='9.6' Canvas.Top='8.6' Width='4.4' Height='11.4' RadiusX='1.2' RadiusY='1.2' Fill='White'/><Rectangle Canvas.Left='8.4' Canvas.Top='4' Width='14.6' Height='3.6' RadiusX='1.2' RadiusY='1.2' Fill='#FF2E4A'/><Rectangle Canvas.Left='15.6' Canvas.Top='4' Width='4.4' Height='16' RadiusX='1.2' RadiusY='1.2' Fill='#FF2E4A'/></Canvas></Viewbox></Border>"
@@ -16659,15 +19352,19 @@ $HotkeyActs = [ordered]@{ '1' = 'Stretched res on / off'; '2' = 'Auto Game Mode 
 $HotkeyDefault = @{ 1 = '3+83'; 2 = '3+71'; 3 = '3+79'; 4 = '3+80'; 5 = '3+190'; 6 = '3+188'; 7 = '3+72'; 8 = '3+67'; 9 = '3+65'; 10 = '3+77'; 11 = '3+82' }   # Ctrl+Alt+S, G, O, P, period, comma, H, C, A, M, R (not arrows: Intel graphics rotate the screen with Ctrl+Alt+arrows)
 $HotkeyActs['21'] = 'Crosshair on / off'; $HotkeyDefault[21] = '3+88'   # Ctrl+Alt+X
 $HotkeyActs['22'] = 'Mute / unmute microphone'; $HotkeyDefault[22] = '3+78'; $HotkeyActs['23'] = 'Swap headset and speakers'; $HotkeyDefault[23] = '3+68'; $HotkeyActs['24'] = 'Save the last moments as a clip'; $HotkeyDefault[24] = '3+86'   # Ctrl+Alt+N, D, V
+foreach ($n in 1..3) { $HotkeyActs["$(40 + $n)"] = "Copy saved text $n"; $HotkeyDefault[40 + $n] = "3+$(111 + $n)" }   # Ctrl+Alt+F1 to F3 (not digits: AltGr is Ctrl+Alt and types @ # on many keyboards)
+function Test-HotkeyUsed([int]$Id) { $Id -notin 41..43 -or $Id - 40 -le @(Get-Snips).Count }   # no text saved: other programs can have these keys
 function Get-Hotkey([int]$Id) { $v = "$(Get-GameOpt 'HotkeyMap' "$Id")"; if ($v -notmatch '^\d+\+\d+$') { $v = $HotkeyDefault[$Id] }; $m, $k = $v -split '\+'; @([int]$m, [int]$k) }
 function Format-Hotkey([int]$Mods, [int]$Vk) {
     $k = "$([Windows.Input.KeyInterop]::KeyFromVirtualKey($Vk))" -replace '^D(\d)$', '$1' -replace '^NumPad', 'Num ' -replace '^Oem', ''
     (@(if ($Mods -band 2) { 'Ctrl' }; if ($Mods -band 1) { 'Alt' }; if ($Mods -band 4) { 'Shift' }; if ($Mods -band 8) { 'Win' }) + $k) -join '+'
 }
+function Get-HotkeyIds { @($HotkeyActs.Keys) + @(Get-Sounds | Where-Object { Get-GameOpt 'HotkeyMap' "$($_.Id)" } | ForEach-Object { "$($_.Id)" }) }   # the app's own, and the sounds that have keys (101 to 160)
+function Get-HotkeyName([string]$Id) { if ($HotkeyActs[$Id]) { $HotkeyActs[$Id] } else { "$(@(Get-Sounds | Where-Object { "$($_.Id)" -eq $Id } | ForEach-Object Name))" } }
 function Set-Hotkeys([bool]$On) {
-    foreach ($id in $HotkeyActs.Keys) { [HT.Hotkeys]::Remove($id) }
+    foreach ($id in @($HotkeyActs.Keys) + (101..160)) { [HT.Hotkeys]::Remove($id) }
     if (-not $On) { return }
-    $bad = @(foreach ($id in $HotkeyActs.Keys) { $h = Get-Hotkey $id; if (-not [HT.Hotkeys]::Add($Window, $id, $h[0], $h[1])) { Format-Hotkey $h[0] $h[1] } })
+    $bad = @(foreach ($id in Get-HotkeyIds) { if (-not (Test-HotkeyUsed $id)) { continue }; $h = Get-Hotkey $id; if (-not [HT.Hotkeys]::Add($Window, $id, $h[0], $h[1])) { Format-Hotkey $h[0] $h[1] } })
     if ($bad) { Set-Status "Another app (or Windows) already uses $($bad -join ', '); pick other keys in Settings." $true }
 }
 function Show-Hotkeys {
@@ -16685,7 +19382,7 @@ function Show-Hotkeys {
 }
 function Set-HotkeyFromKey([int]$Id, [int]$Mods, [int]$Vk) {   # '' when saved, else why not
     if (-not $Mods -and ([Windows.Input.KeyInterop]::KeyFromVirtualKey($Vk) -notmatch '^F\d+$')) { return 'Hold Ctrl, Alt or Shift with the key (or use an F key), so normal typing never sets it off.' }
-    foreach ($o in $HotkeyActs.Keys) { if ([int]$o -ne $Id) { $h = Get-Hotkey $o; if ($h[0] -eq $Mods -and $h[1] -eq $Vk) { return "$(Format-Hotkey $Mods $Vk) is already used for $($HotkeyActs["$o"])." } } }
+    foreach ($o in Get-HotkeyIds) { if ([int]$o -ne $Id) { $h = Get-Hotkey $o; if ($h[0] -eq $Mods -and $h[1] -eq $Vk) { return "$(Format-Hotkey $Mods $Vk) is already used for $(Get-HotkeyName $o)." } } }
     Set-GameOpt 'HotkeyMap' "$Id" "$Mods+$Vk"; ''
 }
 $Window.Add_PreviewKeyDown({
@@ -16696,12 +19393,13 @@ $Window.Add_PreviewKeyDown({
     if ($k -eq 'Escape') { $script:HkCapture = $null } else {
         $why = Set-HotkeyFromKey $id ([int][Windows.Input.Keyboard]::Modifiers) ([Windows.Input.KeyInterop]::VirtualKeyFromKey($k))
         if ($why) { Set-Status $why $true; return }
-        $script:HkCapture = $null; $h = Get-Hotkey $id; Set-Status "$($HotkeyActs["$id"]): $(Format-Hotkey $h[0] $h[1])"
+        $script:HkCapture = $null; $h = Get-Hotkey $id; Set-Status "$(Get-HotkeyName $id): $(Format-Hotkey $h[0] $h[1])"
     }
-    Set-Hotkeys ($AppSettings.Hotkeys -ne $false); Show-Hotkeys
+    Set-Hotkeys ($AppSettings.Hotkeys -ne $false); Show-Hotkeys; if ($ui.PageSound.Visibility -eq 'Visible') { Show-Sounds }
 })
 [HT.Hotkeys]::add_Pressed([Action[int]]{ param($id) try { $t = switch ($id) { 1 { Switch-Stretch } 2 { Switch-Gm } 3 { Switch-Overlay } 4 { Invoke-SpAction 'play' } 5 { Invoke-SpAction 'next' } 6 { Invoke-SpAction 'prev' } 7 { Switch-Window } 8 { Switch-Clicker (-not [HT.Input]::Clicking) 0 } 9 { Switch-Afk (-not [HT.Input]::Afk) } 10 { Switch-Macro } 11 { Switch-Record $false } }; if ($id -in 4..7) { if ($t) { Set-Status $t } } else { Show-Toast $t } } catch { Set-Status $_.Exception.Message $true } })
 [HT.Hotkeys]::add_Pressed([Action[int]]{ param($id) if ($id -eq 21) { try { Show-Toast (Switch-Cross) } catch { Set-Status $_.Exception.Message $true } } })
+[HT.Hotkeys]::add_Pressed([Action[int]]{ param($id) if ($id -in 101..160) { try { Switch-Sound $id } catch { Show-Toast $_.Exception.Message } } })
 function Save-Clip {   # the recorder is NVIDIA's or Windows' own: this presses its "save what just happened" keys
     if (Get-Process 'NVIDIA Overlay', 'NVIDIA Share' -ErrorAction SilentlyContinue) { [HT.Input]::Chord(@(0x12, 0x79)); return 'Asked NVIDIA to save the last moments (Instant Replay has to be on).' }
     $r = 'HKCU:\System\GameConfigStore', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\GameDVR'
@@ -16711,8 +19409,87 @@ function Save-Clip {   # the recorder is NVIDIA's or Windows' own: this presses 
 $ui.BtnClip.Add_Click({ Set-Status (Save-Clip) })
 $ui.BtnClipSetup.Add_Click({ Start-Process 'ms-settings:gaming-gamedvr' })
 [HT.Hotkeys]::add_Pressed([Action[int]]{ param($id) if ($id -in 22, 23, 24) { try { Show-Toast $(switch ($id) { 22 { Switch-MicMute } 23 { Switch-AudioOut } 24 { Save-Clip } }) } catch { Set-Status $_.Exception.Message $true } } })
+[HT.Hotkeys]::add_Pressed([Action[int]]{ param($id) if ($id -in 41..43) { $s = @(Get-Snips)[$id - 41]; if ($s -and (Copy-Quiet $s)) { Show-Toast "Saved text $($id - 40) copied." } } })
 $ui.SwHotkeys.IsChecked = $AppSettings.Hotkeys -ne $false; Show-Hotkeys
 $ui.SwHotkeys.Add_Click({ Set-AppSetting 'Hotkeys' ([bool]$ui.SwHotkeys.IsChecked); Set-Hotkeys ([bool]$ui.SwHotkeys.IsChecked) })
+
+# ---------------------------------------------------------------- soundboard: saved as "id|name|volume|file"; the files stay where they are. The id is also the id of its hotkey
+function Get-Sounds {
+    if ($ScreenshotDir) { $i = 100; foreach ($n in 'Airhorn', 'Victory', 'Drum roll', 'Sad violin') { $i++; [pscustomobject]@{ Id = $i; Name = $n; Vol = 60 + 10 * ($i % 4); File = "C:\Sounds\$n.mp3" } }; return }
+    foreach ($x in @($AppSettings.Sounds)) { if ("$x" -match '^(1[0-5]\d|160)\|([^|]{1,60})\|(\d{1,2}|100)\|((?:[A-Za-z]:|\\\\)[^|]+\.(?:wav|mp3))$' -and $Matches[1] -ne '100') { [pscustomobject]@{ Id = [int]$Matches[1]; Name = $Matches[2]; Vol = [int]$Matches[3]; File = $Matches[4] } } }
+}
+function Save-Sounds($List) { Set-AppSetting 'Sounds' @($List | ForEach-Object { "$($_.Id)|$($_.Name)|$($_.Vol)|$($_.File)" }) }
+function Add-Sounds([string[]]$Files) {   # returns how many were added
+    $l = @(Get-Sounds); $n = 0
+    foreach ($f in $Files) {
+        if ($f -notmatch '\.(wav|mp3)$' -or @($l | Where-Object File -eq $f)) { continue }
+        $id = 101..160 | Where-Object { $_ -notin @($l | ForEach-Object Id) } | Select-Object -First 1; if (-not $id) { break }
+        $name = [IO.Path]::GetFileNameWithoutExtension($f).Trim(); if (-not $name) { $name = "Sound $id" }; if ($name.Length -gt 60) { $name = $name.Substring(0, 60).Trim() }
+        $l += [pscustomobject]@{ Id = $id; Name = $name; Vol = 80; File = $f }; $n++
+    }
+    if ($n) { Save-Sounds $l }; $n
+}
+function Set-Sound([int]$Id, [string]$What, $Value) { $l = @(Get-Sounds); foreach ($s in $l) { if ($s.Id -eq $Id) { $s.$What = $Value } }; Save-Sounds $l }
+function Remove-Sound([int]$Id) { [HT.Board]::Stop($Id); Save-Sounds @(Get-Sounds | Where-Object Id -ne $Id); Set-GameOpt 'HotkeyMap' "$Id" ''; Set-Hotkeys ($AppSettings.Hotkeys -ne $false) }
+function Get-SoundTargets([string]$Out, [string]$Default, [bool]$Me) { @(@($(if ($Out) { $Out } else { $Default }), $(if ($Me) { $Default })) | Where-Object { $_ } | Select-Object -Unique) }
+function Switch-Sound([int]$Id) {   # plays it, or stops it while it plays
+    if ([HT.Board]::Playing($Id)) { [HT.Board]::Stop($Id); return }
+    $s = @(Get-Sounds | Where-Object Id -eq $Id)[0]; if (-not $s) { return }
+    if (-not (Test-Path -LiteralPath $s.File)) { throw "$($s.Name): the file is gone or was moved ($($s.File))." }
+    $to = Get-SoundTargets "$($AppSettings.SoundOut)" ([HT.MicTest]::DefaultId(0)) ([bool]$AppSettings.SoundMe); if (-not $to) { throw 'Windows has no sound output right now.' }
+    if (-not $SelfTest -and -not $ScreenshotDir) { [HT.Board]::Play($Id, $s.File, [string[]]$to, $s.Vol) }
+    $SoundTimer.Start()
+}
+function Update-Sounds {   # which ones play now, and what went wrong
+    foreach ($c in $ui.SoundList.Children) { $b = $c.FindName('Go'); $on = [HT.Board]::Playing($c.Tag); if ($on -ne [bool]$b.Tag) { $b.Tag = $on; $b.Style = $Window.FindResource($(if ($on) { 'Picked' } else { 'Ghost' })) } }
+    $ui.TxtSound.Text = "$([HT.Board]::Error)"; $ui.TxtSound.Visibility = if ([HT.Board]::Error) { 'Visible' } else { 'Collapsed' }
+}
+$SoundTimer = New-Object Windows.Threading.DispatcherTimer; $SoundTimer.Interval = [TimeSpan]::FromMilliseconds(250)
+$SoundTimer.Add_Tick({ Update-Sounds; if (-not [HT.Board]::Any) { $SoundTimer.Stop(); if ([HT.Board]::Error -and $ui.PageSound.Visibility -ne 'Visible') { Show-Toast ([HT.Board]::Error) } } })   # from a hotkey: say it where you are
+$SoundVolTimer = New-Object Windows.Threading.DispatcherTimer; $SoundVolTimer.Interval = [TimeSpan]::FromMilliseconds(400)   # one settings write after dragging stops
+function Save-SoundVol { $SoundVolTimer.Stop(); $l = @(Get-Sounds); foreach ($s in $l) { foreach ($c in $ui.SoundList.Children) { if ($c.Tag -eq $s.Id) { $s.Vol = [int]$c.FindName('Sl').Value } } }; Save-Sounds $l }
+$SoundVolTimer.Add_Tick({ Save-SoundVol })
+function Show-Sounds {
+    if ($SoundVolTimer.IsEnabled) { Save-SoundVol }
+    $ui.SoundList.Children.Clear(); $ui.SoundNone.Children.Clear(); $all = @(Get-Sounds)
+    foreach ($s in $all) {
+        $k = if (Get-GameOpt 'HotkeyMap' "$($s.Id)") { $h = Get-Hotkey $s.Id; Format-Hotkey $h[0] $h[1] } elseif ($ScreenshotDir -and $s.Id -lt 103) { "Ctrl+Alt+$($s.Id - 100)" } else { 'Set hotkey' }
+        $c = [HT.Theme]::Parse(@"
+<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Margin='5,0,5,10'><StackPanel>
+ <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width='Auto'/></Grid.ColumnDefinitions>
+  <Button x:Name='Go' Margin='0,0,8,0' HorizontalContentAlignment='Center'><TextBlock Text='$(ConvertTo-XmlText $s.Name)' TextTrimming='CharacterEllipsis'/></Button>
+  <Button x:Name='Del' Grid.Column='1' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' Content='&#xE74D;' Padding='9,5' Margin='0' ToolTip='Remove'/></Grid>
+ <Grid Margin='0,10,0,0'><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width='46'/><ColumnDefinition Width='Auto'/></Grid.ColumnDefinitions>
+  <Slider x:Name='Sl' Minimum='0' Maximum='100' Value='$($s.Vol)' SmallChange='1' LargeChange='10' IsSnapToTickEnabled='True' TickFrequency='1' VerticalAlignment='Center'/>
+  <TextBlock x:Name='Val' Grid.Column='1' Text='$($s.Vol)%' Foreground='#FF4A62' FontWeight='SemiBold' HorizontalAlignment='Right' VerticalAlignment='Center'/>
+  <Button x:Name='Key' Grid.Column='2' Padding='10,5' Margin='10,0,0,0' MinWidth='100'/></Grid>
+</StackPanel></Border>
+"@)
+        $c.Style = $Window.FindResource('Card'); $c.Tag = $s.Id; $go = $c.FindName('Go'); $go.Tag = $false; $go.Style = $Window.FindResource('Ghost'); $go.ToolTip = $s.File; [Windows.Automation.AutomationProperties]::SetName($go, "Play: $($s.Name)")
+        $go.Add_Click({ try { Switch-Sound $this.Parent.Parent.Parent.Tag } catch { Set-Status $_.Exception.Message $true } })
+        $d = $c.FindName('Del'); $d.Style = $Window.FindResource('Ghost'); $d.Tag = $s.Id; [Windows.Automation.AutomationProperties]::SetName($d, "Remove: $($s.Name)"); $d.Add_Click({ Remove-Sound $this.Tag; Show-Sounds; Set-Status 'Removed from the soundboard. The file itself is still there.' })
+        $sl = $c.FindName('Sl'); $sl.Tag = $s.Id; [Windows.Automation.AutomationProperties]::SetName($sl, "Volume: $($s.Name)"); $sl.Add_ValueChanged({ $this.Parent.FindName('Val').Text = "$([int]$this.Value)%"; [HT.Board]::Volume($this.Tag, [int]$this.Value); $SoundVolTimer.Stop(); $SoundVolTimer.Start() })
+        $kb = $c.FindName('Key'); $kb.Tag = "$($s.Id)"; $wait = $script:HkCapture -eq "$($s.Id)"; $kb.Style = $Window.FindResource($(if ($wait) { 'Picked' } else { 'Ghost' })); $kb.Content = if ($wait) { 'Press keys...' } else { $k }; [Windows.Automation.AutomationProperties]::SetName($kb, "Hotkey: $($s.Name), $($kb.Content)")
+        $kb.Add_Click({ $script:HkCapture = $this.Tag; Set-Hotkeys $false; Show-Sounds; [void]$Window.Focus() })   # as in Settings: the next key press is caught there
+        $c.ContextMenu = New-Menu $s.Id ([ordered]@{
+            'Rename' = { $id = $this.Tag; if ((Show-Dialog 'Rename sound' 'New name:' @('Save', 'Cancel') 'question' (Get-HotkeyName "$id")) -ne 'Save') { return }; $n = ("$DialogInput" -replace '[|\x00-\x1F]').Trim(); if ($n.Length -gt 60) { $n = $n.Substring(0, 60).Trim() }; if ($n) { Set-Sound $id 'Name' $n; Show-Sounds } }
+            'Take the hotkey off' = { Set-GameOpt 'HotkeyMap' "$($this.Tag)" ''; Set-Hotkeys ($AppSettings.Hotkeys -ne $false); Show-Sounds } })
+        [void]$ui.SoundList.Children.Add($c)
+    }
+    if (-not $all) { [void]$ui.SoundNone.Children.Add((New-Card 'No sounds yet' 'Press Add sounds and pick wav or mp3 files from your PC.' @() $null)) }
+    $ui.TxtSoundHow.Visibility = if ($all) { 'Visible' } else { 'Collapsed' }; $ui.SwSoundMe.IsChecked = [bool]$AppSettings.SoundMe
+    $script:SoundDev = [ordered]@{ 'Windows default' = '' }; if ($ScreenshotDir) { $script:SoundDev['Headphones'] = 'a'; $script:SoundDev['Virtual cable'] = 'b' } else { foreach ($d in @([HT.EqEngine]::Devices(0))) { $f = $d -split "`t", 2; $script:SoundDev[$f[1]] = $f[0] } }
+    if ("$($AppSettings.SoundOut)" -notin @($script:SoundDev.Values)) { $script:SoundDev['Not connected now'] = "$($AppSettings.SoundOut)" }
+    Show-PillRow $ui.SoundOut $script:SoundDev.Keys "$(@($script:SoundDev.Keys | Where-Object { $script:SoundDev[$_] -eq "$($AppSettings.SoundOut)" })[0])" { Set-AppSetting 'SoundOut' $script:SoundDev[$this.Tag]; Show-Sounds }; foreach ($b in $ui.SoundOut.Children) { $b.Margin = '0,0,6,6' }
+    Update-Sounds; if ([HT.Board]::Any) { $SoundTimer.Start() }
+}
+$ui.BtnSoundAdd.Add_Click({
+    $d = New-Object Microsoft.Win32.OpenFileDialog; $d.Title = 'Pick your sounds'; $d.Multiselect = $true; $d.Filter = 'Sounds (*.wav;*.mp3)|*.wav;*.mp3'; if (-not $d.ShowDialog()) { return }
+    $n = Add-Sounds $d.FileNames; Show-Sounds; Set-Status $(if ($n) { "$n sound(s) added." } else { 'Nothing added: those are already here, not wav or mp3, or the board is full (60).' })
+})
+$ui.BtnSoundStop.Add_Click({ [HT.Board]::Stop(0) })
+$ui.SwSoundMe.Add_Click({ Set-AppSetting 'SoundMe' ([bool]$ui.SwSoundMe.IsChecked) })
+$Window.Add_Closed({ [HT.Board]::Stop(0) })
 
 # ---------------------------------------------------------------- tray menu: right-click the icon by the clock
 function Update-TrayMenu($M) {
@@ -17617,7 +20394,7 @@ $AboutInfo = [ordered]@{
     NavWin = 'Stop surprise restarts and annoyances, and make Windows nicer to use.'
     NavSvc = 'Windows services you can safely switch off if you do not use them.'
     NavLib = 'All your games and launchers in one place: play, playtime, news and updates, verify files, screenshots and clips, Auto Game Mode and stretched res per game.'
-    NavFpsTool = 'An FPS overlay that works in your games, a before and after test for your tweaks, and what made your last game lag.'
+    NavFpsTool = 'An FPS overlay that works in your games, the Bottleneck Finder that tells you what holds your FPS back, a before and after test for your tweaks, and what made your last game lag.'
     NavSpotify = 'Play, pause, skip, shuffle, repeat, seek and set Spotify''s volume without leaving the app.'
     NavClean = 'Frees disk space safely: temp files, caches and leftovers, with the size of each shown first. Also deletes files that are stuck because a program has them open.'
     NavStorage = 'Drive health, SSD wear and TRIM, what fills your disk, and the page file.'
@@ -17625,7 +20402,7 @@ $AboutInfo = [ordered]@{
     NavTasks = 'A fast task manager: see what uses CPU and RAM, end it or change its priority.'
     NavApps = 'Update your programs and uninstall the ones you do not need, through winget.'
     NavStart = 'Apps that start with Windows (turn them off for a faster boot) and how long your last boots took.'
-    NavBoost = 'Games you add always start with higher CPU priority.'
+    NavBoost = 'Games you add always start with higher CPU priority. Also which graphics card a program uses, and no power saving for it.'
     NavDebloat = 'Remove preinstalled Windows apps you never use, in one go.'
     NavBench = 'Benchmark before and after tweaking to see what really changed, and share a report card.'
     NavSec = 'A quick check of what keeps your PC safe, and what anti-cheat games need.'
@@ -17638,17 +20415,23 @@ $AboutInfo = [ordered]@{
     NavAbout = 'This page.'
     NavSettings = 'Your key, updates, hotkeys, Discord status, cloud backup, accent color, app size, intro animation and sidebar layout.'
 }
+$AboutInfo.NavDrivers = 'Saves the drivers of this PC to a folder, for a Windows reinstall, and puts one or all of them back.'
 $AboutInfo.NavCrash = 'Blue screens, sudden power-offs, driver and hardware errors and crashed games of the last 30 days, with the likely cause and what to do.'
 $AboutInfo.NavCross = 'Draws your own crosshair in the middle of the screen, with styles, colors, presets and share codes. Check your game''s rules before you use it.'
 $AboutInfo.NavTime = 'Turn the PC off or put it to sleep in 30, 60 or 120 minutes, keep it awake, get break reminders, a play time goal and a weekly recap, and hear when Epic, Steam or GOG gives away a game.'
-$PageWords.NavFpsTool = "$($PageWords.NavFpsTool) clip record replay instant replay highlight video save last 30 seconds"; $PageWords.NavNet += ' drop log outage disconnect lag spikes provider isp'
-$AboutInfo.NavFiles = 'Finds files you have twice and empty folders, checks a download against its checksum, and makes pictures smaller.'
-$AboutInfo.NavToolbox = 'Pick any color on the screen, keep a window on top, make it see-through or borderless, and open Windows tools most people never find.'
+$PageWords.NavFpsTool = "$($PageWords.NavFpsTool) bottleneck finder limit cap vsync cpu gpu bound why low fps clip record replay instant replay highlight video save last 30 seconds"; $PageWords.NavNet += ' drop log outage disconnect lag spikes provider isp'
+$AboutInfo.NavFiles = 'Finds files you have twice and empty folders, renames many files at once with a preview and Undo, checks a download, makes pictures smaller, and deletes files for good.'
+$AboutInfo.NavNetTools = 'Shows live which programs use your internet, traces the way to your game''s server, blocks programs from going online, and finds the calmest Wi-Fi channel for your router.'
+$AboutInfo.NavToolbox = 'Saved texts and a clipboard history, a color picker for the screen, windows on top, see-through or borderless, and Windows tools most people never find.'
+$AboutInfo.NavRoutines = '"When this happens, do that" rules: change the power plan, dim the screens, mute the mic, clean caches or show a message when a game starts, at a time of day, on battery, when the PC is hot or when nobody uses it.'
+$AboutInfo.NavCtx = 'Switch the entries that programs added to the Windows right-click menu off and on again.'
 $AboutInfo.NavAim = 'A reaction test and an aim test that keep your results, so you can see if a mouse or tweak change helped.'
 $AboutInfo.NavAch = 'Achievements, levels and a rank for how you use the app and your PC, and pictures of your rank and your PC to share.'
 $AboutInfo.NavRgb = 'One color or effect for your keyboard, mouse, headset and other lights, through Windows or OpenRGB, and a button that puts your old lighting back.'
 $AboutInfo.NavTips = 'Short tips on FPS, input delay, network, display, sound, Windows shortcuts and upgrades, and what stands out on your own PC.'
 $AboutInfo.NavSaves = 'Finds where your games keep their saves, makes dated backups (also by itself when a game closes) and puts them back when you need them.'
+$AboutInfo.NavSound = 'Play your own wav and mp3 files with a click or a hotkey, each with its own volume, on the output device you pick.'
+$AboutInfo.NavSess = 'A log of every time you played: how long, and the FPS and temperatures when they were measured, with a graph per game and an export to CSV.'
 $AboutInfo.NavLib += ' Can also move a game to another drive without downloading it again.'
 function Show-About {
     $ui.TxtAboutSub.Text = "Version $AppVersion  $([char]0xB7)  Windows performance, latency and network tuning"
@@ -17811,7 +20594,7 @@ function Show-Mac {
     if (-not $ui.MacList.Children.Count) { $t = New-Object Windows.Controls.TextBlock; $t.Text = 'No network adapters found.'; $t.Style = $Window.FindResource('Small'); [void]$ui.MacList.Children.Add($t) }
 }
 $ui.BtnResetNet.Add_Click({
-    if ((Show-Dialog $AppName "Reset Winsock and TCP/IP to Windows defaults?`n`nThis also clears custom DNS and network tweaks. You must restart afterwards." @('Yes', 'No') 'warn') -ne 'Yes') { return }
+    if ((Show-Dialog $AppName "Reset Winsock and TCP/IP to Windows defaults?`n`nThis also clears custom DNS, a fixed IP address and network tweaks. You must restart afterwards." @('Yes', 'No') 'warn') -ne 'Yes') { return }
     netsh winsock reset | Out-Null; netsh int ip reset | Out-Null; ipconfig /flushdns | Out-Null
     Set-Status 'Network stack reset. Restart your PC to finish.'
 })
@@ -17892,6 +20675,7 @@ function Show-CleanResult([string]$Out, [bool]$DryRun) {
     }
 }
 function Start-Clean([bool]$DryRun, [string[]]$Keys) {
+    if ($DryRun -and $script:CleanBusyNow) { $script:CleanScanned = $false; return }   # a routine or Quick actions is cleaning: measure the next time the page opens
     $o = Get-CleanOptions $DryRun $Keys
     $ui.CleanBusy.Visibility = 'Visible'; $ui.BtnClean.IsEnabled = $ui.BtnScan.IsEnabled = $ui.BtnClearCache.IsEnabled = $false
     $ui.TxtCleanTotal.Text = if ($DryRun) { 'Analyzing...' } else { 'Cleaning...' }
@@ -17978,9 +20762,9 @@ $SearchTimer = New-Object Windows.Threading.DispatcherTimer -Property @{ Interva
 $SearchTimer.Add_Tick({ $this.Stop(); Update-Search $ui.TxtSearch.Text })
 $ui.TxtSearch.Add_TextChanged({ $SearchTimer.Stop(); if ($ui.TxtSearch.Text) { $ui.TxtSearchHint.Visibility = 'Collapsed'; $SearchTimer.Start() } else { Update-Search '' } })
 $ui.TxtSearch.Add_KeyDown({ if ($_.Key -eq 'Escape') { $ui.TxtSearch.Text = '' } elseif ($_.Key -eq 'Return') { $SearchTimer.Stop(); Update-Search $ui.TxtSearch.Text } })
-$ui.TxtSearchHint.Text = 'Search all tweaks and pages   (Ctrl+F)'
+$ui.TxtSearchHint.Text = 'Search   (Ctrl+F)'
 
-# ---------------------------------------------------------------- keyboard: Ctrl+F search, Ctrl+Tab next page, Ctrl+Shift+Tab previous, Ctrl+1-9 the first pages
+# ---------------------------------------------------------------- keyboard: Ctrl+K quick actions, Ctrl+F search, Ctrl+Tab next page, Ctrl+Shift+Tab previous, Ctrl+1-9 the first pages
 function Get-NavVisible { @($NavPanel.Children | Where-Object { $_ -is [Windows.Controls.RadioButton] -and $_.Visibility -eq 'Visible' }) }
 function Step-Page([int]$Dir) {
     $v = @($NavPanel.Children | Where-Object { $_ -is [Windows.Controls.RadioButton] -and ($_.Visibility -eq 'Visible' -or $_.IsChecked) })
@@ -17994,11 +20778,111 @@ $Window.Add_PreviewKeyDown({
     $shift = [Windows.Input.Keyboard]::Modifiers -band [Windows.Input.ModifierKeys]::Shift
     $e = $_   # inside switch, $_ is the key name
     switch -Regex ("$($_.Key)") {
-        '^F$' { [void]$ui.TxtSearch.Focus(); $ui.TxtSearch.SelectAll(); $e.Handled = $true }
+        '^K$' { if (-not $e.IsRepeat) { Show-Quick }; $e.Handled = $true }
+        '^F$' { Hide-Quick; [void]$ui.TxtSearch.Focus(); $ui.TxtSearch.SelectAll(); $e.Handled = $true }
         '^Tab$' { Step-Page $(if ($shift) { -1 } else { 1 }); $e.Handled = $true }
         '^D([1-9])$' { $v = Get-NavVisible; $i = [int]$Matches[1] - 1; if ($i -lt $v.Count) { $v[$i].IsChecked = $true }; $e.Handled = $true }
     }
 })
+
+# ---------------------------------------------------------------- quick actions (Ctrl+K): finds pages, actions, games and tweaks, and runs them
+function Push-Button($B) { if ($B.IsEnabled) { $B.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) } else { Set-Status 'That is busy right now. Try again in a moment.' $true } }   # the button's own click, with its own questions
+function Open-Page([string]$Nav) { if ($ui[$Nav].IsChecked) { $ui.TxtSearch.Text = ''; Update-Search '' } else { $ui[$Nav].IsChecked = $true } }   # Update-Search '': back from a page without a menu entry
+# name, what it says below, more words to find it by, icon, what it does. If: only listed when true
+$QuickActs = @(
+    @{ N = 'Optimize Now'; S = 'The safe, recommended tweaks for this PC. It asks first.'; W = 'boost fps tweak apply'; I = 0xE945; R = { Open-Page 'NavDash'; Push-Button $ui.BtnOptimize } }
+    @{ N = 'Clean caches'; S = 'Browser, app and Windows Update caches. You stay logged in.'; W = 'clear cache temp files space cleaner'; I = 0xE74D; R = { Push-Button $ui.BtnClearCache } }
+    @{ N = 'Mute or unmute the microphone'; S = 'For every app at once.'; W = 'mic discord'; I = 0xE720; R = { Set-Status (Switch-MicMute) } }
+    @{ N = 'Swap headset and speakers'; S = 'Changes the sound device Windows plays on.'; W = 'audio output device switch'; I = 0xE7F6; R = { Set-Status (Switch-AudioOut) } }
+    @{ N = 'FPS overlay on or off'; S = 'Your live numbers on top of the game.'; W = 'counter'; I = 0xE9D2; R = { Set-Status (Switch-Overlay) } }
+    @{ N = 'Crosshair on or off'; S = 'A dot or cross in the middle of the screen.'; W = 'reticle aim'; I = 0xE81D; R = { Set-Status (Switch-Cross) } }
+    @{ N = 'Stretched resolution on or off'; S = 'Switches your screen between stretched and normal.'; W = '4:3 res'; I = 0xE740; R = { Set-Status (Switch-Stretch) } }
+    @{ N = 'Auto Game Mode on or off'; S = 'What Hype Tweaks switches by itself while you play.'; W = 'gaming'; I = 0xE7FC; R = { Set-Status (Switch-Gm) } }
+    @{ N = 'Dark mode on or off'; S = 'For Windows and its apps.'; W = 'theme light night'; I = 0xE793; R = { $ui.SwDarkMode.IsChecked = -not $ui.SwDarkMode.IsChecked; Push-Button $ui.SwDarkMode } }
+    @{ N = 'Pick a color from the screen'; S = 'Click any spot to copy its color code.'; W = 'eyedropper hex rgb'; I = 0xEF3C; R = { Open-Page 'NavToolbox'; Push-Button $ui.BtnEye } }
+    @{ N = 'Save the last moments as a clip'; S = 'Presses the save key of NVIDIA or Windows recording.'; W = 'record replay video'; I = 0xE714; R = { Set-Status (Save-Clip) } }
+    @{ N = 'Cancel the sleep timer'; S = 'The PC stays on.'; W = 'shutdown'; I = 0xE711; If = { $AppSettings.OffAt }; R = { Open-Page 'NavTime'; Set-OffTimer 0 } }
+    @{ N = 'Keep the PC awake on or off'; S = 'Stops the PC from going to sleep by itself.'; W = 'caffeine'; I = 0xE706; R = { Open-Page 'NavTime'; $ui.SwAwake.IsChecked = -not $ui.SwAwake.IsChecked; Push-Button $ui.SwAwake } }
+    @{ N = 'Run a speed test'; S = 'Measures your download, upload and ping. Uses some data.'; W = 'internet mbps'; I = 0xE968; R = { Open-Page 'NavNet'; $ui.BtnSpeed.BringIntoView(); Push-Button $ui.BtnSpeed } }
+    @{ N = 'Create a restore point'; S = 'Lets Windows go back to how it is now.'; W = 'backup safety'; I = 0xE777; R = { Open-Page 'NavDash'; Push-Button $ui.BtnRestore } }
+    @{ N = 'Revert everything'; S = 'Puts back what every tweak changed. It asks first.'; W = 'undo all restore original'; I = 0xE7A7; R = { Open-Page 'NavDash'; Push-Button $ui.BtnRevertAll } }
+    @{ N = 'Check for updates'; S = 'Looks for a newer Hype Tweaks.'; W = 'version upgrade'; I = 0xE895; R = { Open-Page 'NavSettings'; Push-Button $ui.BtnAppUpdCheck } }
+    @{ N = "What's new"; S = 'The newest things in Hype Tweaks.'; W = 'changelog release news'; I = 0xE789; R = { Show-News } }
+    @{ N = 'Fullscreen on or off'; S = 'The same as F11.'; W = 'window'; I = 0xE740; R = { Switch-Full } }
+    @{ N = 'Restart Hype Tweaks'; S = 'Closes the app and opens it again.'; W = 'reopen'; I = 0xE72C; R = { if (Test-AppBusy) { Set-Status 'Something is still running in the app. Try again when it is finished.' $true } else { Restart-App } } })
+$QuickFirst = 'Optimize Now', 'Clean caches', 'Sleep timer: 60 min', 'Mute or unmute the microphone', 'Restart File Explorer', 'FPS overlay on or off', 'Dark mode on or off'   # shown before you type
+$QuickFixPages = @{ explorer = 'taskbar start menu frozen'; net = 'internet ip dns'; audio = 'no sound'; time = 'clock' }   # more words for a few repairs
+function Get-Plain([string]$S) { ($S.Normalize('FormD') -creplace '\p{Mn}').ToLowerInvariant() }   # people search without accents
+function New-QuickItem([string]$Name, [string]$Sub, [string]$Kind, [string]$Words, $Icon, [scriptblock]$Run, $Arg) {
+    @{ Name = $Name; Sub = $Sub; Kind = $Kind; Icon = $(if ($Icon -is [string]) { $Icon } else { [string][char]$Icon }); Run = $Run; Arg = $Arg
+       Find = Get-Plain $(if ($script:LangNow) { "$Name`n$([HT.Live]::Of($Name))" } else { $Name }); Words = Get-Plain "$Words $(if ($Kind -ne 'Page') { $Sub })" }
+}
+function Get-QuickItems {
+    foreach ($a in $QuickActs) { if (-not $a.If -or (& $a.If)) { New-QuickItem $a.N $a.S 'Action' $a.W $a.I $a.R } }
+    $end = if ($AppSettings.OffSleep) { 'The PC goes to sleep. Your apps stay open.' } else { 'The PC shuts down. Open apps are closed without asking, so save your work.' }
+    foreach ($m in 30, 60, 120) { New-QuickItem "Sleep timer: $m min" $end 'Action' 'shutdown turn off later' 0xE708 { param($i) Open-Page 'NavTime'; Set-OffTimer $i.Arg } $m }
+    $n = 0; foreach ($k in $Fixes.Keys) { New-QuickItem $Fixes[$k][0] $Fixes[$k][1] 'Action' "fix repair $($QuickFixPages[$k])" 0xE90F { param($i) if ((Show-Dialog "$($i.Name)?" $i.Sub @('Run', 'Cancel') 'warn') -ne 'Run') { return }; Open-Page 'NavFixer'; $b = $ui.FixList.Children[$i.Arg].FindName('Slot').Content; Push-Button $b } $n; $n++ }
+    foreach ($k in $LookReady.Keys) { New-QuickItem "Theme: $k" 'Changes how Hype Tweaks looks. It restarts for that, and asks first.' 'Action' 'look color switch' 0xE790 { param($i) if ((Show-Dialog 'Change the theme?' "Hype Tweaks restarts to switch to $($i.Arg)." @('Restart now', 'Cancel') 'question') -eq 'Restart now') { Set-Look (Get-Look $LookReady[$i.Arg]); Restart-App } } $k }
+    foreach ($c in $NavOrig) { if ($Pages[$c.Name]) { New-QuickItem "$($c.Content)" "$($AboutInfo[$c.Name])" 'Page' "$($PageWords[$c.Name]) $($NavReal[$c.Name])" "$($c.Tag)" { param($i) Open-Page $i.Arg } $c.Name } }
+    if (-not $ScreenshotDir) { foreach ($g in @(Get-AllGames)) { New-QuickItem "$($g.Name)" 'Starts the game.' 'Game' "play $($g.Store)" 0xE768 { param($i) Start-Game $i.Arg } $g } }
+    foreach ($c in $Cards) { New-QuickItem $c.T.Title $c.T.Desc $(if ($c.Sw.IsChecked) { 'Tweak, on' } else { 'Tweak, off' }) '' 0xE9E9 { param($i) $ui.TxtSearch.Text = $i.Arg.T.Title } $c }
+}
+function Find-Quick($Items, [string]$Q, [int]$Max = 12) {   # the best matches first. Every word has to match somewhere; the start of the name counts most
+    $w = @((Get-Plain $Q) -split '\s+' | Where-Object { $_ }); if (-not $w) { return @(foreach ($n in $QuickFirst) { $Items | Where-Object { $_.Name -eq $n } | Select-Object -First 1 }) }
+    $all = $w -join ' '; $i = 0
+    $hits = foreach ($x in $Items) {
+        $i++; $p = 0; $ok = $true
+        foreach ($t in $w) {
+            $at = $x.Find.IndexOf($t, [StringComparison]::Ordinal)
+            if ($at -eq 0) { $p += 40 } elseif ($at -gt 0) { $p += $(if ($x.Find.Contains(" $t") -or $x.Find.Contains("`n$t")) { 25 } else { 8 }) } elseif (" $($x.Words)".Contains(" $t")) { $p += 10 } elseif ($x.Words.Contains($t)) { $p += 2 } else { $ok = $false; break }
+        }
+        if (-not $ok) { continue }; if ($x.Find.StartsWith($all)) { $p += 30 }; if ($x.Find -eq $all) { $p += 50 }
+        $p += switch -Wildcard ($x.Kind) { 'Page' { 6 } 'Action' { 5 } 'Game' { 7 } default { 0 } }
+        @{ P = $p * 10000 - $i; X = $x }
+    }
+    @($hits | Sort-Object { -$_.P } | Select-Object -First $Max | ForEach-Object { $_.X })
+}
+function Show-QuickList {
+    $script:QuickHits = @(Find-Quick $script:QuickItems $ui.TxtQuick.Text); $ui.QuickList.Children.Clear(); $i = 0
+    foreach ($x in $script:QuickHits) {
+        $b = New-Object Windows.Controls.Button -Property @{ Tag = $i++; Style = $Window.FindResource('QuickRow') }; [Windows.Automation.AutomationProperties]::SetName($b, "$([HT.Live]::Of($x.Name)), $([HT.Live]::Of($x.Kind))")
+        $b.Content = [HT.Theme]::Parse("<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><Grid.ColumnDefinitions><ColumnDefinition Width='34'/><ColumnDefinition/><ColumnDefinition Width='Auto'/></Grid.ColumnDefinitions>
+            <TextBlock Text='$(ConvertTo-XmlText $x.Icon)' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='16' Foreground='#C9C9CF' VerticalAlignment='Center'/>
+            <StackPanel Grid.Column='1'><TextBlock Text='$(ConvertTo-XmlText $x.Name)' FontSize='13.5' FontWeight='SemiBold' Foreground='#F2F4F8' TextTrimming='CharacterEllipsis'/><TextBlock Text='$(ConvertTo-XmlText $x.Sub)' FontSize='12' Foreground='#9A9AA2' TextTrimming='CharacterEllipsis'/></StackPanel>
+            <TextBlock Grid.Column='2' Text='$(ConvertTo-XmlText $x.Kind)' FontSize='11.5' Foreground='#9A9AA2' VerticalAlignment='Center' Margin='14,0,2,0'/></Grid>")
+        $b.Add_Click({ Invoke-Quick ([int]$this.Tag) }); $b.Add_GotKeyboardFocus({ Set-QuickPick ([int]$this.Tag) }); [void]$ui.QuickList.Children.Add($b)
+    }
+    $ui.TxtQuickNone.Visibility = if ($script:QuickHits) { 'Collapsed' } else { 'Visible' }; $ui.QuickScroll.ScrollToTop(); Set-QuickPick 0
+}
+function Set-QuickPick([int]$To) {
+    $n = $ui.QuickList.Children.Count; if (-not $n) { $script:QuickAt = -1; return }
+    $script:QuickAt = ($To + $n) % $n; foreach ($b in $ui.QuickList.Children) { $b.Style = $Window.FindResource($(if ($b.Tag -eq $script:QuickAt) { 'QuickRowOn' } else { 'QuickRow' })) }
+    $ui.QuickList.Children[$script:QuickAt].BringIntoView()
+    [Windows.Automation.AutomationProperties]::SetHelpText($ui.TxtQuick, [Windows.Automation.AutomationProperties]::GetName($ui.QuickList.Children[$script:QuickAt]))
+    if ($ui.TxtQuick.IsKeyboardFocused -and ($peer = [Windows.Automation.Peers.UIElementAutomationPeer]::FromElement($ui.TxtQuick))) { $peer.RaisePropertyChangedEvent([Windows.Automation.AutomationElementIdentifiers]::HelpTextProperty, '', [Windows.Automation.AutomationProperties]::GetHelpText($ui.TxtQuick)) }   # the focus stays in the box: tells a screen reader which row is picked
+}
+function Invoke-Quick([int]$At, [switch]$Toggle) {
+    if ($At -lt 0 -or $At -ge $script:QuickHits.Count) { return }; $x = $script:QuickHits[$At]
+    if ($Toggle -and $x.Kind -notlike 'Tweak*') { return }
+    Hide-Quick
+    try { if ($Toggle) { Invoke-CardAction $x.Arg (-not $x.Arg.Sw.IsChecked) } else { & $x.Run $x } } catch { Set-Status $_.Exception.Message $true }
+}
+function Show-Quick {
+    if ($ui.QuickOverlay.Visibility -eq 'Visible') { Hide-Quick; return }; if ($ui.Intro.Visibility -eq 'Visible' -or $ui.UpdOverlay.Visibility -eq 'Visible' -or $script:Aim) { return }
+    Hide-News; Hide-Notes; $script:QuickBack = [Windows.Input.Keyboard]::FocusedElement; $script:QuickItems = @(Get-QuickItems)
+    $ui.TxtQuick.Text = ''; $ui.QuickOverlay.Visibility = 'Visible'; Show-QuickList; [void]$ui.TxtQuick.Focus()
+}
+function Hide-Quick { if ($ui.QuickOverlay.Visibility -ne 'Visible') { return }; $ui.QuickOverlay.Visibility = 'Collapsed'; $ui.QuickList.Children.Clear(); $script:QuickItems = $null; if ($script:QuickBack -is [Windows.UIElement]) { [void]$script:QuickBack.Focus() }; $script:QuickBack = $null }
+$ui.TxtQuick.Add_TextChanged({ $ui.TxtQuickHint.Visibility = if ($ui.TxtQuick.Text) { 'Collapsed' } else { 'Visible' }; if ($ui.QuickOverlay.Visibility -eq 'Visible') { Show-QuickList } })
+$ui.QuickOverlay.Add_PreviewKeyDown({
+    $e = $_   # inside switch, $_ is the key name
+    switch ("$($e.Key)") {
+        'Escape' { $e.Handled = $true; Hide-Quick }
+        'Down' { $e.Handled = $true; Set-QuickPick ($script:QuickAt + 1); [void]$ui.TxtQuick.Focus() } 'Up' { $e.Handled = $true; Set-QuickPick ($script:QuickAt - 1); [void]$ui.TxtQuick.Focus() }
+        'Return' { $e.Handled = $true; if (-not $e.IsRepeat) { Invoke-Quick $script:QuickAt -Toggle:([bool]([Windows.Input.Keyboard]::Modifiers -band [Windows.Input.ModifierKeys]::Control)) } }
+    } })
+$ui.QuickOverlay.Add_MouseLeftButtonDown({ if ($_.OriginalSource -eq $ui.QuickOverlay) { Hide-Quick } })
+$ui.BtnQuick.Add_Click({ Show-Quick })
 
 # ---------------------------------------------------------------- the menu your way: names, icons, width (pins and order: Set-NavOrder)
 $NavIconSet = 'E734', 'EB51', 'E7FC', 'E945', 'E80F', 'E7F4', 'E962', 'E765', 'E767', 'E8D6', 'E714', 'E722', 'E713', 'E90F', 'E74D', 'E72E', 'E968', 'E774', 'E9D9', 'E950', 'E8B7', 'E896', 'E823', 'E76E'
@@ -18066,7 +20950,7 @@ foreach ($x in @('BtnHomePlay', 'NavLib'), @('BtnHomeClean', 'NavClean'), @('Btn
 # ---------------------------------------------------------------- one game: everything the app switches while it runs. "Name|value" lists like the other per-game options.
 # StretchGames, GmGames and GmCloseFor are the lists earlier versions saved; new: GamePlan high/balanced/keep, GameHz, GameColor vib,bright,contrast,gamma,temp, GameVol and GameAppVol in percent
 $GamePlans = @{ high = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'; balanced = '381b4222-f694-41f0-9685-ff5bb260df2e' }
-$GameKeys = 'GmGames', 'GmCloseFor', 'StretchGames', 'GamePlan', 'GameHz', 'GameColor', 'GameVol', 'GameAppVol'
+$GameKeys = 'GmGames', 'GmCloseFor', 'GameDisp', 'StretchGames', 'GamePlan', 'GameHz', 'GameColor', 'GameVol', 'GameAppVol'
 function Get-GameNum([string]$Key, [string]$Name, [int]$Min, [int]$Max) { $v = "$(Get-GameOpt $Key $Name)"; if ($v -match '^\d{1,4}$' -and [int]$v -ge $Min -and [int]$v -le $Max) { [int]$v } }   # $null when not set or damaged
 function Read-GameColor([string]$V) {
     if ($V -notmatch '^-?\d{1,3}(,-?\d{1,3}){4}$') { return }
@@ -18079,7 +20963,7 @@ function Get-GameMode([string]$Name) {   # @(w, h, hz, fixed) this game should r
     $n = if ($r) { $r } else { $c = [HT.Native]::CurrentMode(); @($c[0], $c[1]) }
     $all = @(Get-ModeHz $n[0] $n[1]); @($n[0], $n[1], $(if (-not $all) { -1 } elseif ($hz -in $all) { $hz } else { $all[0] }), $(if ($r) { Get-StretchFit } else { [HT.Native]::CurrentFixed() }))
 }
-function Test-GameSet([string]$Name) { [bool]@('StretchGames', 'GameHz', 'GameColor', 'GameVol', 'GameAppVol' | Where-Object { Get-GameOpt $_ $Name }).Count -or "$(Get-GameOpt 'GamePlan' $Name)" -in 'high', 'balanced' }   # does something even with Game Mode off
+function Test-GameSet([string]$Name) { [bool]@('GameDisp', 'StretchGames', 'GameHz', 'GameColor', 'GameVol', 'GameAppVol' | Where-Object { Get-GameOpt $_ $Name }).Count -or "$(Get-GameOpt 'GamePlan' $Name)" -in 'high', 'balanced' }   # does something even with Game Mode off
 function Test-GameSetup($G) { [bool]@($GameKeys | Where-Object { Get-GameOpt $_ $G.Name }).Count }
 # what the PC is set to now; small so the self-test can stand in for them
 function Get-PlanNow { [regex]::Match((powercfg /getactivescheme | Out-String), '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}').Value }
@@ -18093,12 +20977,19 @@ function Save-GameUndo($U) { Set-AppSetting 'GameUndo' $(if ($U.Count) { Convert
 function Start-GameSet($S) {
     $u = @{}; $S.Undo = $u; $n = $S.Name; $S.Bad = ''
     $plan = Get-GamePlan $n; if ($plan) { $cur = Get-PlanNow; if ($cur -and $cur -ne $GamePlans[$plan]) { $u.Plan = $cur; $u.PlanSet = $GamePlans[$plan]; Save-GameUndo $u; [void](powercfg /setactive $GamePlans[$plan]) } }
+    $d = "$(Get-GameOpt 'GameDisp' $n)"; $want = if ($d) { "$(Get-GameOpt 'DispProfiles' $d)" }   # before the resolution: that one is for the main screen of the setup. No question here: it was saved from a working screen, and it is not saved in Windows
+    if ($d -and -not $want) { $S.Bad = " Its screen setup $d was deleted." }
+    elseif ($want -and -not $script:Keep -and -not $StretchTimer.IsEnabled -and ($cur = Get-ScreensNow) -and -not (Test-ScreensSame $cur $want)) {
+        $u.Disp = $cur; $u.DispSet = $want; Save-GameUndo $u; $r = Set-ScreensNow $want 0x80
+        if ($r -ne 0) { $u.Remove('Disp'); $u.Remove('DispSet'); Save-GameUndo $u; $S.Bad = " $(Get-ScreensError $r)" }
+        elseif ($is = Get-ScreensNow) { $u.DispSet = $is; Save-GameUndo $u }   # what it really became
+    }
     $m = Get-GameMode $n
     if ($m -and $m[2] -lt 0) { $S.Bad = " It is set to $($m[0]) x $($m[1]), but your screen does not list that resolution. See the Stretched Res page." }
     elseif ($m) {
         $cur = Get-ScreenNow; $want = "$($m[0])x$($m[1])@$($m[2])/$($m[3])"
         if (($cur -replace '/.*') -ne ($want -replace '/.*')) {
-            if ((Get-StretchFor $n) -and $cur -notmatch '/1$' -and -not $AppSettings.NativeMode) { Set-AppSetting 'NativeMode' ($cur -replace '/.*') }
+            if (-not $u.Disp -and (Get-StretchFor $n) -and $cur -notmatch '/1$' -and -not $AppSettings.NativeMode) { Set-AppSetting 'NativeMode' ($cur -replace '/.*') }
             $u.Mode = $cur; $u.ModeSet = $want; Save-GameUndo $u
             if ((Set-ScreenNow $want) -ne 0) { $u.Remove('Mode'); $u.Remove('ModeSet'); Save-GameUndo $u; $S.Bad = ' The screen refused its resolution.' }
             else { $u.ModeSet = Get-ScreenNow; Save-GameUndo $u }   # what it really became: Windows calls 60 Hz 59 on many screens
@@ -18126,6 +21017,8 @@ function Undo-GameSet($U) {   # each thing goes back only if it is still what th
         if ($NvOk -and [int]$U.Vib -ge 50 -and [math]::Abs([HT.Native]::GetVibrance() - $c.Vib) -le 1) { [void][HT.Native]::SetVibrance([int]$U.Vib) }
         if (-not $script:Keep) { Remove-Item $ColorPause -ErrorAction SilentlyContinue }
     }
+    # after the resolution and the colors, which were set on the setup's main screen. HDR may differ: a game or you switched it, or a restart brought everything back but HDR
+    if ($U.Disp -and "$($script:Keep.Kind)" -in '', 'color' -and ($is = Get-ScreensNow) -and -not (Test-ScreensSame $is "$($U.Disp)") -and ((Test-ScreensSame $is "$($U.DispSet)" -NoHdr) -or (Test-ScreensSame $is "$($U.Disp)" -NoHdr))) { [void](Set-ScreensBack "$($U.Disp)") }
     if ("$($U.VolSet)" -match '^\d{1,3}$' -and "$($U.Vol)" -match '^\d{1,3}$' -and "$($U.VolDev)" -and ($d = Get-SoundNow "$($U.VolDev)") -and [math]::Abs($d.Vol - [int]$U.VolSet) -le 1) { Set-SoundNow ([int]$U.Vol) $d.Dev }
     Set-AppSetting 'GameUndo' $null
 }
@@ -18140,6 +21033,7 @@ function Get-GameSummary($G) {   # one line: what happens when it starts
         if ($gm) { 'Game Mode turns on' }
         switch (Get-GamePlan $n) { 'high' { 'High performance power plan' } 'balanced' { 'Balanced power plan' } }
         if ($gm -and $AppSettings.GmUpd) { 'Windows Update pauses' }
+        if ($d = Get-GameOpt 'GameDisp' $n) { "screen setup $d" }
         if ($m -and $m[2] -gt 0) { "$($m[0]) x $($m[1]) at $($m[2]) Hz" }
         if (Read-GameColor "$(Get-GameOpt 'GameColor' $n)") { 'its own screen colors' }
         if ($null -ne $v) { "PC volume $v%" })
@@ -18170,6 +21064,8 @@ function Show-GamePanel($G) {
     $r = $ui.GameRows; $r.Children.Clear(); $r.RowDefinitions.Clear()
     Add-GameRow $r 'Game Mode' "$(if ($AppSettings.GmOn) { 'The main switch in the Game Hub is on.' } else { 'The main switch in the Game Hub is off.' })" (New-GameChoice 'GmGames' ([ordered]@{ 'Follow the main switch' = ''; 'Always on' = 'on'; 'Never' = 'off' }) "$(Get-GameOpt 'GmGames' $n)")
     Add-GameRow $r 'Power plan' "Normal: High performance when Game Mode is on$(if ($DualX3d) { ' (not on your CPU, which needs Balanced)' })." (New-GameChoice 'GamePlan' ([ordered]@{ 'Normal' = ''; 'High performance' = 'high'; 'Balanced' = 'balanced'; 'Do not touch' = 'keep' }) "$(Get-GameOpt 'GamePlan' $n)")
+    $c = [ordered]@{ 'No change' = '' }; foreach ($x in @(Get-ScreenNames) + "$(Get-GameOpt 'GameDisp' $n)" | Where-Object { $_ }) { $c[$x] = $x }
+    Add-GameRow $r 'Screen setup' $(if ($c.Count -gt 1) { 'All your screens at once, saved on the Display page. Goes back when the game closes.' } else { 'All your screens at once. Save a setup on the Display page first, then pick it here.' }) (New-GameChoice 'GameDisp' $c "$(Get-GameOpt 'GameDisp' $n)")
     # resolutions this screen lists, plus the one saved for the game and the one picked on the Stretched Res page
     $st = Get-StretchFor $n; $modes = Get-StretchModes; $nat = Get-NativeMode; $c = [ordered]@{ 'No change' = '' }
     foreach ($p in @($StretchPresets) + @(, $script:StretchPick)) { if ($p -and $modes.ContainsKey("$($p[0])x$($p[1])") -and -not ($p[0] -eq $nat[0] -and $p[1] -eq $nat[1]) -and ($p[0] -le $nat[0] -and $p[1] -le $nat[1])) { $c["$($p[0]) x $($p[1])"] = "$($p[0])x$($p[1])" } }
@@ -18286,7 +21182,7 @@ $ui.BtnBench.Add_Click({
             $run = $out | ConvertFrom-Json -ErrorAction Stop
             $runs = @(Read-Bench) + $run
             if (-not (Test-Path $DataDir)) { New-Item $DataDir -ItemType Directory -Force | Out-Null }
-            ConvertTo-Json @($runs) -Depth 3 | Set-Content $BenchFile -Encoding UTF8
+            try { Save-Text $BenchFile (ConvertTo-Json @($runs) -Depth 3) } catch { }
             Show-Bench $runs -Animate; Test-Ach
             $ui.TxtBenchStage.Text = "Finished! Grade $($ui.TxtGrade.Text)."
             Set-Status $(if ($runs.Count -eq 1) { 'Baseline saved. Apply tweaks, restart, then run the benchmark again.' } else { 'Benchmark finished.' })
@@ -18316,7 +21212,7 @@ $Window.Add_ContentRendered({
         Invoke-Bg $RestoreWork @{ SkipIfRecent = $true } { param($out) $script:RestoreRunning = $false; Show-RestoreResult $out }
     } else { $ui.TxtSafety.Text = 'Safety: daily restore point is off (Settings). Tweak backups and Undo still work.' }
     if ($ui.Intro.Visibility -ne 'Visible' -and -not $SelfTest -and -not $ScreenshotDir) { Show-Welcome }   # with the intro, its fade shows it
-    if (-not $ScreenshotDir) { $GameTimer.Start(); if ($null -eq $script:LibGames) { Start-LibScan }; Set-Hotkeys ($AppSettings.Hotkeys -ne $false); $DiscordTimer.Start(); Update-Discord; if ($AppSettings.EqOn) { $why = Start-EqEngine; if ($why) { Set-Status "EQ: $why" $true } } }
+    if (-not $ScreenshotDir) { $GameTimer.Start(); if ($null -eq $script:LibGames) { Start-LibScan }; Set-Hotkeys ($AppSettings.Hotkeys -ne $false); if ($AppSettings.ClipHist) { Set-ClipHist $true }; $DiscordTimer.Start(); Update-Discord; if ($AppSettings.EqOn) { $why = Start-EqEngine; if ($why) { Set-Status "EQ: $why" $true } } }
     if (-not $ScreenshotDir -and $AppSettings.StartPage -and $ui["$($AppSettings.StartPage)"] -and "$($AppSettings.StartPage)" -ne 'NavDash') { $ui["$($AppSettings.StartPage)"].IsChecked = $true }
     if ("$(Get-Content $UpdTriedFile -ErrorAction SilentlyContinue)".Trim() -eq "v$AppVersion") { Remove-Item $UpdTriedFile -ErrorAction SilentlyContinue; Set-Status "Updated to v$AppVersion. See what's new under Settings > All releases." }
     if (-not $ScreenshotDir) { Show-UpdateResult }
@@ -18332,7 +21228,8 @@ $Window.Add_ContentRendered({
             if ($t -and $t.Actions[0].Execute -eq 'powershell.exe') { [void](Set-ScheduledTask -TaskName $n[0] -Action (New-ScheduledTaskAction -Execute "$env:windir\System32\conhost.exe" -Argument "--headless powershell.exe $($t.Actions[0].Arguments -replace '-WindowStyle Hidden ')")) }
             $t = Get-ScheduledTask -TaskName $n[1] -ErrorAction SilentlyContinue
             if ($t -and $t.Settings.Priority -eq 7) { $t.Settings.Priority = 4; [void](Set-ScheduledTask -InputObject $t) }
-        } @($AutoTask, $StartTask) { }
+            if ($t -and $n[2] -notmatch '\\(powershell|pwsh)(_ise)?\.exe$' -and -not (Test-Path -LiteralPath $t.Actions[0].Execute.Trim('"'))) { $t.Actions[0].Execute = $n[2]; [void](Set-ScheduledTask -InputObject $t) }   # the exe was moved or renamed
+        } @($AutoTask, $StartTask, [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) { }
     }
     }
 })
@@ -18373,14 +21270,15 @@ $UpdateDownloadWork = {
         if (-not $want.Success) { throw 'the release has no checksum, so it cannot be verified' }   # never install an unverified file
         if ($o.Url -notmatch '^https://github\.com/') { throw 'the download is not on GitHub' }
         for ($i = 1; $i -le 3; $i++) {   # a dropped connection should not cost the update
-            try { Invoke-WebRequest $o.Url -OutFile $o.Dest -UseBasicParsing -TimeoutSec 300 -ErrorAction Stop; break }
+            try { (New-Object Net.WebClient).DownloadFile($o.Url, $o.Dest); break }   # not -OutFile: it reads [ ] in the app's folder as a pattern
+           
             catch { if ($i -eq 3) { throw "download failed ($($_.Exception.Message))" }; Start-Sleep -Seconds (2 * $i) }
         }
-        if ((Get-FileHash $o.Dest -Algorithm SHA256).Hash -ne $want.Groups[1].Value) { throw 'download is damaged (checksum mismatch)' }
+        if ((Get-FileHash -LiteralPath $o.Dest -Algorithm SHA256).Hash -ne $want.Groups[1].Value) { throw 'download is damaged (checksum mismatch)' }
         $fs = [IO.File]::OpenRead($o.Dest); $mz = $fs.ReadByte() -eq 0x4D -and $fs.ReadByte() -eq 0x5A; $fs.Close()
         if (-not $mz) { throw 'download is not a Windows program' }
         'OK'
-    } catch { Remove-Item $o.Dest -Force -ErrorAction SilentlyContinue; "ERR: $($_.Exception.Message)" }
+    } catch { Remove-Item -LiteralPath $o.Dest -Force -ErrorAction SilentlyContinue; "ERR: $($_.Exception.Message)" }
 }
 function Test-NewerVersion([string]$Tag, [string]$Current) {
     $v = $null; [version]::TryParse($Tag.TrimStart('v', 'V'), [ref]$v) -and $v -gt [version]$Current
@@ -18415,6 +21313,7 @@ function Start-AppUpdCheck([switch]$Manual) {
         if (-not $script:UpdManual -and $out -notmatch '"Tag"') { $t = New-Object Windows.Threading.DispatcherTimer; $t.Interval = [TimeSpan]::FromMinutes(5); $t.Add_Tick({ $this.Stop(); Start-AppUpdCheck }); $t.Start() } }   # no internet yet at sign-in: try again later
     $script:UpdManual = [bool]$Manual
 }
+function Test-AppBusy { [bool]($script:MoveJob -or $script:SaveBusy -or $script:UnBusy -or $script:DlBusy -or $script:BinJob -or $script:CleanBusyNow -or $script:FixBusy -or $script:RenOp -or $script:Shred -or $script:PicJob -or $script:DbkJob) }   # work that a restart would cut off
 function Show-UpdateOffer([string]$Out, [switch]$Manual) {
     $r = try { $Out | ConvertFrom-Json -ErrorAction Stop } catch { $null }   # offline, rate-limited or odd reply: stay quiet
     $script:AppUpdChecked = Get-Date
@@ -18431,8 +21330,12 @@ function Show-UpdateOffer([string]$Out, [switch]$Manual) {
     # auto-install on open; one try per version, so a swap that fails (exe locked) cannot restart the app in a loop
     $tried = "$(Get-Content $UpdTriedFile -ErrorAction SilentlyContinue)".Trim()
     if (-not $Manual -and -not $script:GameNow -and $AppSettings.AutoUpdate -and (Test-RunningExe) -and $r.Url -and $tried -ne $r.Tag) {
-        Set-Content $UpdTriedFile $r.Tag
-        $ui.BtnUpdNow.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Button]::ClickEvent)))
+        $t = New-Object Windows.Threading.DispatcherTimer; $t.Interval = [TimeSpan]::FromSeconds(1); $t.Tag = $r.Tag
+        $t.Add_Tick({
+            if ($ui.UpdOverlay.Visibility -ne 'Visible' -or $script:GameNow -or -not $ui.BtnUpdNow.IsEnabled) { $this.Stop(); return }
+            if (Test-AppBusy) { return }   # waits; only a real try counts as the one try
+            $this.Stop(); Set-Content $UpdTriedFile $this.Tag; $ui.BtnUpdNow.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Button]::ClickEvent)))
+        }); $t.Start()
     }
 }
 function Start-Anim($Target, $Prop, [double]$To, [int]$Ms, $Ease = $null, [int]$Delay = 0) {
@@ -18469,6 +21372,53 @@ function Show-UpdateFailed([string]$Why) {   # every failure offers the release 
     $ui.TxtUpdNow.Text = 'Try again'; $ui.BtnUpdNow.IsEnabled = $true; $ui.BtnUpdLater.IsEnabled = $true; $ui.BtnUpdManual.Visibility = 'Visible'
 }
 $ui.BtnUpdManual.Add_Click({ Start-Process explorer.exe $(if ($script:UpdInfo.Page) { $script:UpdInfo.Page } else { "https://github.com/$UpdateRepo/releases/latest" }) })
+# ---------------------------------------------------------------- what's new: opens by itself once after an update, later from About. One line each: Title | what it does | page (NavX) or Quick
+# To add one: put a line at the top. People see each line once, so old ones can stay. A line for a page that does not exist is caught by the self-test.
+$NewsText = @'
+Quick actions | Press Ctrl+K anywhere in the app, type a few letters and press Enter. It finds pages, tweaks, games and actions like cleaning caches or muting your mic. | Quick
+Routines | When this happens, do that: dim the screens when you walk away, save power on battery, or change the power plan when a game starts. All off until you turn one on. | NavRoutines
+Four new themes | Midnight, Gold, Mono and Sakura. Pick one under Themes, or type its name in Quick actions. | NavSettings
+Bottleneck Finder | Press Start, play a few minutes, and it tells you what holds your FPS back and what to do. | NavFpsTool
+Network Tools | See which program uses your internet right now, block one with a click, and find the best Wi-Fi channel. | NavNetTools
+Game Sessions | A log of every time you play, with FPS and temperatures when they were measured. | NavSess
+Screen setups | Save your screens the way they are now and switch with one click, or for one game. | NavDisplay
+Soundboard | Your own sounds as buttons, each with its own hotkey and volume. | NavSound
+Overwatch 2, Marvel Rivals, GTA V and FiveM | Their settings have a page under Game Profiles, with a one-click setup and Restore. | NavProfiles
+Driver Backup | Save your drivers before you reinstall Windows, and put one or all of them back. | NavDrivers
+Right-Click Menu | Switch off the entries that programs added to the Windows right-click menu. | NavCtx
+Rename many files | Give many files new names at once with a preview and undo, or delete files for good. | NavFiles
+Saved texts | Copy a text you use often with a click or a hotkey. A clipboard history is there too, off until you turn it on. | NavToolbox
+'@
+function Read-News([string]$Text) {
+    foreach ($l in ($Text -split '\r?\n')) { $p = @($l -split '\|' | ForEach-Object { $_.Trim() }); if ($p.Count -eq 3 -and $p[0] -and $p[1]) { [pscustomobject]@{ Title = $p[0]; Text = $p[1]; Go = $p[2] } } }
+}
+function Get-NewsNew($List, $Seen, [string]$WasVersion) {   # what to show after an update; a first start shows nothing, there everything is new
+    if (-not $WasVersion) { return }; $s = @($Seen | Where-Object { $_ }); @($List | Where-Object { $_.Title -notin $s })
+}
+function Test-News {   # called once at start, before the new version is noted down
+    $l = @(Read-News $NewsText); $new = @(Get-NewsNew $l $AppSettings.NewsSeen "$($AppSettings.SeenVersion)")
+    if ($new -or -not $AppSettings.NewsSeen) { Set-AppSetting 'NewsSeen' @($l | ForEach-Object { $_.Title }) }
+    if ($new) { Show-News $new }
+}
+function Show-News($List) {
+    if (-not $List) { $List = @(Read-News $NewsText) }; $ui.TxtNewsVer.Text = "$AppName v$AppVersion"; $ui.NewsList.Children.Clear()
+    foreach ($x in $List) {
+        $icon = if ($x.Go -eq 'Quick') { [string][char]0xE721 } elseif ($Pages[$x.Go]) { $NavReal["icon:$($x.Go)"] } else { [string][char]0xE735 }
+        $c = [HT.Theme]::Parse("<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Margin='0,0,0,18'><Grid.ColumnDefinitions><ColumnDefinition Width='50'/><ColumnDefinition/><ColumnDefinition Width='Auto'/></Grid.ColumnDefinitions>
+            <Border Width='36' Height='36' CornerRadius='9' Background='#2A1015' HorizontalAlignment='Left' VerticalAlignment='Top'><TextBlock Text='$(ConvertTo-XmlText $icon)' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='16' Foreground='#FF4A62' HorizontalAlignment='Center' VerticalAlignment='Center'/></Border>
+            <StackPanel Grid.Column='1' Margin='0,0,16,0'><TextBlock Text='$(ConvertTo-XmlText $x.Title)' FontSize='14.5' FontWeight='SemiBold' Foreground='#F2F4F8' TextWrapping='Wrap'/><TextBlock Text='$(ConvertTo-XmlText $x.Text)' FontSize='12.5' Foreground='#9A9AA2' TextWrapping='Wrap' Margin='0,3,0,0'/></StackPanel>
+            <ContentControl x:Name='Slot' Grid.Column='2' VerticalAlignment='Center' Focusable='False'/></Grid>")
+        if ($x.Go -eq 'Quick' -or $Pages[$x.Go]) { $b = New-Pill 'Open' $false $x.Go { Hide-News; if ($this.Tag -eq 'Quick') { Show-Quick } else { Open-Page $this.Tag } }; $b.Margin = '0'; [Windows.Automation.AutomationProperties]::SetName($b, "Open: $($x.Title)"); $c.FindName('Slot').Content = $b }
+        [void]$ui.NewsList.Children.Add($c)
+    }
+    $ui.NewsScroll.ScrollToTop(); $ui.NewsOverlay.Visibility = 'Visible'; [void]$ui.BtnNewsClose.Focus()
+}
+function Hide-News { $ui.NewsOverlay.Visibility = 'Collapsed' }
+$ui.BtnNewsClose.Add_Click({ Hide-News })
+$ui.BtnNewsAll.Add_Click({ Start-Process explorer.exe "https://github.com/$UpdateRepo/releases" })
+$ui.NewsOverlay.Add_MouseLeftButtonDown({ if ($_.OriginalSource -eq $ui.NewsOverlay) { Hide-News } })
+$ui.NewsOverlay.Add_PreviewKeyDown({ if ($_.Key -eq 'Escape') { $_.Handled = $true; Hide-News } })
+
 # after an update: say it worked, or why it did not, and clear the old exe the swap left behind
 function Show-UpdateResult {
     if (-not (Test-RunningExe)) { return }
@@ -18478,6 +21428,7 @@ function Show-UpdateResult {
     $log = Join-Path $DataDir 'update-log.txt'; $res = "$(Get-Content $log -ErrorAction SilentlyContinue)".Trim(); Remove-Item $log -ErrorAction SilentlyContinue
     if ($res -like 'FAIL*') { Set-Status "The last update could not be installed ($($res.Substring(4).Trim())). Settings > Check for updates tries again." $true; Send-Alert 'upd' 'The last update was not installed' "$($res.Substring(4).Trim()) Press Check for updates in Settings to try again." 'NavSettings' 'Open Settings' }
     elseif ($AppSettings.SeenVersion -and "$($AppSettings.SeenVersion)" -ne $AppVersion) { Set-Status "Updated to v$AppVersion. See what's new in Settings > Updates." }
+    Test-News
     if ("$($AppSettings.SeenVersion)" -ne $AppVersion) { Set-AppSetting 'SeenVersion' $AppVersion }
 }
 $ui.BtnUpdLater.Add_Click({ Hide-UpdatePopup; Set-Status "Update saved for later: click ""Update to $($script:UpdInfo.Tag)"" in the sidebar any time." })
@@ -18488,6 +21439,7 @@ $ui.BtnUpdNow.Add_Click({
     $exe = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
     if (-not $r.Url -or $exe -match '\\(powershell|pwsh)\.exe$') { Start-Process explorer.exe $r.Page; Hide-UpdatePopup; return }   # running the .ps1: the release page has the exe
     if ($script:MoveJob) { Set-Status 'A game is being moved. Install the update when that is finished.' $true; return }
+    if (Test-AppBusy) { Set-Status 'Something is still running in the app. Install the update when it is finished.' $true; return }
     $script:UpdExe = $exe; $script:UpdNew = "$exe.new"
     $ui.BtnUpdNow.IsEnabled = $false; $ui.BtnUpdLater.IsEnabled = $false; $ui.TxtUpdNow.Text = 'Downloading...'
     $ui.UpdProgBox.Visibility = 'Visible'; $ui.UpdProg.Value = 0; $ui.UpdProgTxt.Text = 'Starting download...'
@@ -18533,7 +21485,7 @@ function Show-Settings {
     $ui.SwStartWin.IsChecked = [bool](Get-ScheduledTask -TaskName $StartTask -ErrorAction SilentlyContinue)
     $ui.SwStartWin.IsEnabled = Test-RunningExe
     if (-not (Test-RunningExe)) { $ui.TxtStartWin.Text = 'Available in the .exe version.' }
-    $n = @((Read-Backup).Keys).Count
+    $n = @((Read-Backup).Keys -notlike 'ctx|*').Count
     $ui.TxtDataInfo.Text = "Backups of $n changed setting(s), configs and app settings are kept in $DataDir. Your license and backups survive updates."
     $ui.TxtAbout.Text = "$AppName v$AppVersion"
     Show-Configs
@@ -18544,7 +21496,7 @@ function Show-Configs {
     $files = @(Get-ChildItem $ConfigDir -Filter *.json -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
     if (-not $files) { [void]$ui.CfgList.Children.Add((New-Card 'No saved configs yet' 'Click "Save current setup" to keep a snapshot of the tweaks you have on now.' @() $null)); return }
     foreach ($f in $files) {
-        $cnt = try { @((Get-Content $f.FullName -Raw | ConvertFrom-Json).tweaks).Count } catch { 0 }
+        $cnt = try { @((Get-Content -LiteralPath $f.FullName -Raw | ConvertFrom-Json).tweaks).Count } catch { 0 }
         $sp = New-Object Windows.Controls.StackPanel; $sp.Orientation = 'Horizontal'
         foreach ($a in @('Apply', 'Btn'), @('Export', 'Ghost'), @('Delete', 'Danger')) {
             $b = New-Object Windows.Controls.Button; $b.Content = $a[0]; $b.Style = $Window.FindResource($a[1]); $b.Tag = @{ Act = $a[0]; Path = $f.FullName; Name = $f.BaseName }
@@ -18560,9 +21512,9 @@ function Show-Configs {
                     }
                     'Export' {
                         $dlg = New-Object Microsoft.Win32.SaveFileDialog; $dlg.Filter = 'Hype Tweaks setup (*.json)|*.json'; $dlg.FileName = "$($t.Name).json"
-                        if ($dlg.ShowDialog()) { Copy-Item $t.Path $dlg.FileName -Force; Set-Status "Exported ""$($t.Name)"" to $($dlg.FileName)." }
+                        if ($dlg.ShowDialog()) { try { Copy-Item -LiteralPath $t.Path $dlg.FileName -Force -ErrorAction Stop; Set-Status "Exported ""$($t.Name)"" to $($dlg.FileName)." } catch { Set-Status "Could not export: $($_.Exception.Message)" $true } }
                     }
-                    'Delete' { if ((Show-Dialog "Delete ""$($t.Name)""?" 'Only the saved config is deleted. Your current tweaks do not change.' @('Delete', 'Cancel') 'danger') -eq 'Delete') { Remove-Item $t.Path -Force; Show-Configs; Set-Status "Deleted config ""$($t.Name)""." } }
+                    'Delete' { if ((Show-Dialog "Delete ""$($t.Name)""?" 'Only the saved config is deleted. Your current tweaks do not change.' @('Delete', 'Cancel') 'danger') -eq 'Delete') { Remove-Item -LiteralPath $t.Path -Force; Show-Configs; Set-Status "Deleted config ""$($t.Name)""." } }
                 }
             })
         }
@@ -18598,7 +21550,7 @@ $ui.BtnCfgImport.Add_Click({
     $dlg = New-Object Microsoft.Win32.OpenFileDialog; $dlg.Filter = 'Hype Tweaks setup (*.json)|*.json'
     if (-not $dlg.ShowDialog()) { return }
     try { [void](Read-SetupFile $dlg.FileName) } catch { Set-Status "Import failed: $($_.Exception.Message)" $true; return }
-    New-Item $ConfigDir -ItemType Directory -Force | Out-Null; Copy-Item $dlg.FileName (Join-Path $ConfigDir ([IO.Path]::GetFileName($dlg.FileName))) -Force
+    New-Item $ConfigDir -ItemType Directory -Force | Out-Null; Copy-Item -LiteralPath $dlg.FileName (Join-Path $ConfigDir ([IO.Path]::GetFileName($dlg.FileName))) -Force
     Show-Configs; Set-Status "Imported $([IO.Path]::GetFileNameWithoutExtension($dlg.FileName)). Click Apply to use it."
 })
 $ui.BtnOpenData.Add_Click({ New-Item $DataDir -ItemType Directory -Force | Out-Null; Start-Process explorer.exe $DataDir })
@@ -18606,19 +21558,20 @@ $ui.BtnUndoAll.Add_Click({ $ui.BtnRevertAll.RaiseEvent((New-Object Windows.Route
 $ui.BtnResetApp.Add_Click({
     if ((Show-Dialog 'Reset app settings?' "Puts the Settings switches back to default, resets your screen colors and forgets the selected game profile.`n`nYour tweaks, backups, saved configs, macros, added games, notes and license are kept." @('Reset', 'Cancel') 'warn') -ne 'Reset') { return }
     # your own things stay, above all SpecOrig: the only record of the real part names after a rename on LARP Specs
-    $keep = @{}; foreach ($k in 'SpecOrig', 'SpecCpu', 'NativeMode', 'Macros', 'MacroPick', 'CustomGames', 'HiddenGames', 'WidgetNotes', 'SeenVersion', 'TabsLayout', 'WelcomeSeen', 'DefExcl', 'Simple', 'Looks', 'GameUndo') { if ($null -ne $AppSettings[$k]) { $keep[$k] = $AppSettings[$k] } }
-    foreach ($k in 'SaveDirs', 'SaveRoot', 'SaveKeep', 'SaveAuto') { if ($null -ne $AppSettings[$k]) { $keep[$k] = $AppSettings[$k] } }
-    Remove-Item $SettingsFile, $ProfileFile -ErrorAction SilentlyContinue
+    $keep = @{}; foreach ($k in 'SpecOrig', 'SpecCpu', 'NativeMode', 'Macros', 'MacroPick', 'CustomGames', 'Sounds', 'DispProfiles', 'GameDisp', 'HiddenGames', 'WidgetNotes', 'SeenVersion', 'TabsLayout', 'WelcomeSeen', 'DefExcl', 'Simple', 'Looks', 'GameUndo', 'OffAt', 'OffSleep', 'MicMuted') { if ($null -ne $AppSettings[$k]) { $keep[$k] = $AppSettings[$k] } }
+    foreach ($k in 'SaveDirs', 'SaveRoot', 'SaveKeep', 'SaveAuto', 'Routines', 'RoutineUndo', 'NewsSeen') { if ($null -ne $AppSettings[$k]) { $keep[$k] = $AppSettings[$k] } }
+    Set-ClipHist $false
+    Remove-Item $SettingsFile, "$SettingsFile.bak", $ProfileFile -ErrorAction SilentlyContinue
     $script:AppSettings = @{ AutoUpdate = $true; Restore = $true; Confirm = $false; Alerts = $true; GmPower = $true; GmUpd = $true; GmSum = $true; OvPos = 'TL'; OvItems = @('Fps', 'Cpu', 'Gpu', 'Temp', 'Ping') } + $keep
     Set-AppSetting 'Restore' $true
-    Reset-ScreenColor
+    if (Test-Path $ColorFile) { Reset-ScreenColor }   # never set here: the vibrance from the NVIDIA app is the user's own
     Reset-Menu; Set-AppScale 1
     Show-Settings; Set-Status 'App settings reset.'
 })
 $ui.BtnGitHub.Add_Click({ Start-Process explorer.exe "https://github.com/$UpdateRepo" })
 $ui.BtnAboutUpd.Add_Click({ Start-AppUpdCheck -Manual; $ui.TxtAboutUpd.Text = 'Checking...' })
 $ui.BtnAboutDiscord.Add_Click({ Start-Process explorer.exe $DiscordUrl }); $ui.BtnAboutTour.Add_Click({ Show-Tour })
-$ui.BtnAboutNews.Add_Click({ Start-Process explorer.exe "https://github.com/$UpdateRepo/releases" })
+$ui.BtnAboutNews.Add_Click({ Show-News })
 $ui.BtnAboutBug.Add_Click({ Start-Process explorer.exe "https://github.com/$UpdateRepo/issues/new" })
 $ui.BtnReport.Add_Click({ Start-Process explorer.exe "https://github.com/$UpdateRepo/issues/new" })
 
@@ -18744,11 +21697,12 @@ function Test-Timers {   # with the live readings, every 1.5 seconds
     if ($at) {
         if ($now -gt $at.AddMinutes(2)) { Set-AppSetting 'OffAt' $null; Set-Awake; Show-OffTimer }   # something stopped the shutdown
         elseif (($at - $now).TotalMinutes -le 5 -and -not $script:OffWarned) { $script:OffWarned = $true; Send-Alert 'off' $(if ($AppSettings.OffSleep) { 'The PC goes to sleep soon' } else { 'The PC turns off soon' }) "At $($at.ToString('t')). Save your work, or cancel the timer." 'NavTime' 'Open the timer' }
-        elseif ($ui.PageTime.IsVisible) { Show-OffTimer }
+        elseif ($ui.PageTime.IsVisible -and $script:OffLeft -ne ($m = [math]::Ceiling(($at - $now).TotalMinutes))) { $script:OffLeft = $m; Show-OffTimer }   # once a minute: a rebuild takes the keyboard focus away
     }
     $play = $script:GameNow -and -not $script:GameNow.Pending
     if (Test-Break $now ([bool]$play)) { Send-Alert 'break' 'Time for a break' "You have played for $([int]$AppSettings.BreakMin / 60) hour(s). Stand up, drink something, and rest your eyes." 'NavTime' 'Change this' }
     Update-Dim; Add-TempSample $now; Test-MicMute
+    Test-Routines $now
     if (($script:TimerTick++ % 40) -ne 10) { return }   # the rest once a minute
     if ($ui.PageTime.IsVisible) { Show-Goal }
     if ($play -and (Test-Goal $now.ToString('yyyy-MM-dd'))) { Send-Alert 'goal' 'You reached your play time for today' "You wanted to stop after $([int]$AppSettings.GoalMin / 60) h. Finish your round and call it a day." 'NavTime' 'Change this' }
@@ -18818,18 +21772,19 @@ if (-not $SelfTest -and -not $ScreenshotDir) { if ($AppSettings.MicMuted) { [voi
 $script:DimWins = @()
 function Get-DimRects($Screens, $Game) { if (@($Screens).Count -gt 1) { @($Screens | Where-Object { "$_" -ne "$Game" }) } }
 function Update-Dim {
-    $s = $script:GameNow; $want = @()
-    if ($AppSettings.DimOn -and $s -and -not $s.Pending) {
-        $all = [System.Windows.Forms.Screen]::AllScreens; $h = try { [Diagnostics.Process]::GetProcessById([int]$s.Pid).MainWindowHandle } catch { [IntPtr]::Zero }
-        $on = if ($h -ne [IntPtr]::Zero) { [System.Windows.Forms.Screen]::FromHandle($h) } else { [System.Windows.Forms.Screen]::PrimaryScreen }; $want = @(Get-DimRects @($all | ForEach-Object Bounds) $on.Bounds)
+    $s = $script:GameNow; $want = @(); $all = [System.Windows.Forms.Screen]::AllScreens; $on = [System.Windows.Forms.Screen]::PrimaryScreen
+    if (($AppSettings.DimOn -or $script:RtDim) -and $s -and -not $s.Pending) {
+        $h = try { [Diagnostics.Process]::GetProcessById([int]$s.Pid).MainWindowHandle } catch { [IntPtr]::Zero }
+        if ($h -ne [IntPtr]::Zero) { $on = [System.Windows.Forms.Screen]::FromHandle($h) }; $want = @(Get-DimRects @($all | ForEach-Object Bounds) $on.Bounds)
     }
+    if ($script:RtDim) { $want = if ($script:RtDim -eq 'all') { @($all | ForEach-Object Bounds) } else { @(Get-DimRects @($all | ForEach-Object Bounds) $on.Bounds) } }   # a routine; the screen with the game stays bright
     Set-DimWins $want
 }
 function Set-DimWins($Rects) {
     $key = "$Rects|$($AppSettings.DimLevel)"; if ($key -eq $script:DimKey) { return }; $script:DimKey = $key
     foreach ($w in $script:DimWins) { $w.Close() }
     $script:DimWins = @(foreach ($r in @($Rects)) {
-        $w = New-Object Windows.Window -Property @{ WindowStyle = 'None'; AllowsTransparency = $true; Background = 'Black'; Opacity = (Get-DimLevel) / 100; Topmost = $true; ShowInTaskbar = $false; ShowActivated = $false; ResizeMode = 'NoResize'; Left = -9000; Width = 10; Height = 10; Title = 'Hype Tweaks dimmer' }
+        $w = New-Object Windows.Window -Property @{ WindowStyle = 'None'; AllowsTransparency = $true; Background = 'Black'; Opacity = [math]::Min($(if ($script:RtDim -eq 'all') { 85 } else { 100 }), (Get-DimLevel)) / 100; Topmost = $true; ShowInTaskbar = $false; ShowActivated = $false; ResizeMode = 'NoResize'; Left = -9000; Width = 10; Height = 10; Title = 'Hype Tweaks dimmer' }
         $w.Add_SourceInitialized({ [HT.Native]::ClickThrough((New-Object Windows.Interop.WindowInteropHelper($this)).Handle) }); $w.Show()
         [HT.Native]::Place((New-Object Windows.Interop.WindowInteropHelper($w)).Handle, $r.X, $r.Y, $r.Width, $r.Height); $w })
 }
@@ -18842,6 +21797,244 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $ui.SwDim.Add_Click({ Set-AppSetting 'DimOn' ([bool]$ui.SwDim.IsChecked); Update-Dim })
 $ui.SlDim.Add_ValueChanged({ $ui.TxtDimPct.Text = "$([int]$ui.SlDim.Value)%" }); foreach ($e in 'LostMouseCapture', 'KeyUp') { $ui.SlDim."Add_$e"({ Set-AppSetting 'DimLevel' ([int]$ui.SlDim.Value); Update-Dim }) }
 $Window.Add_Closed({ Set-DimWins @() })
+
+# ---------------------------------------------------------------- routines: when this happens, do that. Saved as flat rows in settings: Id, On, When, Arg, ArgName, Days, Do, DoArg, Back
+# Checked with the live readings every 1.5 seconds, only for routines that are on. Only what happens from now on counts: opening the app never runs one
+$RtWhen = [ordered]@{ start = 'A program or game starts'; close = 'A program or game closes'; time = 'At a time of day'; battery = 'Laptop goes on battery'; charger = 'Laptop goes on the charger'; cpu = 'Processor gets hot'; gpu = 'Graphics card gets hot'; idle = 'Nobody uses the PC' }
+$RtDo = [ordered]@{ plan = 'Change the power plan'; dark = 'Dark or light Windows'; mic = 'Mute the microphone'; dim = 'Dim the screens'; gm = 'Auto Game Mode'; sleep = 'Start the sleep timer'; msg = 'Show a message'; clean = 'Clean caches'; open = 'Open a program' }
+$RtPick = @{   # what each kind can be set to
+    cpu = [ordered]@{ '75' = "75$Deg"; '80' = "80$Deg"; '85' = "85$Deg"; '90' = "90$Deg"; '95' = "95$Deg" }; idle = [ordered]@{ '5' = '5 min'; '10' = '10 min'; '15' = '15 min'; '30' = '30 min'; '60' = '60 min' }
+    plan = [ordered]@{ high = 'High performance'; balanced = 'Balanced'; saver = 'Power saver' }; dark = [ordered]@{ dark = 'Dark'; light = 'Light' }; gm = [ordered]@{ on = 'On'; off = 'Off' }; sleep = [ordered]@{ '30' = '30 min'; '60' = '60 min'; '120' = '120 min' } }
+$RtPick.gpu = [ordered]@{ '70' = "70$Deg"; '75' = "75$Deg"; '80' = "80$Deg"; '85' = "85$Deg"; '90' = "90$Deg" }
+if ($DualX3d) { $RtPick.plan.Remove('high') }
+$RtPlans = $GamePlans + @{ saver = 'a1841308-3541-4fab-bc81-f71556f20b4a' }
+$RtDays = [ordered]@{ '1' = 'Mon'; '2' = 'Tue'; '3' = 'Wed'; '4' = 'Thu'; '5' = 'Fri'; '6' = 'Sat'; '0' = 'Sun' }   # the numbers of [DayOfWeek]
+$RtEnds = 'start', 'battery', 'charger', 'cpu', 'gpu', 'idle'; $RtBack = 'plan', 'dark', 'mic', 'dim', 'gm', 'sleep'   # moments that end again, and things that can go back then
+$RtNames = @{ plan = 'power plan'; dark = 'dark or light Windows'; mic = 'microphone'; dim = 'screen brightness'; gm = 'Auto Game Mode'; sleep = 'sleep timer' }
+$RtReady = @(
+    @{ Id = 'r1'; When = 'idle'; Arg = '10'; Do = 'dim'; Back = $true }
+    @{ Id = 'r2'; When = 'battery'; Do = 'plan'; DoArg = 'saver'; Back = $true }
+    @{ Id = 'r3'; When = 'time'; Arg = '20:00'; Days = '0123456'; Do = 'dark'; DoArg = 'dark' }
+    @{ Id = 'r4'; When = 'time'; Arg = '23:30'; Days = '01234'; Do = 'msg'; DoArg = 'It is late. One last round, then bed.' }
+    @{ Id = 'r5'; When = 'gpu'; Arg = '85'; Do = 'msg'; DoArg = 'Your graphics card is hot. Check the fans and the dust filters.' }
+    @{ Id = 'r6'; When = 'time'; Arg = '18:00'; Days = '0'; Do = 'clean' })
+$RtLogFile = Join-Path $DataDir 'routines.log'; $script:RtState = @{}; $script:RtRuns = @{}; $script:RtTick = 0
+function Get-Routines { @($AppSettings.Routines | Where-Object { $_ -and $_.Id }) }
+function Get-RtProblem($R) {   # '' when it can run. Also asked right before it runs: the settings file can be damaged
+    $w = "$($R.When)"; $d = "$($R.Do)"; $a = "$($R.Arg)"; $v = "$($R.DoArg)"
+    if (-not $RtWhen.Contains($w) -or -not $RtDo.Contains($d)) { return 'Pick when it runs and what it does.' }
+    if ($w -in 'start', 'close' -and $a -ne '*' -and $a -notmatch '^[^\\/:*?"<>|\x00-\x1F]{1,120}\.exe$') { return 'Pick a game or a program first.' }
+    if ($w -eq 'time' -and $a -notmatch '^([01]\d|2[0-3]):[0-5]\d$') { return 'Type the time like 21:30.' }
+    if ($w -eq 'time' -and "$($R.Days)" -notmatch '^[0-6]{1,7}$') { return 'Pick at least one day.' }
+    if (($RtPick[$w] -and -not $RtPick[$w].Contains($a)) -or ($RtPick[$d] -and -not $RtPick[$d].Contains($v))) { return 'Pick one of the choices.' }
+    if ($d -eq 'msg' -and (-not $v.Trim() -or $v.Length -gt 160)) { return 'Type the message, up to 160 letters.' }
+    if ($d -eq 'open' -and $v -notmatch '^[A-Za-z]:\\[^"<>|?*\x00-\x1F]+\.exe$') { return 'Pick the program to open.' }
+    if ($d -eq 'dim' -and $w -notin $RtEnds) { return 'Dimming needs a moment that ends again, like a game that closes. Pick another one.' }
+    if ($d -eq 'open' -and $w -eq 'close' -and (Split-Path $v -Leaf) -eq $a) { return 'You could never close that program again.' }
+    ''
+}
+function Test-RtBack($R) { "$($R.When)" -in $RtEnds -and "$($R.Do)" -in $RtBack }
+function Get-RtText($R) {   # when, what
+    $a = "$($R.Arg)"; $v = "$($R.DoArg)"; $n = if ($R.ArgName) { "$($R.ArgName)" } else { $a -replace '\.exe$' }; $days = "$($R.Days)"
+    switch ("$($R.When)") {
+        'start' { if ($a -eq '*') { 'When any game starts' } else { "When $n starts" } } 'close' { if ($a -eq '*') { 'When any game closes' } else { "When $n closes" } }
+        'time' { $k = @($RtDays.Keys | Where-Object { $days.Contains($_) }); switch ($k -join '') { '1234560' { "At $a every day" } '12345' { "At $a from Monday to Friday" } '60' { "At $a on weekends" } default { "At $a on $(@($k | ForEach-Object { [HT.Live]::Of($RtDays[$_]) }) -join ', ')" } } }
+        'battery' { 'When the laptop goes on battery' } 'charger' { 'When the laptop goes on the charger' } 'cpu' { "When the processor reaches $a$Deg" } 'gpu' { "When the graphics card reaches $a$Deg" } 'idle' { "When nobody uses the PC for $a minutes" } }
+    switch ("$($R.Do)") {
+        'plan' { "Power plan: $($RtPick.plan[$v])" } 'dark' { if ($v -eq 'dark') { 'Windows goes dark' } else { 'Windows goes light' } } 'mic' { 'Mute the microphone' } 'dim' { if ($R.When -eq 'idle') { 'Dim every screen' } else { 'Dim every screen except the main one' } }
+        'gm' { "Auto Game Mode: $($RtPick.gm[$v])" } 'sleep' { "Start the sleep timer: $v min" } 'msg' { "Show the message: $v" } 'clean' { 'Clean caches' } 'open' { "Open $((Split-Path $v -Leaf) -replace '\.exe$')" } }
+}
+function Get-RtMissing($R) {   # what this PC lacks for it
+    if ($R.When -in 'battery', 'charger' -and -not (Test-Battery)) { 'This PC has no battery' }
+    elseif ($R.When -eq 'cpu' -and -not $Sensors.CpuTemp) { 'This PC does not report its processor temperature' } elseif ($R.When -eq 'gpu' -and -not $Sensors.GpuTemp) { 'The temperature is only reported for NVIDIA cards' }
+    elseif ($R.Do -eq 'dim' -and $R.When -ne 'idle' -and [System.Windows.Forms.Screen]::AllScreens.Count -lt 2) { 'Only one screen is connected' }
+}
+# no side effects: the new state of one routine, with Event 'start' or 'end' when its moment came. $S: Now, Procs (names, or $null when not looked), Game, Battery, Cpu, Gpu, Idle; $null = not known, which never counts as a change
+function Step-Routine($R, $Old, $S) {
+    $n = @{ On = $Old.On; Hot = $Old.Hot; Day = $Old.Day; At = $S.Now; Event = '' }; $a = "$($R.Arg)"
+    if ($R.When -eq 'time') {
+        $t = $S.Now.Date.Add([TimeSpan]::Parse($a)); $day = $S.Now.ToString('yyyy-MM-dd')
+        # passed since the last look; not when the PC slept through it, and once a day also when the clock is set back
+        if ($Old.At -and $Old.At -lt $t -and $S.Now -ge $t -and ($S.Now - $t).TotalMinutes -lt 10 -and $Old.Day -ne $day -and "$($R.Days)".Contains("$([int]$S.Now.DayOfWeek)")) { $n.Day = $day; $n.Event = 'start' }
+        return $n
+    }
+    $is = if ($a -eq '*' -and $R.When -in 'start', 'close') { [bool]$S.Game } elseif ($R.When -in 'start', 'close') { if ($null -ne $S.Procs) { $S.Procs.Contains($a.ToLowerInvariant()) } }
+        elseif ($R.When -in 'battery', 'charger') { $S.Battery } elseif ($R.When -eq 'idle') { if ($null -ne $S.Idle) { $S.Idle -ge [double]$a } }
+        else { $c = $(if ($R.When -eq 'cpu') { $S.Cpu } else { $S.Gpu }); if ($c -gt 0) { $c -ge $(if ($Old.On) { [double]$a - 5 } else { [double]$a }) } }   # cool again is 5 degrees lower, so it does not flip on and off
+    if ($null -eq $is) { return $n }; if ($R.When -in 'close', 'charger') { $is = -not $is }
+    if ($null -eq $Old.On) { $n.On = $is; return $n }   # the first look
+    if ($R.When -in 'cpu', 'gpu') { if (-not $is) { $n.Hot = $null } elseif (-not $Old.On) { if (-not $Old.Hot) { $n.Hot = $S.Now }; if (($S.Now - $n.Hot).TotalSeconds -lt 10) { return $n } } }   # a short peak is normal
+    if ($is -ne $Old.On) { $n.On = $is; $n.Event = if ($is) { 'start' } else { 'end' } }
+    $n
+}
+function Get-RtSeen([datetime]$Now, $List) {   # looks only at what the routines need
+    $s = @{ Now = $Now; Game = $script:GameNow -and -not $script:GameNow.Pending; Cpu = $Sensors.CpuTemp; Gpu = $Sensors.GpuTemp }; $w = @($List | ForEach-Object { $_.When })
+    if (@($List | Where-Object { $_.When -in 'start', 'close' -and $_.Arg -ne '*' }).Count -and ($script:RtTick++ % 2) -eq 0) { $s.Procs = New-Object 'Collections.Generic.HashSet[string]'; foreach ($p in [Diagnostics.Process]::GetProcesses()) { [void]$s.Procs.Add("$($p.ProcessName).exe".ToLowerInvariant()); $p.Dispose() } }
+    if ('battery' -in $w -or 'charger' -in $w) { $p = [System.Windows.Forms.SystemInformation]::PowerStatus; if ((Test-Battery) -and "$($p.PowerLineStatus)" -ne 'Unknown') { $s.Battery = "$($p.PowerLineStatus)" -eq 'Offline' } }
+    if ('idle' -in $w) { $s.Idle = if ($s.Game) { 0 } else { [HT.Native]::IdleSeconds() / 60 } }   # a controller does not count as input for Windows
+    $s
+}
+function Test-Routines([datetime]$Now) {
+    $l = @(Get-Routines | Where-Object { $_.On }); if (-not $l) { if ($script:RtState.Count) { $script:RtState = @{} }; return }
+    $s = Get-RtSeen $Now $l; $st = @{}; $todo = @()
+    foreach ($r in $l) { if (Get-RtProblem $r) { continue }; $x = Step-Routine $r $script:RtState["$($r.Id)"] $s; $st["$($r.Id)"] = $x; if ($x.Event) { $todo += , @($x.Event, $r) } }
+    $script:RtState = $st   # saved before anything runs: one that fails must not come up again
+    foreach ($x in @($todo | Sort-Object { $_[0] })) { if ($x[0] -eq 'end') { Stop-Routine "$($x[1].Id)" } else { Start-Routine $x[1] $Now } }   # what ends goes back before something else is set
+}
+function Add-RtLog($R, [string]$What) {
+    $t = @(Get-RtText $R); $row = (@((Get-Date).ToString('s'), $t[0], $t[1], $What) | ForEach-Object { "$_" -replace '[\t\r\n]+', ' ' }) -join "`t"
+    try { [IO.File]::WriteAllLines($RtLogFile, [string[]]@(@(Read-RtLog -Raw) + $row | Select-Object -Last 100)) } catch { }
+    if ($ui.PageRoutines.IsVisible) { Show-Routines }
+}
+function Read-RtLog([switch]$Raw) { $l = @(try { [IO.File]::ReadAllLines($RtLogFile) } catch { }); foreach ($x in $l) { $p = $x -split "`t"; if ($p.Count -eq 4 -and ($at = $p[0] -as [datetime])) { if ($Raw) { $x } else { [pscustomobject]@{ At = $at; When = $p[1]; Do = $p[2]; What = $p[3] } } } } }
+function Start-Routine($R, [datetime]$Now) {
+    $id = "$($R.Id)"; $t = @(Get-RtText $R); $runs = @(@($script:RtRuns[$id]) | Where-Object { $_ -and ($Now - $_).TotalMinutes -lt 10 })
+    if ($runs.Count -ge 5) {   # two routines that set each other off, or a program that keeps restarting
+        Set-Routine $id @{ On = $false }; Add-RtLog $R 'Turned off: it ran 5 times in 10 minutes'
+        Add-Popup "rt$id" 'A routine was turned off' "It ran 5 times in 10 minutes. $($t[0])." 'NavRoutines' 'Open Routines'; return
+    }
+    $script:RtRuns[$id] = $runs + $Now
+    $did = try { Invoke-RtDo $R } catch { "Did not work: $($_.Exception.Message)" }
+    Set-Status "Routine: $($t[1])" ($did -like 'Did not work*'); Add-RtLog $R $did
+}
+function Invoke-RtDo($R) {   # what it did, in words
+    $d = "$($R.Do)"; $v = "$($R.DoArg)"
+    switch ($d) {
+        'msg' { Add-Popup "rt$($R.Id)" 'Your routine' $v '' ''; if ($script:Tray -and -not $Window.IsActive) { $script:Tray.ShowBalloonTip(8000, [HT.Live]::Of('Your routine'), [HT.Live]::Of($v), [System.Windows.Forms.ToolTipIcon]::Info) }; return 'Done' }
+        'clean' { if ($script:GameNow) { return 'Skipped: a game is running' }; if ($script:CleanBusyNow) { return 'Skipped: the Cleaner is already busy' }; Start-Clean $false $CacheKeys; return 'Started' }
+        'open' {
+            if (-not (Test-Path -LiteralPath $v -PathType Leaf)) { throw 'the program is not there any more' }
+            if (@(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($v)) -ErrorAction SilentlyContinue).Count) { return 'It was already open' }
+            Start-Process explorer.exe "`"$v`""; return 'Done' }   # through Explorer: not as administrator
+        'sleep' {
+            if ($AppSettings.OffAt) { return 'Skipped: a sleep timer is already running' }
+            Set-OffTimer ([int]$v); if (-not $AppSettings.OffAt) { throw 'Windows did not take the timer' }
+            if ($R.Back) { Save-RtUndo @(@(Get-RtUndo) + @{ Id = "$($R.Id)"; Key = 'sleep'; Old = ''; Set = "$($AppSettings.OffAt)"; Back = $true }) }
+            Add-Popup 'rtsleep' 'A routine started the sleep timer' "$($ui.TxtOff.Text)" 'NavTime' 'Open the timer'; return 'Done' }
+    }
+    $want = switch ($d) { 'plan' { $RtPlans[$v] } 'dark' { if ($v -eq 'dark') { '0,0' } else { '1,1' } } 'mic' { 'off' } 'dim' { if ($R.When -eq 'idle') { 'all' } else { 'others' } } 'gm' { $v } }
+    $now = Get-RtNow $d; if ("$now" -eq '') { throw 'Windows does not say what is set now' }; if ($now -eq $want) { return 'Nothing to do, it was already so' }
+    Stop-Routine "$($R.Id)" -Forget
+    $u = @(@(Get-RtUndo) + @{ Id = "$($R.Id)"; Key = $d; Old = $now; Set = $want; Back = [bool]($R.Back -or $d -in 'dim', 'mic') }); Save-RtUndo $u   # before the change: after a crash the next start puts it back
+    Set-RtNow $d $want; if ((Get-RtNow $d) -ne $want) { Save-RtUndo @($u | Select-Object -First ($u.Count - 1)); throw $(if ($d -eq 'mic') { 'no microphone is connected' } else { 'Windows did not take it' }) }
+    'Done'
+}
+# what is set now, and setting it; small so the self-test can stand in for them
+function Get-RtNow([string]$Key) {
+    switch ($Key) {
+        'plan' { if ($script:GameNow.Undo.Plan) { "$($script:GameNow.Undo.Plan)" } else { Get-PlanNow } }   # a running game has its own plan: this is the one that comes back after it
+        'dark' { $k = Get-ItemProperty $DarkKey -ErrorAction SilentlyContinue; @('AppsUseLightTheme', 'SystemUsesLightTheme' | ForEach-Object { if ($null -eq $k.$_) { '-' } else { [string]$k.$_ } }) -join ',' }
+        'mic' { if ($AppSettings.MicMuted) { 'off' } else { 'on' } } 'gm' { if ($AppSettings.GmOn) { 'on' } else { 'off' } } 'dim' { if ($script:RtDim) { $script:RtDim } else { 'no' } } 'sleep' { "$($AppSettings.OffAt)" }
+    }
+}
+function Set-RtNow([string]$Key, [string]$To) {
+    switch ($Key) {
+        'plan' { if ($To -notmatch '^[0-9a-fA-F-]{36}$') { return }; if ($script:GameNow.Undo.Plan) { $script:GameNow.Undo.Plan = $To; Save-GameUndo $script:GameNow.Undo } else { [void](powercfg /setactive $To) } }
+        'dark' { Set-DarkNow $To } 'mic' { [void](Set-MicMute ($To -eq 'off')) } 'gm' { if (($To -eq 'on') -ne [bool]$AppSettings.GmOn) { [void](Switch-Gm) } } 'sleep' { Set-OffTimer 0 }
+        'dim' { $script:RtDim = if ($To -ne 'no') { $To }; Update-Dim }
+    }
+}
+function Set-DarkNow([string]$To) {   # apps,Windows: 1 light, 0 dark, - not set
+    $v = $To -split ','; $i = 0; foreach ($n in 'AppsUseLightTheme', 'SystemUsesLightTheme') { $x = $v[$i++]; if ($x -match '^[01]$') { Set-ItemProperty $DarkKey $n ([int]$x) -Type DWord } else { Remove-ItemProperty $DarkKey $n -ErrorAction SilentlyContinue } }
+    $ui.SwDarkMode.IsChecked = $v[0] -eq '0'; Invoke-Bg { [HT.Native]::ThemeChanged() } $null { }   # tells the taskbar and open programs; a frozen program can hold that up, so not here
+}
+# what routines changed, oldest first: Id, Key, Old, Set, Back. Each goes back only if it is still what the routine set
+function Get-RtUndo { @($AppSettings.RoutineUndo | Where-Object { $_ -and $_.Id -and $_.Key -in $RtBack }) }
+function Save-RtUndo($U) { Set-AppSetting 'RoutineUndo' @($U | Where-Object { $_ }) }
+function Stop-Routine([string]$Id, [switch]$All, [switch]$Forget) {   # -All: also what was meant to stay. -Forget: only hands the old value on
+    foreach ($e in @(Get-RtUndo | Where-Object { $_.Id -eq $Id -and ($All -or $Forget -or $_.Back) })) {
+        $u = @(Get-RtUndo); $i = 0; while ($i -lt $u.Count -and -not ($u[$i].Id -eq $e.Id -and $u[$i].Key -eq $e.Key)) { $i++ }
+        $later = @($u | Select-Object -Skip ($i + 1) | Where-Object { $_.Key -eq $e.Key })[0]
+        if ($later) { $later.Old = $e.Old }   # another routine changed it since: that one now puts back what was there before both
+        $back = -not $later -and -not $Forget -and (Get-RtNow $e.Key) -eq $e.Set; if ($back) { try { Set-RtNow $e.Key "$($e.Old)" } catch { Set-Status $_.Exception.Message $true } }
+        Save-RtUndo @($u | Where-Object { -not ($_.Id -eq $e.Id -and $_.Key -eq $e.Key) })
+        if ($back -and ($r = @(Get-Routines | Where-Object { $_.Id -eq $Id })[0])) { Add-RtLog $r 'Put back' }
+    }
+}
+function Undo-Routines([switch]$All) { $u = @(Get-RtUndo); [array]::Reverse($u); foreach ($id in @($u | ForEach-Object { "$($_.Id)" } | Select-Object -Unique)) { Stop-Routine $id -All:$All } }   # the newest first
+function Set-Routine([string]$Id, $New) {   # changes one or adds it; $null removes it. Off or changed: what it did goes back first
+    $was = @(Get-Routines | Where-Object { $_.Id -eq $Id })[0]; if ($was) { Stop-Routine $Id -All:(-not $New) }
+    $r = @{}; foreach ($k in 'Id', 'On', 'When', 'Arg', 'ArgName', 'Days', 'Do', 'DoArg', 'Back') { $r[$k] = if ($New -and $New.ContainsKey($k)) { $New[$k] } else { $was.$k } }; $r.Id = $Id
+    $l = @(foreach ($x in Get-Routines) { if ($x.Id -ne $Id) { $x } elseif ($New) { $r } }); if ($New -and -not $was) { $l += $r }
+    $script:RtState.Remove($Id); Set-AppSetting 'Routines' $l
+}
+if (-not $SelfTest -and -not $ScreenshotDir) {
+    if (@(Get-RtUndo | Where-Object { $_.Back }).Count) { try { Undo-Routines } catch { } }   # the app or the PC went down in between
+    $Window.Add_Closed({ try { Undo-Routines } catch { } })
+}
+function New-RtCard($R, [bool]$Saved) {
+    $t = @(Get-RtText $R); $name = "$($t[0]): $($t[1])"; $sp = New-Object Windows.Controls.StackPanel -Property @{ Orientation = 'Horizontal' }
+    if ($Saved) {
+        $b = New-Pill 'Edit' $false $R { Show-RtEdit $this.Tag }; [Windows.Automation.AutomationProperties]::SetName($b, "Edit: $name"); [void]$sp.Children.Add($b)
+        $b = New-Pill 'Delete' $false "$($R.Id)" { Set-Routine $this.Tag $null; Show-Routines; Set-Status 'Routine deleted.' }; $b.Margin = '0,0,14,0'; [Windows.Automation.AutomationProperties]::SetName($b, "Delete: $name"); [void]$sp.Children.Add($b)
+    }
+    $sw = New-Switch $R ($Saved -and [bool]$R.On) {
+        $r = $this.Tag; $new = @{ On = [bool]$this.IsChecked }; if ($r -is [hashtable]) { foreach ($k in $r.Keys) { if ($k -ne 'On') { $new[$k] = $r[$k] } } }
+        Set-Routine "$($r.Id)" $new; Show-Routines; Set-Status $(if ($new.On) { 'Routine on. It runs the next time this happens.' } else { 'Routine off.' }) }
+    [Windows.Automation.AutomationProperties]::SetName($sw, $name); [void]$sp.Children.Add($sw)
+    New-Card $t[0] $(if ($R.Back -and (Test-RtBack $R)) { "$($t[1]). Goes back by itself afterwards." } else { "$("$($t[1])".TrimEnd('.'))." }) @(Get-RtMissing $R) $sp
+}
+function Show-Routines {
+    $mine = @(Get-Routines); $undo = @(Get-RtUndo); $log = @(Read-RtLog)
+    if ($ScreenshotDir) { $mine = @(@{ Id = 's1'; On = $true; When = 'start'; Arg = 'cs2.exe'; ArgName = 'Counter-Strike 2'; Do = 'plan'; DoArg = 'high'; Back = $true }, @{ Id = 'r1'; On = $true; When = 'idle'; Arg = '10'; Do = 'dim'; Back = $true }); $undo = @()
+        $log = @([pscustomobject]@{ At = [datetime]'2026-01-05 19:02'; When = 'When Counter-Strike 2 starts'; Do = 'Power plan: High performance'; What = 'Done' }, [pscustomobject]@{ At = [datetime]'2026-01-05 21:40'; When = 'When Counter-Strike 2 starts'; Do = 'Power plan: High performance'; What = 'Put back' }) }
+    $ui.RtList.Children.Clear(); $ui.RtReady.Children.Clear(); $ui.RtLog.Children.Clear()
+    foreach ($r in $mine) { [void]$ui.RtList.Children.Add((New-RtCard $r $true)) }
+    if (-not $mine) { [void]$ui.RtList.Children.Add((New-Card 'No routines yet' 'Turn on a ready-made one below, or make your own with New routine.' @() $null)) }
+    foreach ($r in $RtReady) { if ($r.Id -notin @($mine | ForEach-Object { $_.Id })) { [void]$ui.RtReady.Children.Add((New-RtCard $r $false)) } }
+    $ui.RtReadyHead.Visibility = if ($ui.RtReady.Children.Count) { 'Visible' } else { 'Collapsed' }
+    $ui.RtBackBox.Visibility = if ($undo) { 'Visible' } else { 'Collapsed' }; $ui.TxtRtBack.Text = "Changed by a routine right now: $(@($undo | ForEach-Object { $_.Key } | Select-Object -Unique | ForEach-Object { [HT.Live]::Of($RtNames["$_"]) }) -join ', ')."
+    [array]::Reverse($log)
+    foreach ($x in @($log | Select-Object -First 15)) {
+        [void]$ui.RtLog.Children.Add([HT.Theme]::Parse("<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Margin='0,3'><Grid.ColumnDefinitions><ColumnDefinition Width='140'/><ColumnDefinition Width='3*'/><ColumnDefinition Width='3*'/><ColumnDefinition Width='2*'/></Grid.ColumnDefinitions>
+            <TextBlock Text='$(ConvertTo-XmlText $x.At.ToString('g'))' FontSize='12.5' Foreground='#8E8E96'/><TextBlock Grid.Column='1' Text='$(ConvertTo-XmlText $x.When)' FontSize='12.5' Foreground='#C9C9CF' TextWrapping='Wrap' Margin='0,0,12,0'/>
+            <TextBlock Grid.Column='2' Text='$(ConvertTo-XmlText $x.Do)' FontSize='12.5' Foreground='#C9C9CF' TextWrapping='Wrap' Margin='0,0,12,0'/><TextBlock Grid.Column='3' Text='$(ConvertTo-XmlText $x.What)' FontSize='12.5' Foreground='#8E8E96' TextWrapping='Wrap'/></Grid>"))
+    }
+    $ui.TxtRtLog.Visibility = if ($log) { 'Collapsed' } else { 'Visible' }; $ui.BtnRtLog.Visibility = if ($log) { 'Visible' } else { 'Collapsed' }
+}
+# the editor: $script:RtNew is what is being made; nothing is saved before Save
+function Show-RtChoices($Row, $Map, [string[]]$Cur, [scriptblock]$Click) {
+    $f = if ($Row.IsKeyboardFocusWithin) { [Windows.Input.Keyboard]::FocusedElement.Tag }; $Row.Children.Clear()
+    foreach ($k in $Map.Keys) { $b = New-Pill $Map[$k] ($k -in $Cur) $k $Click; $b.Margin = '0,0,6,6'; [void]$Row.Children.Add($b); if ($f -and $k -eq $f) { [void]$b.Focus() } }
+}
+function Show-RtEdit($R) {
+    if ($R) { $script:RtNew = @{}; foreach ($k in 'Id', 'On', 'When', 'Arg', 'ArgName', 'Days', 'Do', 'DoArg', 'Back') { $script:RtNew[$k] = $R.$k }; $ui.TxtRtTime.Text = if ($R.When -eq 'time') { "$($R.Arg)" } else { '20:00' }; $ui.TxtRtMsg.Text = if ($R.Do -eq 'msg') { "$($R.DoArg)" } else { '' } }
+    $n = $script:RtNew; $ui.TxtRtHead.Text = if (@(Get-Routines | Where-Object { $_.Id -eq $n.Id })) { 'Change the routine' } else { 'New routine' }
+    Show-RtChoices $ui.RtWhenRow $RtWhen $n.When { $n = $script:RtNew; if ($n.When -eq $this.Tag) { return }; $n.When = $this.Tag; $n.Arg = switch ($n.When) { 'time' { $ui.TxtRtTime.Text } 'cpu' { '90' } 'gpu' { '80' } 'idle' { '10' } default { '' } }; $n.ArgName = ''; Show-RtEdit }
+    $ui.RtArgRow.Children.Clear(); $ui.RtTimeBox.Visibility = if ($n.When -eq 'time') { 'Visible' } else { 'Collapsed' }
+    if ($RtPick[$n.When]) { Show-RtChoices $ui.RtArgRow $RtPick[$n.When] $n.Arg { $script:RtNew.Arg = $this.Tag; Show-RtEdit } }
+    elseif ($n.When -eq 'time') { Show-RtChoices $ui.RtArgRow $RtDays @($RtDays.Keys | Where-Object { "$($n.Days)".Contains($_) }) { $d = "$($script:RtNew.Days)"; $script:RtNew.Days = if ($d.Contains($this.Tag)) { $d.Replace($this.Tag, '') } else { $d + $this.Tag }; Show-RtEdit } }
+    elseif ($n.When -in 'start', 'close') { $b = New-Pill $(if ($n.Arg -eq '*') { 'Any game' } elseif ($n.ArgName) { "$($n.ArgName)" } else { 'Pick a game or program...' }) ([bool]$n.Arg) 'pick' { Show-RtPrograms $this }; [void]$ui.RtArgRow.Children.Add($b) }
+    Show-RtChoices $ui.RtDoRow $RtDo $n.Do { $n = $script:RtNew; if ($n.Do -eq $this.Tag) { return }; $n.Do = $this.Tag; $n.DoArg = switch ($n.Do) { 'plan' { @($RtPick.plan.Keys)[0] } 'dark' { 'dark' } 'gm' { 'on' } 'sleep' { '60' } default { '' } }; Show-RtEdit }
+    $ui.RtDoArgRow.Children.Clear(); $ui.RtMsgBox.Visibility = if ($n.Do -eq 'msg') { 'Visible' } else { 'Collapsed' }
+    if ($RtPick[$n.Do]) { Show-RtChoices $ui.RtDoArgRow $RtPick[$n.Do] $n.DoArg { $script:RtNew.DoArg = $this.Tag; Show-RtEdit } }
+    elseif ($n.Do -eq 'open') { [void]$ui.RtDoArgRow.Children.Add((New-Pill $(if ($n.DoArg) { Split-Path $n.DoArg -Leaf } else { 'Pick a program...' }) ([bool]$n.DoArg) 'pick' { if ($f = Select-RtExe) { $script:RtNew.DoArg = $f; Show-RtEdit } })) }
+    $ui.RtBackRow.Visibility = if ((Test-RtBack $n) -and $n.Do -notin 'dim', 'mic') { 'Visible' } else { 'Collapsed' }; $ui.SwRtBack.IsChecked = [bool]$n.Back
+    $ui.TxtRtNote.Text = @(if ($m = Get-RtMissing $n) { "$m." }
+        if ($n.When -eq 'idle') { 'Watching a video without touching the mouse or keyboard counts too, and so does playing with a controller in a game Hype Tweaks does not know.' }
+        switch ($n.Do) { 'sleep' { if ($AppSettings.OffSleep) { 'The PC goes to sleep, as picked on the Timers page.' } else { 'The PC shuts down, as picked on the Timers page. Open apps are closed without asking. You get a warning 5 minutes before.' } }
+            'clean' { 'Clears browser, app and Windows Update caches. You stay logged in. It waits while a game runs, and files in use are skipped.' } 'gm' { 'It counts from the next game you start.' } 'dim' { 'Clears by itself afterwards. You can still click through. The Display page sets how dark.' } 'mic' { 'The microphone goes back on by itself afterwards, if this moment ends, and always when Hype Tweaks closes.' } }) -join ' '
+    $ui.TxtRtNote.Visibility = if ($ui.TxtRtNote.Text) { 'Visible' } else { 'Collapsed' }; $ui.RtEdit.Visibility = 'Visible'; if ($R) { $ui.RtEdit.BringIntoView() }
+}
+function Select-RtExe { $d = New-Object Microsoft.Win32.OpenFileDialog; $d.Title = 'Pick a program'; $d.Filter = 'Programs (*.exe)|*.exe'; if ($d.ShowDialog($Window)) { $d.FileName } }
+function Show-RtPrograms($Button) {
+    $m = [ordered]@{ 'Any game' = { $script:RtNew.Arg = '*'; $script:RtNew.ArgName = ''; Show-RtEdit } }
+    foreach ($g in @(Get-AllGames | Where-Object { $_.Exe -and $_.Name -notlike '-*' } | Sort-Object { if ($Play[$_.Name]) { [datetime]$Play[$_.Name].Last } else { [datetime]::MinValue } } -Descending | Select-Object -First 15)) { $m["$($g.Name)"] = { $g = @(Get-AllGames | Where-Object Name -eq "$($this.Header)")[0]; $script:RtNew.Arg = (Split-Path $g.Exe -Leaf).ToLowerInvariant(); $script:RtNew.ArgName = $g.Name; Show-RtEdit } }
+    $m['-1'] = $null; $m['Pick a program...'] = { if ($f = Select-RtExe) { $script:RtNew.Arg = (Split-Path $f -Leaf).ToLowerInvariant(); $script:RtNew.ArgName = [IO.Path]::GetFileNameWithoutExtension($f); Show-RtEdit } }
+    $c = New-Menu $null $m; $c.PlacementTarget = $Button; $c.Placement = 'Bottom'; $c.IsOpen = $true
+}
+function Save-RtEdit {   # '' when saved, else why not
+    $n = $script:RtNew; if ($n.When -eq 'time') { $n.Arg = $ui.TxtRtTime.Text.Trim() -replace '^(\d):', '0$1:' }; if ($n.Do -eq 'msg') { $n.DoArg = $ui.TxtRtMsg.Text.Trim() }
+    if ($n.When -notin 'start', 'close') { $n.ArgName = '' }; if (-not (Test-RtBack $n)) { $n.Back = $false } elseif ($n.Do -in 'dim', 'mic') { $n.Back = $true }
+    $why = Get-RtProblem $n; if (-not $why -and -not @(Get-Routines | Where-Object { $_.Id -eq $n.Id }) -and @(Get-Routines).Count -ge 30) { $why = 'You have 30 routines. Delete one first.' }; if ($why) { return $why }
+    $n.On = $true; Set-Routine $n.Id $n; ''
+}
+$ui.BtnRtNew.Add_Click({ Show-RtEdit @{ Id = "u$([DateTime]::UtcNow.Ticks)"; When = 'start'; Arg = '*'; Days = '0123456'; Do = 'plan'; DoArg = @($RtPick.plan.Keys)[0]; Back = $true } })
+$ui.SwRtBack.Add_Click({ $script:RtNew.Back = [bool]$ui.SwRtBack.IsChecked })
+$ui.BtnRtSave.Add_Click({ $why = Save-RtEdit; if ($why) { Set-Status $why $true; $ui.TxtRtNote.Text = $why; $ui.TxtRtNote.Visibility = 'Visible'; return }; $ui.RtEdit.Visibility = 'Collapsed'; Show-Routines; Set-Status 'Routine saved. It runs the next time this happens.' })
+$ui.BtnRtCancel.Add_Click({ $ui.RtEdit.Visibility = 'Collapsed' })
+$ui.BtnRtBack.Add_Click({ Undo-Routines -All; Show-Routines; Set-Status 'Put back.' })
+$ui.BtnRtLog.Add_Click({ Remove-Item -LiteralPath $RtLogFile -ErrorAction SilentlyContinue; Show-Routines })
 
 # ---------------------------------------------------------------- temperature history: one line per 5 minutes (minutes since 1970, CPU, graphics card), 7 days
 $TempFile = Join-Path $DataDir 'temps.csv'; $script:TempSum = @(0.0, 0, 0.0, 0); $script:TempAt = Get-Date
@@ -19450,7 +22643,13 @@ if ($SelfTest) {
     $tw = New-Object System.Windows.Forms.Form -Property @{ Text = 'Hype Tweaks window test'; StartPosition = 'Manual'; Left = -3000; Top = 100; Width = 300; Height = 200; ShowInTaskbar = $false }; $tw.Show(); $th = $tw.Handle
     try {
         $see = { $x = [HT.Wins]::Read($th, 't'); "$($x.Top) $($x.See) $($x.Bare) $($x.Changed)" }; $rect = { "$($tw.Bounds) $($tw.ClientSize)" }; $r0 = & $rect; if ((& $see) -ne 'False 100 False False') { throw "window: $(& $see)" }
-        if (-not [HT.Wins]::Try('Top', $th, 1, 1500) -or (& $see) -ne 'True 100 False True' -or -not [HT.Wins]::Try('Top', $th, 0, 1500) -or (& $see) -ne 'False 100 False False') { throw "window on top: $(& $see)" }
+        # Windows ignores "on top" from a program that is not in front, as a self-test often is. Then nothing may count as changed, and a plain call without our class has to fail too
+        $on = $false; for ($i = 0; $i -lt 5 -and -not $on; $i++) {
+            $on = [HT.Wins]::Try('Top', $th, 1, 5000); $s = & $see; if ($s -ne $(if ($on) { 'True 100 False True' } else { 'False 100 False False' })) { throw "window on top: $on, $s" }
+            if (-not $on) { $tw.TopMost = $true; $plain = (& $see) -like 'True*'; $tw.TopMost = $false; if (-not $plain) { break } }
+        }
+        if (-not $on -and $plain) { throw 'window on top: only our own way fails' }
+        if (-not [HT.Wins]::Try('Top', $th, 0, 5000) -or (& $see) -ne 'False 100 False False') { throw "window off the top: $(& $see)" }
         if (-not [HT.Wins]::Try('See', $th, 70, 1500) -or (& $see) -ne 'False 70 False True' -or -not [HT.Wins]::Try('See', $th, 100, 1500) -or (& $see) -ne 'False 100 False False') { throw "window see-through: $(& $see)" }
         if (-not [HT.Wins]::Try('Bare', $th, 1, 1500) -or (& $see) -ne 'False 100 True True' -or (& $rect) -eq $r0) { throw "window borderless: $(& $see)" }
         [void][HT.Wins]::Try('Top', $th, 1, 1500); [void][HT.Wins]::Try('See', $th, 50, 1500); [HT.Wins]::UndoAll(); if ((& $see) -ne 'False 100 False False' -or (& $rect) -ne $r0) { throw "window put back: $(& $see) $r0 $(& $rect)" }
@@ -19809,7 +23008,7 @@ if ($SelfTest) {
             $g = $GameTune[$n]; $rows = @($g.Groups.Values | ForEach-Object { $_ } | Where-Object { -not $_.Flags }); $cf = (@($gc0 | Where-Object { $_.Name -eq $n })[0]).Clone(); if (-not $Profiles.Contains($g.Profile)) { throw "game page $n profile" }
             $sec = [ordered]@{}; foreach ($r in $rows) { foreach ($c in @($(if ($r.C) { $r.C.Values } else { "$($r.Min)" }))) { foreach ($k in (Get-TuneSet $r $c).Keys) { $s, $x = if ($k -match '/') { $k -split '/' } else { 'S', $k }; if (-not $sec[$s]) { $sec[$s] = [ordered]@{} }; $sec[$s][$x] = '?' } } }
             foreach ($p in $g.Presets.Values) { foreach ($k in $p.Keys) { $s, $x = if ($k -match '/') { $k -split '/' } else { 'S', $k }; if (-not $sec[$s] -or -not $sec[$s].Contains($x)) { throw "game page $n preset: $k is on no row" } } }
-            $txt = if ($cf.Fmt -eq 'xml') { @($sec.S.Keys | ForEach-Object { if ($_ -match '^(.+)\.X$') { "<Vector2 name=`"$($Matches[1])`"><X>1</X><Y>1</Y></Vector2>" } elseif ($_ -notmatch '\.Y$') { "<int name=`"$_`">?</int>" } }) -join "`r`n" } elseif ($cf.Fmt -eq 'quoted') { @($sec.S.Keys | ForEach-Object { "`t`"$_`"`t`t`"?`"" }) -join "`n" } elseif ($cf.Fmt -eq 'colon') { @($sec.S.Keys | ForEach-Object { "${_}:?" }) -join "`n" } else { @($sec.Keys | ForEach-Object { "[$_]"; foreach ($x in $sec[$_].Keys) { "$x=?" } }) -join "`r`n" }
+            $txt = if ($cf.Fmt -eq 'xml') { @($sec.S.Keys | ForEach-Object { if ($_ -match '^(.+)\.X$') { "<Vector2 name=`"$($Matches[1])`"><X>1</X><Y>1</Y></Vector2>" } elseif ($_ -notmatch '\.Y$') { "<int name=`"$_`">?</int>" } }) -join "`r`n" } elseif ($cf.Fmt -eq 'quoted') { @($sec.S.Keys | ForEach-Object { "`t`"$_`"`t`t`"?`"" }) -join "`n" } elseif ($cf.Fmt -eq 'colon') { @($sec.S.Keys | ForEach-Object { "${_}:?" }) -join "`n" } elseif ($cf.Fmt -eq 'attr') { @($sec.S.Keys | ForEach-Object { "    <$_ value=`"?`" />" }) -join "`r`n" } elseif ($cf.Fmt -eq 'ow') { @($sec.S.Keys | ForEach-Object { "$_ = `"?`"" }) -join "`r`n" } else { @($sec.Keys | ForEach-Object { "[$_]"; foreach ($x in $sec[$_].Keys) { "$x=?" } }) -join "`r`n" }
             foreach ($r in $rows) { foreach ($c in @($(if ($r.C) { $r.C.Values } else { "$($r.Min)", "$($r.Max)" }))) { $t = (Set-CfgText $txt @{ Fmt = $cf.Fmt; Set = (Get-TuneSet $r $c) })[0]; if (-not (Test-TuneOn $t $cf.Fmt $r $c) -or ($r.C -and @($r.C.Values | Where-Object { Test-TuneOn $t $cf.Fmt $r $_ }).Count -ne 1)) { throw "game page $n, $($r.T): $c" } } }
             $tf = "$td\$n.txt"; [IO.File]::WriteAllText($tf, $txt); $cf.Files = [scriptblock]::Create("'$tf'"); $cf.Proc = 'zzz-no-such-game'; $GameCfgs = @($gc0 | Where-Object { $_.Name -ne $n }) + $cf; Show-Prof $n
             if ($ui.PageProf.Visibility -ne 'Visible' -or $ui.ProfBody.Children.Count -lt 8) { throw "game page $n did not open" }
@@ -20203,7 +23402,7 @@ if ($SelfTest) {
             function Get-ModeHz { }; Start-GameSet $s; if ($s.Undo.Mode -or $s.Bad -notmatch 'does not list') { throw 'unlisted resolution' }; Undo-GameSet $s.Undo; function Get-ModeHz { 144, 120, 60 }
             function Set-ScreenNow([string]$M) { $pc.Mode = $M -replace '@60/', '@59/'; 0 }; Set-GameOpt 'GameHz' $g.Name '60'; $pc.Dev = 'd'; Start-GameSet $s; $pc.Dev = 'headset'; Undo-GameSet $s.Undo   # 60 Hz that Windows calls 59, and another default device at the end
             if ($pc.Mode -ne '1920x1080@144/0' -or $pc.Vol -ne 50) { throw "game end on a 59 Hz screen or another sound device: $($pc.Mode) $($pc.Vol)" }; $GameExes.Remove('ht-selftest.exe')
-            Show-GamePanel $g; if ($ui.PageGame.Visibility -ne 'Visible' -or $ui.PageLib.Visibility -eq 'Visible' -or $ui.GameRows.Children.Count -ne 8 -or $ui.GameAlways.Children.Count -ne 1) { throw "game panel: $($ui.GameRows.Children.Count)" }
+            Show-GamePanel $g; if ($ui.PageGame.Visibility -ne 'Visible' -or $ui.PageLib.Visibility -eq 'Visible' -or $ui.GameRows.Children.Count -ne 9 -or $ui.GameAlways.Children.Count -ne 1) { throw "game panel: $($ui.GameRows.Children.Count)" }
             $g2 = [pscustomobject]@{ Name = 'Other'; Exe = $null }; Copy-GameSetup $g $g2; if ((Get-GameOpt 'GameColor' 'Other') -ne '50,4,4,125,5' -or (Get-StretchFor 'Other')[0] -ne 1440) { throw 'copy game settings' }; Copy-GameSetup $null $g2; if ((Test-GameSetup $g2) -or -not (Test-GameSetup $g)) { throw 'reset game settings' }
             $ui.NavDash.IsChecked = $true; if ($ui.PageGame.Visibility -eq 'Visible') { throw 'game panel stays open' }
         } finally {
@@ -20444,6 +23643,494 @@ if ($SelfTest) {
     [void](& $sRun @{ Op = 'repair'; Admin = $true }); if ((Get-Content "$mt\pd\V\a") -ne 'good') { throw 'planted restore journal' }
     [HT.Files]::Delete($mt); "game move and saves: ok"
     if ($WinBuild -ne [int](Get-CimInstance Win32_OperatingSystem).BuildNumber -or ($PSCommandPath -and (Select-String -LiteralPath $PSCommandPath -SimpleMatch ('OSVersion' + '.Version') -Quiet))) { throw "Windows build $WinBuild" }
+    # TEST fix
+    & {
+        $fd = Join-Path $env:TEMP "ht-fix-$PID"; [void](New-Item $fd -ItemType Directory -Force)
+        try {
+            $SettingsFile = "$fd\s.json"; $AppSettings = @{ A = 1 }; Set-AppSetting 'B' 'x'; Set-AppSetting 'B' 'y'; [IO.File]::WriteAllText($SettingsFile, '{"A": 1, "B"')
+            $AppSettings = @{}; Read-Settings; if ($AppSettings.B -ne 'x' -or $AppSettings.A -ne 1) { throw 'damaged settings not recovered' }
+            Set-AppSetting 'B' 'z'; $AppSettings = @{}; Read-Settings; if ($AppSettings.B -ne 'z' -or (Test-Path "$SettingsFile.tmp")) { throw 'settings not saved' }
+            foreach ($n in 'Game 2', 'Game [2]') { [IO.File]::WriteAllText("$fd\$n.json", "{""app"":""$AppName"",""tweaks"":[""$($Tweaks[$(if ($n -eq 'Game 2') { 0 } else { 1 })].Id)""]}") }
+            $x = @(Read-SetupFile "$fd\Game [2].json"); if ($x.Count -ne 1 -or $x[0].Id -ne $Tweaks[1].Id) { throw 'a config with brackets reads another one' }
+            [IO.File]::WriteAllText("$fd\whoami.exe", 'planted'); $was = [Environment]::CurrentDirectory; [Environment]::CurrentDirectory = $fd; try { if (-not (Invoke-Hidden 'whoami.exe' @())) { throw 'system tool' } } finally { [Environment]::CurrentDirectory = $was }
+        } finally { [HT.Files]::Delete($fd) }
+    }
+    'fixes: ok'
+    & {
+        $fd = Join-Path $env:TEMP "ht-rev-$PID"; [void](New-Item $fd -ItemType Directory -Force); $b0 = $BackupFile; $n0 = $script:Snips
+        try {
+            $BackupFile = "$fd\b.json"; [IO.File]::WriteAllText("$BackupFile.bak", '{"one":[{"Custom":"x"}]}'); if (-not (Read-Backup).ContainsKey('one')) { throw 'backup: only the copy is left' }; $BackupFile = $b0
+            $k = 'HKCU:\Software\HypeTweaksSelfTest-fix'; $l0 = $LayersKey; $LayersKey = $k; try { $x = 'C:\Games\My [x] Game\a.exe'; Set-FsoOff $x $true; if (-not (Test-FsoOff $x)) { throw 'fullscreen flag' }; Set-FsoOff $x $false; if (Get-RegValue $k $x) { throw 'fullscreen flag with [ ] stays' } } finally { $LayersKey = $l0; Remove-Item $k -Recurse -ErrorAction SilentlyContinue }
+            [IO.File]::WriteAllText("$fd\new.txt", 'x'); $u = New-Object 'HT.Files+Renamer'; $why = ''; try { $u.Undo("$fd\gone", [string[]]@('|a.txt|new.txt|1|1'), $false) } catch { $why = "$_" }; if ($why -notlike '*not there right now*') { throw "rename undo without its folder: $why" }
+            $u = New-Object 'HT.Files+Renamer'; $u.Undo($fd, [string[]]@('sub|a.txt|new.txt|1|1', '|old.txt|new.txt|1|1'), $false); if ($u.Keep.Count -ne 1 -or $u.Ok.Count -ne 1 -or -not (Test-Path "$fd\old.txt")) { throw 'rename undo with a folder away' }
+            $script:CleanBusyNow = $false   # the Cleaner page was opened above, and its scan cannot report back here
+            if (Test-AppBusy) { throw "busy for no reason: $(@('MoveJob', 'SaveBusy', 'UnBusy', 'DlBusy', 'BinJob', 'CleanBusyNow', 'FixBusy', 'RenOp', 'Shred', 'PicJob', 'DbkJob' | Where-Object { Get-Variable $_ -Scope Script -ValueOnly -ErrorAction SilentlyContinue }))" }; $script:DbkJob = @{}; try { if (-not (Test-AppBusy)) { throw 'driver work does not hold back an update' } } finally { $script:DbkJob = $null }
+            & { function Get-SnipFile { "$fd\t.dat" }; function Set-Status { }; $script:Snips = @(); if (-not (Save-Snips @('keep me'))) { throw 'save text' }; $script:Snips = $null; $h = [IO.File]::Open("$fd\t.dat", 'Open', 'Read', 'None'); try { if (@(Get-Snips).Count -or (Save-Snips @('new'))) { throw 'a locked texts file was treated as empty' } } finally { $h.Dispose() }; if (@(Get-Snips)[0] -ne 'keep me') { throw 'texts lost' } }
+        } finally { $BackupFile = $b0; $script:Snips = $n0; [HT.Files]::Delete($fd) }
+    }
+    # END TEST fix
+    # TEST net
+    & {
+        . $NetLoad @{ Src = $NetSrc }
+        # Wi-Fi: a list as wlanapi.dll gives it, with what the routers announce
+        $le = [Text.Encoding]::UTF8; $rsn = { param($akm) [byte[]](@(48, (14 + 4 * $akm.Count), 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 4, $akm.Count, 0) + @($akm | ForEach-Object { 0, 0x0F, 0xAC, $_ })) }
+        $mk = { param($list) $head = New-Object byte[] (8 + 360 * $list.Count); $tail = New-Object Collections.Generic.List[byte]; [BitConverter]::GetBytes([int]$list.Count).CopyTo($head, 4)
+            for ($i = 0; $i -lt $list.Count; $i++) { $o = 8 + 360 * $i; $x = $list[$i]; $s = $le.GetBytes($x[0]); [BitConverter]::GetBytes([int]$s.Length).CopyTo($head, $o); $s.CopyTo($head, $o + 4); [byte[]](2, $i, 0, 0, 0, 9) | ForEach-Object { $z = 40 } { $head[$o + $z] = $_; $z++ }
+                [BitConverter]::GetBytes([int]$x[1]).CopyTo($head, $o + 56); $head[$o + 88] = $x[3]; [BitConverter]::GetBytes([int]$x[2] * 1000).CopyTo($head, $o + 92); [BitConverter]::GetBytes([int]($head.Length - $o + $tail.Count)).CopyTo($head, $o + 352); [BitConverter]::GetBytes([int]$x[4].Count).CopyTo($head, $o + 356); $tail.AddRange([byte[]]$x[4]) }
+            [byte[]]($head + $tail.ToArray()) }
+        $umlaut = "Caf$([char]0xE9) $([char]0x4E2D)"
+        $b = & $mk @(@('Home', -50, 2437, 0x11, [byte[]](@(11, 5, 3, 0, 128, 0, 0) + (& $rsn 2, 8) + 221, 4, 0, 0x50, 0xF2, 1)), @($umlaut, -60, 5180, 0x11, [byte[]](@(61, 3, 36, 1, 0, 192, 3, 1, 42, 0) + (& $rsn 8))), @('Wide', -70, 5240, 0x11, [byte[]](@(192, 3, 1, 42, 50) + (& $rsn 2))),
+            @('', -80, 5975, 0x11, [byte[]](@(255, 12, 36, 0, 0, 2, 0, 0, 0, 5, 2, 7, 0, 0) + (& $rsn 18))), @('Old', -85, 2412, 0x11, [byte[]](61, 1)), @('Free', -90, 2484, 1, [byte[]]@()), @('Odd', -40, 58320, 1, [byte[]]@()), @('Work', -66, 5500, 0x11, (& $rsn 1)))
+        $n = [HT.Air]::Parse($b, '02-01-00-00-00-09'); $say = ($n | ForEach-Object { "$($_.Ssid)|$($_.Band)|$($_.Ch)|$($_.Low)-$($_.High)|$($_.Mhz)|$($_.Sec)|$($_.Busy)|$($_.Mine)" }) -join "`n"
+        $want = "Home|2.4|6|6-6|20|WPA2 / WPA3|50|False`n$umlaut|5|36|36-48|80|WPA3|-1|True`nWide|5|48|36-64|160|WPA2|-1|False`n|6|5|1-13|80|Open, encrypted|-1|False`nOld|2.4|1|1-1|20|WEP (not safe)|-1|False`nFree|2.4|14|14-14|20|Open|-1|False`nWork|5|100|100-100|20|WPA2 (company)|-1|False"
+        if ($say -cne $want) { throw "Wi-Fi list:`n$say" }
+        foreach ($cut in 0, 7, 100, 368, 700, 2900) { [void][HT.Air]::Parse([byte[]]$b[0..$cut], '') }; $b[8 + 352 + 3] = 255; if ([HT.Air]::Parse($b, '')[0].Sec -ne 'WEP (not safe)') { throw 'Wi-Fi list with a bad offset' }
+        # which channel
+        if ((Get-WifiWeight -65) -ne 0.5 -or (Get-WifiWeight -20) -ne 1 -or (Get-WifiWeight -99) -ne 0.05) { throw 'signal weight' }
+        $w = { param($s, $i, $band, $ch, $dbm, $low, $high) [pscustomobject]@{ Ssid = $s; Mac = "02-0$i-00-00-00-01"; Band = $band; Ch = $ch; Dbm = $dbm; Low = $low; High = $high; Mhz = 20; Sec = 'WPA2'; Busy = -1; Mine = $false } }
+        $l = @((& $w 'Me' 1 '2.4' 6 -40 6 6), (& $w 'Me' 2 '5' 36 -45 36 48), (& $w 'A' 3 '2.4' 6 -50 6 6), (& $w 'B' 4 '2.4' 1 -60 1 1), (& $w 'C' 5 '5' 44 -50 36 48), (& $w 'D' 6 '5' 40 -50 36 48)); $guest = & $w 'Me guest' 1 '2.4' 6 -41 6 6
+        $t = Get-WifiTip (@($l) + $guest) '2.4' 'Me'; if ($t.Best -ne 11 -or $t.Good -or $t.Now -ne 6) { throw "2.4 GHz tip: $($t.Text)" }
+        $t = Get-WifiTip $l '5' 'Me'; if ($t.Best -ne 36 -or -not $t.Good) { throw "5 GHz tip without 149 around: $($t.Text)" }
+        $t = Get-WifiTip ($l + (& $w 'E' 7 '5' 149 -88 149 161)) '5' 'Me'; if ($t.Best -ne 149 -or $t.Good) { throw "5 GHz tip: $($t.Text)" }
+        $t = Get-WifiTip @($l[2]) '2.4' ''; if ($t.Best -ne 1 -or $null -ne $t.Now) { throw "tip without an own network: $($t.Text)" }
+        if (@(Get-WifiOthers (@($l) + $guest) 'Me').Count -ne 4) { throw 'guest network of the own router counted as a neighbor' }
+        foreach ($c in 5, -1, 1062, -2144067582, 87) { Show-WifiResult "{""Code"":$c,""Nets"":[]}"; if (-not $ui.TxtWifi.Text -or $ui.WifiOut.Visibility -ne 'Collapsed' -or ($ui.BtnWifiLoc.Visibility -eq 'Visible') -ne ($c -eq 5)) { throw "Wi-Fi message $c" } }
+        Show-WifiResult 'ERROR: x'; if ($ui.TxtWifi.Text -notmatch 'ERROR: x') { throw 'Wi-Fi scan that failed' }; Show-WifiResult '{"Code":0,"Nets":[]}'; if ($ui.WifiOut.Visibility -ne 'Collapsed') { throw 'no networks' }
+        $many = @(1..45 | ForEach-Object { $x = & $w ('<&"' + 'n' * 28) 1 '2.4' 3 -70 3 3; $x.Mac = '02-{0:x2}-00-00-00-01' -f $_; $x }); Show-WifiResult (ConvertTo-Json @{ Code = 0; Nets = $many }); if ($ui.WifiList.Children.Count -ne 41 -or $ui.WifiCharts.Children.Count -ne 1) { throw "Wi-Fi rows: $($ui.WifiList.Children.Count)" }
+        Show-WifiResult (ConvertTo-Json @{ Code = 0; Nets = @($l[1]) }); if ($ui.WifiList.Children.Count -ne 1) { throw 'one Wi-Fi network' }; $Use.Nets = $null; $Use.Mine = $null
+        # traffic: events as Windows sends them (program, size, to, from, ports)
+        [HT.NetWatch]::SetOwn([Net.IPAddress[]]('192.168.1.5', '2001:db8::5')); [void][HT.NetWatch]::Take()
+        $ev = { param($id, $prog, $size, $to, $from, $tp, $fp) $d = [byte[]]([BitConverter]::GetBytes([uint32]$prog) + [BitConverter]::GetBytes([uint32]$size) + ([Net.IPAddress]$to).GetAddressBytes() + ([Net.IPAddress]$from).GetAddressBytes() + [byte[]](($tp -shr 8), ($tp -band 255), ($fp -shr 8), ($fp -band 255)) + (New-Object byte[] 8)); [HT.NetWatch]::Feed($id, $d) }
+        & $ev 10 70 1000 '203.0.113.9' '192.168.1.5' 443 50000; & $ev 11 70 900000 '192.168.1.5' '203.0.113.9' 50000 443; & $ev 42 70 1200 '198.51.100.7' '192.168.1.5' 7777 50001; & $ev 43 70 900 '192.168.1.5' '198.51.100.7' 50001 7777
+        & $ev 10 71 5000 '127.0.0.1' '127.0.0.1' 1 2; & $ev 26 72 300 '2001:db8::9' '2001:db8::5' 443 50002; & $ev 59 72 200 '2001:db8::5' '2001:db8::9' 50002 443; & $ev 42 73 100 '239.255.255.250' '192.168.1.5' 1900 50003; & $ev 12 74 100 '203.0.113.9' '192.168.1.5' 1 2; [HT.NetWatch]::Feed(10, [byte[]](1, 2, 3))
+        $got = ([HT.NetWatch]::Take() | Sort-Object Pid | ForEach-Object { "$($_.Pid):$($_.Down)/$($_.Up)/$($_.Peer)" }) -join ' '; if ($got -ne '70:900900/2200/198.51.100.7 72:200/300/2001:db8::9 73:0/100/') { throw "traffic per program: $got" }
+        if (@([HT.NetWatch]::Take()).Count) { throw 'traffic counted twice' }
+        $Use.Rows = @{}; $g1 = [pscustomobject]@{ Pid = 7; Path = 'C:\a\b.exe'; Down = 1000000; Up = 0; Peer = '203.0.113.9' }; $g2 = [pscustomobject]@{ Pid = 8; Path = 'C:\a\b.exe'; Down = 1000000; Up = 0; Peer = '192.168.1.1' }; $g3 = [pscustomobject]@{ Pid = 4; Path = ''; Down = 0; Up = 10; Peer = '' }
+        Add-Use @($g1, $g2, $g3) 2; $r = $Use.Rows['C:\a\b.exe']; if ($Use.Rows.Count -ne 2 -or $r.Down -ne 4e6 -or $r.Total -ne 2e6 -or $r.Peer -ne '203.0.113.9') { throw "usage rows: $($r.Down)" }; Show-Use
+        if ($ui.UseList.Children.Count -ne 2 -or $r.Ui.N.Text -ne 'b.exe' -or $r.Ui.Block.Visibility -ne 'Collapsed' -or $ui.TxtUse.Text -notmatch 'down') { throw 'usage list' }; Add-Use @() 2; if ($r.Down -ne 2e6) { throw 'usage when quiet' }; $Use.Rows = @{}; Show-Use; if ($ui.UseList.Children.Count) { throw 'usage list when empty' }
+        $sv = & $SvcWork | ConvertFrom-Json; $hp = @($sv.PSObject.Properties)[0]; $Use.Svc = @{ $hp.Name = @($hp.Value) }; if ((Get-UseName 'C:\Windows\System32\svchost.exe' $hp.Name)[0] -notlike "$(@($hp.Value)[0])*" -or (Get-UseName 'C:\Windows\System32\svchost.exe' 1)[0] -ne 'Windows service' -or (Get-UseName '' 4)[0] -ne 'Windows') { throw 'service names' }; $Use.Svc = @{}
+        if ((Format-Rate 0) -ne '0 kbps' -or (Format-Rate 48e6) -notmatch '^48[.,]0 Mbps$') { throw 'rates' }
+        # firewall: a stand-in for Windows Firewall, the real one is never changed
+        $fakeFw = { param($keep = $true) $rules = New-Object Collections.ArrayList; $f = [pscustomobject]@{ Rules = $null; CurrentProfileTypes = 2; LocalPolicyModifyState = 0; Fw = $true }; Add-Member -InputObject $f ScriptMethod FirewallEnabled { param($k) $this.Fw }
+            Add-Member -InputObject $rules NoteProperty Left $keep; Add-Member -InputObject $rules ScriptMethod Add { param($x) if ($this.Left -is [int] -and $this.Left-- -le 0) { throw 'Access is denied.' }; [void]$this.Insert($this.Count, $x) } -Force
+            Add-Member -InputObject $rules ScriptMethod Remove { param($name) for ($i = 0; $i -lt $this.Count; $i++) { if ($this[$i].Name -eq $name) { $this.RemoveAt($i); return } } } -Force; $f.Rules = $rules; $f }
+        $run = { param($op, $path) & $FwWork @{ Op = $op; Path = $path; Group = $FwGroup; Fake = $fw } | ConvertFrom-Json }; $x1 = 'C:\Games\One\one.exe'; $fw = & $fakeFw
+        $other = [pscustomobject]@{ Name = 'Steam'; ApplicationName = $x1; Grouping = ''; Action = 1; Direction = 1; Enabled = $true }; [void]$fw.Rules.Insert(0, $other)
+        $r = & $run 'list' ''; if (-not $r.Ok -or @($r.Rows).Count -or -not $r.On) { throw "firewall list: $($r.Msg)" }
+        foreach ($again in 1, 2) { $r = & $run 'block' $x1; if (-not $r.Ok -or @($r.Rows).Count -ne 1 -or -not $r.Rows[0].Full -or $r.Rows[0].Here -or $fw.Rules.Count -ne 3) { throw "block $again`: $($r.Msg) $($fw.Rules.Count)" } }
+        $r = & $run 'block' 'D:\two.exe'; $fw.Rules.RemoveAt($fw.Rules.Count - 1); $r = & $run 'list' ''; if (@($r.Rows).Count -ne 2 -or @($r.Rows | Where-Object Full).Count -ne 1) { throw 'half a block' }
+        $r = & $run 'unblock' 'D:\two.exe'; $r = & $run 'unblock' $x1.ToUpper(); if (-not $r.Ok -or $fw.Rules.Count -ne 1 -or $fw.Rules[0].Name -ne 'Steam') { throw "unblock: $($r.Msg)" }
+        $fw = & $fakeFw 1; $r = & $run 'block' $x1; if ($r.Ok -or $r.Msg -notmatch 'denied' -or $fw.Rules.Count) { throw "block that fails halfway: $($r.Msg) $($fw.Rules.Count)" }
+        $fw = & $fakeFw; $fw.Fw = $false; $r = & $run 'block' $x1; if ($r.On) { throw 'firewall off not seen' }; Show-Blocks $r; if ($ui.FwWarn.Visibility -ne 'Visible' -or $ui.BlockList.Children.Count -ne 1) { throw 'blocked list' }; Show-Blocks ([pscustomobject]@{ Ok = $true; On = $true; Policy = $false; Rows = @() }); if ($ui.FwWarn.Visibility -ne 'Collapsed') { throw 'blocked list when empty' }
+        # what may be blocked
+        $bx = Join-Path $env:TEMP 'ht net test'; [void](New-Item $bx -ItemType Directory -Force); $be = "$bx\one.exe"; Set-Content -LiteralPath $be 'x'; Set-Content -LiteralPath "$bx\HypeTweaks.exe" 'x'
+        if (Test-BlockPath $be) { throw "block: $(Test-BlockPath $be)" }
+        foreach ($bad in '', 'one.exe', "$bx\none.exe", "$bx\one.txt", "\\server\x\one.exe", "$env:windir\System32\svchost.exe", "$($env:windir.ToUpper())\explorer.exe", "$bx\..\..\..\..\..\..\..\..\..\..\Windows\explorer.exe", "$bx\HypeTweaks.exe", (Get-Process -Id $PID).Path, "C:\%TEMP%\a.exe", "C:\a|b.exe") { if (-not (Test-BlockPath $bad)) { throw "may be blocked: $bad" } }
+        Remove-Item -LiteralPath $bx -Recurse
+        $tr = "  1    <1 ms    <1 ms    <1 ms  192.168.1.1`n  2     9 ms     9 ms     9 ms  203.0.113.1`n  3     *        *        *     Request timed out."; Show-Trace $tr; if ($ui.TraceList.Children.Count -ne 3 -or $ui.TxtTrace.Text -notmatch 'last stops') { throw "trace to a silent server: $($ui.TxtTrace.Text)" }; $ui.TraceList.Children.Clear()
+    }
+    'net tests: ok'
+    # END TEST net
+    # TEST look
+    & {   # routines, quick actions, what's new, themes: with stand-ins for everything that would change this PC, and settings only in memory
+        $rs0 = $script:RtState; $gn0 = $script:GameNow; $cb0 = $script:CleanBusyNow; $RtLogFile = Join-Path $env:TEMP "ht-routines-$PID.log"; Remove-Item $RtLogFile -ErrorAction SilentlyContinue
+        $AppSettings = @{}; function Set-AppSetting($n, $v) { $AppSettings[$n] = (ConvertTo-Json @{ v = $v } | ConvertFrom-Json).v }   # through the same two levels as the real file
+        try {
+            $t0 = [datetime]'2026-03-02 21:00'; $script:RtState = @{}; $script:RtRuns = @{}; $script:GameNow = $null   # a Monday
+            # step by step: the first look never runs it, each change runs it once, not known changes nothing
+            $walk = { param($R, $Looks) $st = $null; @(foreach ($l in $Looks) { if (-not $l.Now) { $l.Now = $t0 }; $st = Step-Routine $R $st $l; if ($st.Event) { $st.Event.Substring(0, 1) } else { '-' } }) -join '' }
+            $pr = { param($n) $h = New-Object 'Collections.Generic.HashSet[string]'; foreach ($x in $n) { [void]$h.Add($x) }; @{ Procs = $h } }; $none = @{ Procs = $null }
+            $x = & $walk @{ When = 'start'; Arg = 'Cs2.exe' } @((& $pr 'cs2.exe'), (& $pr 'cs2.exe'), (& $pr 'a.exe'), $none, (& $pr 'a.exe', 'cs2.exe'), (& $pr 'cs2.exe'), $none); if ($x -ne '--e-s--') { throw "routine start: $x" }
+            $x = & $walk @{ When = 'close'; Arg = 'cs2.exe' } @((& $pr 'a.exe'), (& $pr 'cs2.exe'), $none, (& $pr 'a.exe'), (& $pr 'a.exe')); if ($x -ne '-e-s-') { throw "routine close: $x" }
+            $x = & $walk @{ When = 'start'; Arg = '*' } @(@{ Game = $null }, @{ Game = $true }, @{ Game = $true }, @{ Game = $false }); if ($x -ne '-s-e') { throw "routine any game: $x" }
+            $x = & $walk @{ When = 'battery' } @(@{ Battery = $false }, @{ Battery = $null }, @{ Battery = $true }, @{ Battery = $null }, @{ Battery = $true }, @{ Battery = $false }); if ($x -ne '--s--e') { throw "routine battery: $x" }
+            $x = & $walk @{ When = 'charger' } @(@{ Battery = $true }, @{ Battery = $false }, @{ Battery = $true }); if ($x -ne '-se') { throw "routine charger: $x" }
+            $x = & $walk @{ When = 'battery' } @(@{ }, @{ }); if ($x -ne '--') { throw "routine without a battery: $x" }
+            $x = & $walk @{ When = 'idle'; Arg = '10' } @(@{ Idle = 0 }, @{ Idle = 9.9 }, @{ Idle = 10 }, @{ Idle = 12 }, @{ Idle = 0 }); if ($x -ne '--s-e') { throw "routine idle: $x" }
+            $hot = { param($deg, $sec) @{ Gpu = $deg; Now = $t0.AddSeconds($sec) } }
+            $x = & $walk @{ When = 'gpu'; Arg = '85' } @((& $hot 60 0), (& $hot 90 2), (& $hot 60 4), (& $hot 90 6), (& $hot 90 14), (& $hot 90 17), (& $hot 82 20), (& $hot $null 22), (& $hot 79 24)); if ($x -ne '-----s--e') { throw "routine heat: $x" }
+            $tr = @{ When = 'time'; Arg = '21:30'; Days = '12345' }; $at = { param($m) @{ Now = $t0.AddMinutes($m) } }
+            $x = & $walk $tr @((& $at 29), (& $at 30), (& $at 31), (& $at 20), (& $at 30), (& $at (1440 + 29)), (& $at (1440 + 31))); if ($x -ne '-s----s') { throw "routine time: $x" }
+            foreach ($c in @(@(31, 32), @(0, 45), @((-1440 + 29), (-1440 + 31)))) { $x = & $walk $tr @((& $at $c[0]), (& $at $c[1])); if ($x -ne '--') { throw "routine time that must not run: $c" } }   # opened too late, slept through it, a Sunday
+            # what may be saved and run
+            foreach ($r in $RtReady) { if ($p = Get-RtProblem $r) { throw "ready-made $($r.Id): $p" }; $x = @(Get-RtText $r); if ($x.Count -ne 2 -or -not $x[0] -or -not $x[1]) { throw "routine text $($r.Id): $x" } }
+            $ok = @{ When = 'time'; Arg = '08:00'; Days = '1'; Do = 'open'; DoArg = 'C:\Games\My Game (1).exe' }; if ($p = Get-RtProblem $ok) { throw "routine refused: $p" }
+            foreach ($bad in @{ When = 'x' }, @{ Do = 'format' }, @{ Do = $null }, @{ Arg = '24:00' }, @{ Arg = '8' }, @{ Days = '' }, @{ Days = '17' }, @{ DoArg = 'C:\a.bat' }, @{ DoArg = '\\pc\a.exe' }, @{ DoArg = 'C:\a.exe" /x.exe' }, @{ DoArg = '' }, @{ When = 'start'; Arg = '..\a.exe' }, @{ When = 'start'; Arg = '' }, @{ When = 'close'; Arg = 'my game (1).exe' }, @{ When = 'cpu'; Arg = '20' }, @{ Do = 'plan'; DoArg = 'x; y' }, @{ Do = 'msg'; DoArg = ' ' }, @{ Do = 'msg'; DoArg = 'x' * 161 }, @{ Do = 'dim' }, @{ Do = 'sleep'; DoArg = '1' }) { $r = $ok.Clone(); foreach ($k in $bad.Keys) { $r[$k] = $bad[$k] }; if (-not (Get-RtProblem $r)) { throw "routine accepted: $(ConvertTo-Json $bad -Compress)" } }
+            # doing and putting back
+            $pc = @{ plan = 'B'; dark = '1,1'; mic = 'on'; gm = 'off'; dim = 'no'; Ran = 0; Deaf = $false }; $RtPlans = @{ high = 'H'; balanced = 'B'; saver = 'S' }
+            function Get-RtNow([string]$Key) { "$($pc[$Key])" }; function Set-RtNow([string]$Key, [string]$To) { if (-not $pc.Deaf) { $pc[$Key] = $To } }; function Set-Status { }; function Add-Popup { $pc.Ran++ }; function Start-Clean { $pc.Ran++ }
+            function Get-RtSeen($Now, $List) { $pc.Seen.Now = $Now; $pc.Seen }; function Get-Undos { @(Get-RtUndo).Count }
+            $pc.Seen = @{}; Test-Routines $t0; if ($script:RtState.Count -or $pc.Seen.Now) { throw 'an empty list of routines still looks' }
+            $a = @{ Id = 'a'; On = $true; When = 'battery'; Do = 'plan'; DoArg = 'saver'; Back = $true }; $b = @{ Id = 'b'; On = $true; When = 'start'; Arg = '*'; Do = 'plan'; DoArg = 'high'; Back = $true }
+            Set-Routine 'a' $a; Set-Routine 'b' $b; if (@(Get-Routines).Count -ne 2) { throw 'routines saved' }
+            $go = { param($bat, $game) $pc.Seen = @{ Battery = $bat; Game = $game }; Test-Routines $t0; $pc.plan }
+            $x = (& $go $false $false), (& $go $true $false), (& $go $true $false), (& $go $true $true), (& $go $false $true), (& $go $false $false) -join ''; if ($x -ne 'BSSHHB' -or (Get-Undos)) { throw "routines that overlap: $x" }   # the first to end hands its old value on
+            [void](& $go $true $false); $pc.plan = 'MINE'; if ((& $go $false $false) -ne 'MINE' -or (Get-Undos)) { throw 'a routine put back over what the user picked' }
+            $pc.plan = 'B'; [void](& $go $true $false); Undo-Routines; if ($pc.plan -ne 'B' -or (Get-Undos)) { throw 'routines after a restart' }; Undo-Routines
+            $pc.plan = 'S'; $script:RtState = @{}; [void](& $go $false $false); [void](& $go $true $false); if ((Get-Undos) -or (Read-RtLog | Select-Object -Last 1).What -notlike 'Nothing to do*') { throw 'routine with nothing to change' }
+            $pc.plan = 'B'; $pc.Deaf = $true; Start-Routine $a $t0.AddHours(1); if ((Get-Undos) -or (Read-RtLog | Select-Object -Last 1).What -notlike 'Did not work*') { throw 'a change Windows refused' }; $pc.Deaf = $false
+            Start-Routine $a $t0.AddHours(2); Start-Routine $a $t0.AddHours(2); Set-Routine 'a' $null; if ($pc.plan -ne 'B' -or @(Get-Routines).Count -ne 1 -or (Get-Undos)) { throw 'deleting a routine puts it back' }
+            $c = @{ Id = 'c'; On = $true; When = 'time'; Arg = '20:00'; Days = '1'; Do = 'dark'; DoArg = 'dark' }; $pc.dark = '-,1'; Set-Routine 'c' $c; Start-Routine $c $t0; Undo-Routines; if ($pc.dark -ne '0,0' -or (Get-Undos) -ne 1) { throw 'a change that stays' }; Undo-Routines -All; if ($pc.dark -ne '-,1') { throw 'put all back' }
+            Set-Routine 'c' $null; $script:RtRuns = @{}; $script:GameNow = $null; $pc.Ran = 0; $d = @{ Id = 'd'; On = $true; When = 'charger'; Do = 'clean' }; Set-Routine 'd' $d; $script:GameNow = @{ Name = 'x' }; $script:CleanBusyNow = $false; Start-Routine $d $t0; if ($pc.Ran) { throw 'cleaned while a game runs' }
+            $script:GameNow = $null; 1..5 | ForEach-Object { Start-Routine $d $t0.AddMinutes($_) }; if ($pc.Ran -ne 5 -or @(Get-Routines | Where-Object Id -eq 'd')[0].On) { throw "a routine that keeps running: $($pc.Ran)" }   # 4 cleans and the notice
+            [IO.File]::AppendAllText($RtLogFile, "junk`r`n"); $n = @(Read-RtLog).Count; if ($n -lt 10) { throw "routine log: $n" }; 1..100 | ForEach-Object { Add-RtLog $d "n`t$_" }; if (@(Read-RtLog).Count -ne 100 -or (Read-RtLog | Select-Object -Last 1).What -ne 'n 100') { throw 'routine log length' }
+            # the page: list, ready-made, editor
+            Set-Routine 'r1' (@{ On = $true } + $RtReady[0]); Show-Routines; if ($ui.RtList.Children.Count -ne 3 -or $ui.RtReady.Children.Count -ne $RtReady.Count - 1 -or $ui.RtLog.Children.Count -ne 15) { throw 'routines page' }
+            foreach ($w in $RtWhen.Keys) { foreach ($do in $RtDo.Keys) { Show-RtEdit @{ Id = 'e'; When = $w; Arg = $(if ($RtPick[$w]) { @($RtPick[$w].Keys)[0] } elseif ($w -eq 'time') { '9:05' } else { 'a.exe' }); Days = '0'; Do = $do; DoArg = $(if ($RtPick[$do]) { @($RtPick[$do].Keys)[0] } elseif ($do -eq 'open') { 'C:\b.exe' } else { 'Hi' }) }
+                $why = Save-RtEdit; if ([bool]$why -ne ($do -eq 'dim' -and $w -in 'time', 'close')) { throw "routine editor $w $do`: $why" } } }
+            if (@(Get-Routines | Where-Object Id -eq 'e')[0].Arg -ne '10' -and @(Get-Routines | Where-Object Id -eq 'e')[0].When -ne 'idle') { throw 'routine editor saved the wrong one' }; $ui.RtEdit.Visibility = 'Collapsed'
+            if ([HT.Native]::IdleSeconds() -lt 0) { throw 'idle time' }
+        } finally { $script:RtState = $rs0; $script:RtRuns = @{}; $script:GameNow = $gn0; $script:CleanBusyNow = $cb0; Remove-Item $RtLogFile -ErrorAction SilentlyContinue }
+    }
+    & {   # dark mode values, on a key of its own
+        $DarkKey = 'HKCU:\Software\HypeTweaksSelfTest-look'; Remove-Item $DarkKey -Recurse -ErrorAction SilentlyContinue; [void](New-Item $DarkKey); $sw0 = $ui.SwDarkMode.IsChecked; function Invoke-Bg { }
+        try {
+            if ((Get-RtNow 'dark') -ne '-,-') { throw 'dark mode not set' }; Set-DarkNow '0,1'; if ((Get-RtNow 'dark') -ne '0,1' -or -not $ui.SwDarkMode.IsChecked) { throw 'dark mode set' }
+            Set-DarkNow '-,1'; if ((Get-RtNow 'dark') -ne '-,1') { throw 'dark mode put back' }; Set-DarkNow 'x,2'; if ((Get-RtNow 'dark') -ne '-,-') { throw 'damaged dark mode value' }
+        } finally { Remove-Item $DarkKey -Recurse -ErrorAction SilentlyContinue; $ui.SwDarkMode.IsChecked = $sw0 }
+    }
+    # quick actions: finds the right thing first, and every action still has its button and its functions
+    $qi = @(Get-QuickItems); $top = { param($q) @(Find-Quick $qi $q)[0].Name }
+    foreach ($q in @{ 'optim' = 'Optimize Now'; 'routines' = 'Routines'; 'clean cache' = 'Clean caches'; 'explorer restart' = $Fixes.explorer[0]; 'timer 60' = 'Sleep timer: 60 min'; 'theme gold' = 'Theme: Gold'; 'mute mic' = 'Mute or unmute the microphone'; "sp$([char]0xE9)ed test" = 'Run a speed test' }.GetEnumerator()) { if ((& $top $q.Key) -ne $q.Value) { throw "quick actions '$($q.Key)': $(& $top $q.Key)" } }
+    if (@(Find-Quick $qi 'zzqx').Count -or @(Find-Quick $qi 'e').Count -ne 12 -or @(Find-Quick $qi '  ').Count -ne $QuickFirst.Count -or @(Find-Quick @() 'a').Count) { throw 'quick actions list' }
+    foreach ($c in @($Cards)[0, -1]) { if (-not @(Find-Quick $qi $c.T.Title | Where-Object { $_.Arg -eq $c })) { throw "quick actions misses $($c.T.Title)" } }
+    foreach ($a in $QuickActs) {
+        foreach ($m in [regex]::Matches("$($a.R)$($a.If)", '\$ui\.(\w+)')) { if (-not $ui[$m.Groups[1].Value]) { throw "quick action $($a.N): no $($m.Value)" } }
+        foreach ($c in $a.R.Ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] }, $true)) { $n = $c.GetCommandName(); if (-not (Get-Command $n -ErrorAction SilentlyContinue)) { throw "quick action $($a.N): no $n" }; if ($n -eq 'Open-Page' -and -not $Pages[$c.CommandElements[1].Value]) { throw "quick action $($a.N): no page" } }
+    }
+    $ran = @(); Show-Quick; $script:QuickItems = @((New-QuickItem 'One' 's' 'Action' '' 0xE700 { $script:qRan = 'one' }), (New-QuickItem 'Two' 's' 'Action' '' 0xE700 { param($i) $script:qRan = $i.Arg } 'two')); $ui.TxtQuick.Text = 'o'
+    if ($ui.QuickList.Children.Count -ne 2 -or $script:QuickAt -ne 0) { throw 'quick actions window' }; Set-QuickPick -1; Invoke-Quick $script:QuickAt -Toggle; if ($script:qRan) { throw 'Ctrl+Enter ran an action' }
+    $two = $script:QuickHits[$script:QuickAt].Name; Invoke-Quick $script:QuickAt; if ($script:qRan -ne $two.ToLower() -or $ui.QuickOverlay.Visibility -ne 'Collapsed') { throw "quick actions ran $($script:qRan)" }
+    # what's new
+    $nw = @(Read-News $NewsText); if ($nw.Count -ne @($NewsText.Trim() -split '\r?\n').Count) { throw "what's new: a line without three parts" }
+    foreach ($x in $nw) { if ($x.Go -ne 'Quick' -and -not $Pages[$x.Go]) { throw "what's new: no page $($x.Go)" } }; if (@($nw.Title | Select-Object -Unique).Count -ne $nw.Count) { throw "what's new: a title twice" }
+    if (@(Read-News "a | b`r`n`r`n | x | y").Count -or @(Get-NewsNew $nw $null '').Count -or @(Get-NewsNew $nw $null '1.48').Count -ne $nw.Count -or @(Get-NewsNew $nw @($nw[0].Title) '1.48').Count -ne $nw.Count - 1 -or @(Get-NewsNew $nw $nw.Title '1.48').Count) { throw "what's new: when to show" }
+    & { $AppSettings = @{ SeenVersion = '1.48' }; function Set-AppSetting($n, $v) { $AppSettings[$n] = $v }; Test-News; if ($ui.NewsOverlay.Visibility -ne 'Visible' -or $ui.NewsList.Children.Count -ne $nw.Count) { throw "what's new did not open" }; Hide-News; Test-News; if ($ui.NewsOverlay.Visibility -eq 'Visible') { throw "what's new opened twice" } }
+    # the new themes: text at least 4.5 to 1 on every surface, with the colors as they end up on screen
+    try {
+        foreach ($n in 'Midnight', 'Gold', 'Mono', 'Sakura') {
+            Set-ThemeLook (Get-Look $LookReady[$n]); $c = { param($h) [regex]::Match([HT.Theme]::Apply("<B X='#$h'/>"), '#([0-9A-Fa-f]{6})').Groups[1].Value }
+            foreach ($bg in '080809', '111113', '141416', '1C1C1F') { foreach ($fg in 'F2F4F8', 'C9C9CF', '9A9AA2', '8E8E96', 'FF4A62') { $k = Get-Contrast (& $c $fg) (& $c $bg); if ($k -lt 4.5) { throw "theme $n`: $fg on $bg is $([math]::Round($k, 2))" } } }
+            $k = Get-Contrast ('{0:X6}' -f [HT.Theme]::Ink) (& $c 'C81E3A'); if ($k -lt 4.5) { throw "theme $n`: text on buttons is $([math]::Round($k, 2))" }
+        }
+    } finally { Set-ThemeLook $LookNow }
+    'look tests: ok'
+    # END TEST look
+    # TEST perf
+    # bottleneck finder: made-up recordings, each with one known answer
+    $pb = { param($h, $n = 60) @(for ($i = 0; $i -lt $n; $i++) { $o = @{ Game = 'game'; Cpu = 60; CpuAll = 40; CpuLimit = 100; Gpu = 70; GpuFrame = 80; Sync = 0; Ram = 60; Vram = 60; GpuTemp = 65; CpuTemp = $null; GpuHot = 0; Fps = 90 + 40 * ($i % 7) / 6; Bg = 'x'; BgCpu = 2; BgGpuName = ''; BgGpu = $null }
+        foreach ($k in $h.Keys) { $o[$k] = if ($h[$k] -is [scriptblock]) { & $h[$k] $i } else { $h[$k] } }; [pscustomobject]$o }) }
+    $cases = @(
+        @('gpu', @{ Gpu = 99; GpuFrame = 98 }, 144, 144, 'Graphics card'), @('gpu, steady fps', @{ Gpu = 99; GpuFrame = 98; Fps = 60 }, 144, 144, 'Graphics card'), @('gpu, no frames', @{ Gpu = 99; GpuFrame = $null; Fps = $null; Sync = $null }, 144, 144, 'Graphics card'),
+        @('one core', @{ Cpu = 98; Gpu = 60; GpuFrame = 55 }, 144, 144, 'Processor'), @('whole cpu', @{ Cpu = 99; CpuAll = 96; Gpu = 60; GpuFrame = 55 }, 144, 144, 'Processor'), @('cpu hidden', @{ Gpu = 50; GpuFrame = 45 }, 144, 144, 'Probably the processor'),
+        @('vsync', @{ Fps = { 143.6 + ($args[0] % 3) / 5 }; Sync = 100; GpuFrame = 40; Gpu = 45 }, 144, 144, 'FPS cap or V-Sync'), @('reflex', @{ Fps = 138; GpuFrame = 60 }, 144, 144, 'FPS cap: Reflex or G-Sync'), @('half', @{ Fps = 72; Sync = 100; GpuFrame = 60 }, 144, 144, 'V-Sync'), @('cap 60', @{ Fps = 60; GpuFrame = 30 }, 144, 144, 'FPS cap'), @('odd cap', @{ Fps = 111; GpuFrame = 30 }, 240, 240, 'FPS cap'),
+        @('ram', @{ Ram = 95 }, 144, 144, 'Memory (RAM) full'), @('vram', @{ Vram = 98 }, 144, 144, 'Video memory full'), @('driver says hot', @{ GpuHot = { [int]($args[0] % 4 -eq 0) } }, 144, 144, 'Heat: graphics card'), @('cpu hot', @{ CpuTemp = 97 }, 144, 144, 'Heat: processor'), @('cpu limit', @{ CpuLimit = 60 }, 144, 144, 'Processor held back'),
+        @('background', @{ Bg = 'backup'; BgCpu = 35 }, 144, 144, 'Background program: backup'), @('background gpu', @{ BgGpuName = 'miner'; BgGpu = 40 }, 144, 144, 'Background program: miner'),
+        @('nothing', @{}, 144, 144, 'Not sure'), @('no numbers at all', @{ Cpu = $null; CpuAll = $null; CpuLimit = $null; Gpu = $null; GpuFrame = $null; Sync = $null; Vram = $null; GpuTemp = $null; GpuHot = $null; Fps = $null; Bg = $null; BgCpu = $null }, 0, 0, 'Not sure'), @('steady, no graphics numbers', @{ Fps = 60; Gpu = $null; GpuFrame = $null }, 60, 60, 'Not sure'), @('busy half the time', @{ Gpu = { if ($args[0] % 3) { 80 } else { 99 } }; GpuFrame = { if ($args[0] % 3) { 80 } else { 97 } } }, 144, 144, 'Not sure'))
+    foreach ($c in $cases) { $rs = Get-LagReason (& $pb $c[1]) $null 0 $c[2] $c[3] -Say; $got = @($rs | ForEach-Object { $_[0] }) -join ' + '; if ($got -ne $c[4]) { throw "bottleneck '$($c[0])': $got" }; foreach ($r in $rs) { if ($r[2] -and -not $Pages.Contains($r[2])) { throw "bottleneck page $($r[2])" }; if ($r[1] -match '\$|\s{2}|NaN' -or $r[1].Length -lt 40) { throw "bottleneck text: $($r[1])" } } }
+    if ((Get-LagReason (& $pb @{ Cpu = 99; CpuAll = 96; Gpu = 60; GpuFrame = 55 }) $null 0 144 144 -Say)[0][2] -ne 'NavTasks' -or (Get-LagReason (& $pb @{ Fps = 60; Sync = 100; GpuFrame = 30 }) $null 0 60 165 -Say)[0][1] -notmatch '165 Hz but runs at 60') { throw 'bottleneck advice' }
+    $rs = Get-LagReason (& $pb @{ Cpu = 98; Gpu = 60; GpuFrame = 55; Bg = 'zip'; BgCpu = 14; GpuTemp = 90 }) $null 0 144 144 -Say; if ((@($rs | ForEach-Object { $_[0] }) -join ',') -ne 'Heat: graphics card,Processor,Background program: zip') { throw 'bottleneck: several causes' }
+    if ($null -ne (Get-LagReason (& $pb @{} 19) $null 0 144 144 -Say) -or $null -ne (Get-LagReason @() $null 0 -Say) -or $null -ne (Get-BnReport @() 144 144) -or $null -ne (Get-BnReport (& $pb @{} 10) 144 144)) { throw 'bottleneck: too short' }
+    $rep = Get-BnReport (@(& $pb @{ Game = 'other' } 15) + @(& $pb @{ Gpu = 99; GpuFrame = 98 } 60)) 144 144; $bk = ConvertTo-Json $rep -Depth 4 | ConvertFrom-Json
+    if ($rep.Game -ne 'game' -or $rep.Min -ne 2 -or @($bk.Rows).Count -ne 1 -or $bk.Rows[0].P -ne 'NavRec' -or $rep.Nums -notmatch 'FPS' -or $rep.Miss -ne 'processor temperature') { throw "bottleneck report: $($rep | ConvertTo-Json -Depth 4)" }
+    # PresentMon lines, also when the driver gives no graphics time
+    $fs = New-Object HT.FpsStream; $fs.Feed('Application,ProcessID,SyncInterval,MsBetweenPresents,MsGPUBusy', [string[]]@(1..50 | ForEach-Object { 'a.exe,77,1,10.0,9.0'; 'b.exe,88,0,5.0,NA'; 'bad line'; 'c.exe,99,0,x,y' }))
+    $l = $fs.Look(77); $l2 = $fs.Look(88); if ([math]::Round($l[0]) -ne 100 -or [math]::Round($l[1]) -ne 90 -or $l[2] -ne 100 -or $l2[1] -ne -1 -or $l2[2] -ne 0 -or $null -ne $fs.Look(99) -or $null -ne $fs.Look(1)) { throw "frame details: $l / $l2" }
+    $sn = [hashtable]::Synchronized(@{ Run = $true; Once = $true }); & $SensorWork $sn; if (-not $sn.ContainsKey('CpuLimit') -or -not $sn.ContainsKey('CpuAll')) { throw 'sensor fields' }
+    $fw = [hashtable]::Synchronized(@{ S = $sn; Fps = $null; List = (New-Object Collections.ArrayList); Skip = 'nothing-like-this'; VramTotal = $null; Smi = $null; Me = -1; End = [DateTime]::UtcNow.AddSeconds(5); Stop = $false }); & $FinderWork $fw
+    if ($fw.List.Count) { "bottleneck recorder: $($fw.List.Count) sample(s), fields filled: $(@($fw.List[-1].PSObject.Properties | Where-Object { $null -ne $_.Value -and '' -ne $_.Value } | ForEach-Object Name) -join ' ')" }
+    if ($fw.Err) { throw "bottleneck recorder: $($fw.Err)" }   # nothing in front (a locked or remote screen) records nothing, and that is fine
+    # per program: only the graphics choice changes, the rest of the value stays, Undo works after a restart, after applying twice, and with [ ] in the name
+    $k0 = $GpuPrefKey; $pf0 = $ProgFile; $pc0 = $PowerCfg; $GpuPrefKey = 'HKCU:\Software\HypeTweaksSelfTest-perf'; $td = Join-Path $env:TEMP "ht-perf-$PID"; [void][IO.Directory]::CreateDirectory("$td\a [b] & c"); $ProgFile = "$td\programs.json"
+    try {
+        $gv = { param($x) "$((Get-RegValue $GpuPrefKey $x).Value)" }; $ex = "$td\a [b] & c\my game.exe"; Set-Content -LiteralPath $ex 'x'; $lg = "$td\pc.log"
+        Set-Content "$td\pc.cmd" "@echo off`r`nif `"%2`"==`"list`" (type `"$td\had.txt`" 2>nul & exit /b 0)`r`necho %1 %2 %3 %4>>`"$lg`"`r`nif exist `"$td\fail`" exit /b 5"; $PowerCfg = "$td\pc.cmd"
+        foreach ($c in @('', 2, 'GpuPreference=2;'), @('AutoHDREnable=1', 2, 'AutoHDREnable=1;GpuPreference=2;'), @('SwapEffectUpgradeEnable=1;GpuPreference=2;AutoHDREnable=0;', 1, 'SwapEffectUpgradeEnable=1;AutoHDREnable=0;GpuPreference=1;'), @('SpecificAdapter=4318&7941;GpuPreference=1073741824;', 0, 'SpecificAdapter=4318&7941;'), @('GpuPreference=1;', 0, '')) {
+            if ($c[0]) { Set-RegValue $GpuPrefKey $ex $c[0] 'String' } else { Set-GpuChoice $ex 0 }; Set-GpuChoice $ex $c[1]; if ((& $gv $ex) -ne $c[2] -or (Get-GpuChoice $ex) -ne $c[1]) { throw "gpu choice: '$($c[0])' -> '$(& $gv $ex)'" } }
+        if (Get-RegValue $GpuPrefKey $ex) { throw 'gpu choice left behind' }
+        Set-RegValue $GpuPrefKey $ex 'AutoHDREnable=1;GpuPreference=1;' 'String'; Set-ProgGpu $ex 2; Set-ProgGpu $ex 0; Set-RegValue $GpuPrefKey $ex "$(& $gv $ex)Later=1;" 'String'; Undo-Prog $ex
+        if ((& $gv $ex) -ne 'AutoHDREnable=1;Later=1;GpuPreference=1;' -or (Read-Progs).Count) { throw "program undo: $(& $gv $ex)" }
+        Set-ProgEco $ex $true; Set-ProgEco $ex $true; $e = (Read-Progs)[$ex.ToLower()]; if (-not $e.EcoOn -or $e.EcoWas -or $e.Gpu) { throw 'program power' }; Undo-Prog $ex; $lt = @(Get-Content $lg | ForEach-Object { $_.Replace([string][char]34, "") })
+        if ($lt.Count -ne 3 -or $lt[0] -ne "/powerthrottling disable /path $ex" -or $lt[2] -ne "/powerthrottling reset /path $ex") { throw "program power calls: $($lt -join ' | ')" }
+        Set-Content "$td\had.txt" "  $($ex.ToUpper())"; Set-ProgEco $ex $false; Undo-Prog $ex; if ("$(@(Get-Content $lg)[-1])".Replace([string][char]34, "") -ne "/powerthrottling disable /path $ex") { throw 'program power: old choice lost' }; Remove-Item "$td\had.txt"
+        Set-Content "$td\fail" 'x'; $msg = try { Set-ProgEco $ex $true; '' } catch { "$_" }; if ($msg -notmatch 'code 5' -or (Read-Progs)[$ex.ToLower()].EcoOn) { throw "program power refused: $msg" }; Remove-Item "$td\fail"; Undo-Prog $ex
+        foreach ($x in '', 'game.exe', 'C:\x.txt', '\\pc\x\a.exe', "$td\nope.exe", 'C:\a"b.exe', 'C:\..\"&calc.exe') { if (-not (Get-ExeProblem $x)) { throw "program path taken: $x" } }; if (Get-ExeProblem $ex) { throw 'program path refused' }
+        Set-Content $ProgFile '[{"Exe":'; if ((Read-Progs).Count) { throw 'damaged programs file' }; Remove-Item $ProgFile; $script:ProgSee = @($ex); Show-Progs; if ($ui.ProgList.Children.Count -ne 1) { throw 'program list' }; $script:ProgSee = @()
+        # driver backup and restore with a fake pnputil: names with spaces, a driver that fails, cancel, edited lists, restore twice, undo
+        $inf = "$td\INF"; $store = "$td\store"; [void][IO.Directory]::CreateDirectory($inf); [void][IO.Directory]::CreateDirectory($store); [void][IO.Directory]::CreateDirectory("$td\Bak [1] & x")
+        foreach ($n in 1, 2, 3) { Set-Content "$store\d$n.inf" "driver $n"; Copy-Item "$store\d$n.inf" "$inf\oem$n.inf" }; Set-Content "$inf\disk.inf" 'windows'
+        Set-Content "$td\pnp.ps1" @'
+param($a, $f, $t, $x)
+$inf = "$PSScriptRoot\INF"; $h = { param($p) (Get-FileHash -LiteralPath $p).Hash }
+switch ($a) {
+    '/export-driver' { if ($f -eq 'oem3.inf') { exit 2 }; [IO.File]::Copy("$inf\$f", "$t\d$($f -replace '\D').inf"); exit 0 }
+    '/add-driver' { $m = & $h $f; if (@(Get-ChildItem "$inf\oem*.inf" | Where-Object { (& $h $_.FullName) -eq $m })) { exit 259 }; $n = 50; while (Test-Path "$inf\oem$n.inf") { $n++ }; Copy-Item -LiteralPath $f "$inf\oem$n.inf"; exit 3010 }
+    '/delete-driver' { Remove-Item "$inf\$f"; exit 0 }
+}
+exit 87
+'@
+        $fake = { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$td\pnp.ps1" @args }
+        $dl = @(1..3 | ForEach-Object { [pscustomobject]@{ Oem = "oem$_.inf"; Inf = "d$_.inf"; Maker = "Maker $_"; Class = 'Net'; Version = '1.0'; Date = '2026-01-01'; Size = 10 } }); $mkj = { param($h) $j = @{ Tool = $fake; InfDir = $inf; Journal = "$td\journal.json"; Root = "$td\Bak [1] & x"; List = $dl; At = 0; Now = ''; Stop = $false }; foreach ($k in $h.Keys) { $j[$k] = $h[$k] }; $j }
+        $r = & $DbkBackupWork (& $mkj @{}); $s, $dir, $bad = $r -split '\|'; if ($s -ne 'OK' -or $bad -ne '1' -or $dir -match 'not finished' -or -not (Test-Path -LiteralPath "$dir\oem1\d1.inf") -or (Test-Path -LiteralPath "$dir\oem3")) { throw "driver backup: $r" }
+        $b = @(Get-DbkBackups "$td\Bak [1] & x"); if ($b.Count -ne 1 -or $b[0].Items.Count -ne 2 -or $b[0].Size -lt 10 -or ((Get-Date) - $b[0].Date).TotalMinutes -gt 5 -or @(Get-DbkBackups $dir).Count -ne 1 -or @(Get-DbkBackups "$td\nope").Count -or @(Get-DbkBackups '').Count) { throw 'driver backup list' }
+        if ((& $DbkBackupWork (& $mkj @{ Stop = $true })) -ne 'STOP' -or (& $DbkBackupWork (& $mkj @{ Root = "$td\gone" })) -notlike 'ERR*' -or (& $DbkBackupWork (& $mkj @{ List = @($dl[2]) })) -notlike 'ERR*' -or (& $DbkBackupWork (& $mkj @{ List = @([pscustomobject]@{ Oem = 'oem1.inf'; Inf = 'd1.inf'; Size = 1e17 }) })) -notlike 'ERR: Not enough*' -or @(Get-ChildItem -LiteralPath "$td\Bak [1] & x").Count -ne 1) { throw 'driver backup: stop, missing folder, nothing saved or full drive left something behind' }
+        $li = { param($pick) @($b[0].Items | Where-Object { $_.Inf -in $pick }) }; Remove-Item "$inf\oem1.inf"   # driver 1 is gone, 2 is still here
+        $r = & $DbkRestoreWork (& $mkj @{ List = (& $li 'd2.inf') }); if ($r -ne 'OK|0|1|0|0') { throw "driver restore 1: $r" }
+        $r = & $DbkRestoreWork (& $mkj @{ List = (& $li 'd1.inf', 'd2.inf') }); if ($r -ne 'OK|1|1|0|1' -or -not (Test-Path "$inf\oem50.inf")) { throw "driver restore 2: $r" }
+        Set-Content "$inf\oem60.inf" 'installed later by the user'
+        if ((& $DbkUndoWork (& $mkj @{ Stop = $true })) -ne 'OK|0|0|0|0' -or -not (Test-Path "$td\journal.json")) { throw 'driver undo stopped' }
+        $r = & $DbkUndoWork (& $mkj @{}); if ($r -ne 'OK|1|0|0|0' -or ((Get-ChildItem $inf | Sort-Object Name | ForEach-Object Name) -join ',') -ne 'disk.inf,oem2.inf,oem3.inf,oem60.inf' -or (Test-Path "$td\journal.json")) { throw "driver undo: $r" }
+        if ((& $DbkUndoWork (& $mkj @{})) -notlike 'ERR*' -or (Get-DbkResult 'OK|2|1|1|1' $false) -ne 'Done: 2 installed, 1 already here or not needed. 1 failed. Windows keeps a newer driver when it has one. To go back to an older one, use Roll Back Driver in Device Manager. Restart your PC to finish.' -or (Get-DbkResult 'ERR: no' $true) -ne 'no') { throw 'driver results' }
+        Set-Content -LiteralPath "$dir\drivers.json" '{"Date":"nonsense","Items":[{"Folder":"..\\..","Inf":"d1.inf"},{"Folder":"oem1","Inf":"..\\d1.inf"},{"Folder":"oem9","Inf":"d9.inf"},{"Folder":"oem1","Inf":"d1.inf"}]}'; if ((Read-DbkBackup $dir).Items.Count -ne 1) { throw 'edited driver list' }
+        Set-Content -LiteralPath "$dir\drivers.json" '{"Items":['; if (Read-DbkBackup $dir) { throw 'damaged driver list' }
+    } finally { $GpuPrefKey = $k0; $ProgFile = $pf0; $PowerCfg = $pc0; Remove-Item 'HKCU:\Software\HypeTweaksSelfTest-perf' -Recurse -Force -ErrorAction SilentlyContinue; [IO.Directory]::Delete($td, $true) }
+    Show-Bn; Show-Dbk; if ($ui.BnDur.Children.Count -ne 4 -or $ui.DbkBar.Visibility -ne 'Collapsed') { throw 'perf pages' }
+    foreach ($id in 'defcpu', 'doback', 'satalink', 'smalldump', 'bsodstay', 'waketimers', 'bootsay', 'screenon', 'padtyping', 'edgetab') { $t = @($Tweaks | Where-Object Id -eq $id); if ($t.Count -ne 1 -or -not $ui["List$($t[0].Cat)"] -or (-not $t[0].Regs -and -not $t[0].Power)) { throw "tweak $id" }; $p = $t[0].Power; if ($p -and "$($p[0])$($p[1])" -notmatch '^[0-9a-f-]{72}$') { throw "power ids $id" } }
+    # every text of these pages is translated, also the ones put together by code
+    foreach ($to in 'es', 'pt') {
+        $m = Read-Lang $to; [HT.Live]::Map.Clear(); foreach ($k in $m.Keys) { [HT.Live]::Map[$k] = $m[$k] }; [HT.Live]::Ready()
+        try {
+            $say = @($cases | ForEach-Object { Get-LagReason (& $pb $_[1]) $null 0 $_[2] $_[3] -Say | ForEach-Object { $_ } | ForEach-Object { $_[0]; $_[1] } }) + @('Restore all drivers?', 'Saving driver 3 of 57: NVIDIA Display', 'Watching Rust. 20 s left. Keep playing.', 'Saved in E:\Driver backups\Drivers 2026. Could not be saved: 1.', 'Your answer is ready: Processor.', 'Open page: Task Manager', '57 drivers, 2.1 GB', 'game.exe: saved. Restart the program to use it.', (Get-DbkResult 'OK|2|1|1|1' $false))
+            foreach ($x in $say -ne 'V-Sync') { $t = [HT.Live]::Of($x); if (($t -eq $x -and -not ($to -eq 'pt' -and $x -match '^\d+ drivers')) -or $t -match '\b(the|your|was|and|with|left|driver of|saved|Restart)\b') { throw "not translated ($to): $x -> $t" } }
+        } finally { [HT.Live]::Map.Clear(); [HT.Live]::Ready() }
+    }
+    'perf tests: ok'
+    # END TEST perf
+    # TEST tools
+    & {
+        # window on top: a window that does not go there, or goes back by itself, is not counted as changed
+        Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition 'using System; using System.Windows.Forms; using System.Runtime.InteropServices; public class HtStubborn : Form { public bool Refuse; protected override void WndProc(ref Message m) { if (m.Msg == 0x46 && Refuse) Marshal.WriteInt32(m.LParam, IntPtr.Size * 2 + 16, Marshal.ReadInt32(m.LParam, IntPtr.Size * 2 + 16) | 4); base.WndProc(ref m); } }'
+        $tw = New-Object HtStubborn -Property @{ Text = 'Hype Tweaks window test'; StartPosition = 'Manual'; Left = -3000; Top = 100; Width = 300; Height = 200; ShowInTaskbar = $false }; $tw.Show(); $th = $tw.Handle; $see = { $x = [HT.Wins]::Read($th, 't'); "$($x.Top) $($x.Changed)" }
+        try {
+            $tw.Refuse = $true; $ok = [HT.Wins]::Try('Top', $th, 1, 5000); if ($ok -or (& $see) -ne 'False False') { throw "window refuses: $ok $(& $see)" }
+            # one that was on top from the start: taking it down always works, and it can go back up by itself
+            $tw.Close(); $tw.Dispose(); $tw = New-Object HtStubborn -Property @{ Text = 'Hype Tweaks window test'; StartPosition = 'Manual'; Left = -3000; Top = 100; Width = 300; Height = 200; ShowInTaskbar = $false; TopMost = $true }; $tw.Show(); $th = $tw.Handle; if ((& $see) -ne 'True False') { throw "window on top from the start: $(& $see)" }
+            if (-not [HT.Wins]::Try('Top', $th, 0, 5000) -or (& $see) -ne 'False True') { throw "window taken off the top: $(& $see)" }
+            $tw.TopMost = $true; $s = & $see; if ($s -notin 'True False', 'False True') { throw "window back by itself: $s" }; $u = [HT.Wins]::Try('Undo', $th, 0, 5000); $s = & $see; if ($s -ne $(if ($u) { 'True False' } else { 'False True' })) { throw "window put back: $u $s" }
+        } finally { $tw.Close(); $tw.Dispose() }
+    }
+    # rename: rules, what is refused, a file in use in the middle, Undo from the drive, a crash in the middle, links
+    & {
+        $rd = Join-Path $env:TEMP 'hypetweaks-ren-test'; [HT.Files]::Delete($rd); New-Item "$rd\d\sub", "$rd\out", "$rd\data" -ItemType Directory -Force | Out-Null
+        try {
+            $rd = (Get-Item -LiteralPath $rd).FullName; $put = { param($n) [IO.File]::WriteAllText("$rd\$n", $n) }; $ls = { param($p) @(Get-ChildItem -LiteralPath "$rd\$p" -File -Force | Sort-Object Name | ForEach-Object Name) -join ',' }
+            foreach ($n in 'IMG_10.JPG', 'IMG_2.JPG', 'img_1.jpg', 'note.txt', '.config', 'sub\IMG_7.JPG') { & $put "d\$n" }; & $put 'out\far.txt'; & $put 'd\hid.txt'; [IO.File]::SetAttributes("$rd\d\hid.txt", 'Hidden'); [HT.Files]::Junction("$rd\d\jn", "$rd\out")
+            [IO.File]::SetLastWriteTime("$rd\d\note.txt", [datetime]'2024-03-09 12:00')
+            $scan = { param($deep) $r = New-Object 'HT.Files+Renamer'; $r.Scan("$rd\d", $deep, [string[]]@(), $FindNames); if ($r.Error) { throw "rename scan: $($r.Error)" }; $r }; $rule = { param($h) New-Object 'HT.Files+RenRules' -Property $h }; $new = { param($r, $o) $f = @($r.Rows | Where-Object { $_.Old -ceq $o })[0]; "$($f.New)|$($f.Why)" }
+            $r = & $scan $false; if ((@($r.Rows | ForEach-Object Old) -join ',') -ne '.config,img_1.jpg,IMG_2.JPG,IMG_10.JPG,note.txt') { throw "rename list: $(@($r.Rows | ForEach-Object Old) -join ',')" }; if ((@((& $scan $true).Rows | ForEach-Object Dir | Select-Object -Unique) -join ',') -ne ',sub') { throw 'rename follows links or misses folders' }
+            foreach ($c in @(@{ Find = 'img_'; With = 'a$1 ' }, 'IMG_2.JPG', 'a$1 2.JPG|'), @(@{ Case = 1 }, 'IMG_2.JPG', 'img_2.JPG|'), @(@{ Case = 3 }, 'note.txt', 'Note.txt|'), @(@{ Date = 1 }, 'note.txt', '2024-03-09 note.txt|'), @(@{ Name = 'Trip'; Number = 2; From = 99 }, 'IMG_10.JPG', 'Trip 102.JPG|'), @(@{ Front = 'x '; Back = '!' }, '.config', 'x .config!|'), @(@{}, 'note.txt', 'note.txt|'),
+                @(@{ Name = 'Trip' }, 'IMG_2.JPG', 'Trip.JPG|more than one file would get this name'), @(@{ Find = '2'; With = '10' }, 'IMG_2.JPG', 'IMG_10.JPG|another file or folder has this name now'), @(@{ Find = 'note'; With = '..\x' }, 'note.txt', '..\x.txt|it has a character Windows does not allow in a name'), @(@{ Find = 'note'; With = 'a:b' }, 'note.txt', 'a:b.txt|it has a character Windows does not allow in a name'), @(@{ Find = 'note'; With = 'CoN' }, 'note.txt', 'CoN.txt|Windows keeps this name for itself'), @(@{ Back = ('y' * 250) }, 'note.txt', "note$('y' * 250).txt|the name would be too long"), @(@{ Find = '.config' }, '.config', '|the name would be empty')) {
+                [void]$r.Plan((& $rule $c[0])); $got = & $new $r $c[1]; if ($got -cne $c[2]) { throw "rename rule: $got, not $($c[2])" } }
+            [void]$r.Plan((& $rule @{ Back = ('y' * (255 - "$rd\d\note.txt".Length + 6)) })); if ((& $new $r 'note.txt') -notlike '*|the whole path would be too long') { throw "rename path length: $(& $new $r 'note.txt')" }
+            # a swap (a becomes b and b becomes a) and a chain are refused too
+            & $put 'd\1 2.txt'; $r = & $scan $false; foreach ($n in '1 3.txt') { & $put "d\$n" }; $r = & $scan $false; [void]$r.Plan((& $rule @{ Find = '1 2'; With = '1 3' })); if ((& $new $r '1 2.txt') -notlike '*has this name now') { throw 'rename swap' }; foreach ($n in '1 2.txt', '1 3.txt') { Remove-Item -LiteralPath "$rd\d\$n" }
+            # one file in use: the others are renamed, the list for Undo holds only those
+            $DataDir = "$rd\data"; $file = "$DataDir\rename.json"; $go = { param($x) & $RenWork (@{ Fns = $FolderFns; Admin = $false; File = $file } + $x) }; $was = & $ls 'd'; $r = & $scan $false; [void]$r.Plan((& $rule @{ Name = 'Trip'; Number = 2 }))
+            $w = [IO.File]::Open("$rd\d\IMG_2.JPG", 'Open', 'Read', 'None'); try { $o = & $go @{ Op = 'rename'; Ren = $r } } finally { $w.Close() }; $l = Read-RenLast
+            if ($o -ne 'ok' -or $r.Ok.Count -ne 4 -or $r.Left.Count -ne 1 -or @($l.Rows).Count -ne 4 -or $l.Open -or (& $ls 'd') -ne 'hid.txt,IMG_2.JPG,Trip 01.config,Trip 02.jpg,Trip 04.JPG,Trip 05.txt' -and (& $ls 'd') -notmatch 'IMG_2\.JPG.*Trip 02\.jpg.*Trip 04\.JPG.*Trip 05\.txt') { throw "rename with a file in use: $o $($r.Ok.Count) $(& $ls 'd')" }
+            # a rename that changes nothing keeps the older list; Undo puts everything back, also what is now in the way stays
+            $r = & $scan $false; [void]$r.Plan((& $rule @{ Find = 'IMG_2'; With = 'q' })); $w = [IO.File]::Open("$rd\d\IMG_2.JPG", 'Open', 'Read', 'None'); try { [void](& $go @{ Op = 'rename'; Ren = $r }) } finally { $w.Close() }; if (@((Read-RenLast).Rows).Count -ne 4) { throw 'the older Undo list is lost' }
+            & $put 'd\note.txt'; $undo = { $l = Read-RenLast; $u = New-Object 'HT.Files+Renamer'; [void](& $go @{ Op = 'undo'; Ren = $u; Root = $l.Root; Open = $l.Open; Rows = @($l.Rows) }); $u }; $u = & $undo; if ($u.Ok.Count -ne 3 -or $u.Left.Count -ne 1 -or @((Read-RenLast).Rows).Count -ne 1) { throw "undo with a name taken: $($u.Left)" }
+            Remove-Item -LiteralPath "$rd\d\note.txt"; $u = & $undo; if ($u.Ok.Count -ne 1 -or (Read-RenLast) -or (& $ls 'd') -cne $was) { throw "undo: $(& $ls 'd')" }
+            # killed in the middle: the plan is on the drive, one file is done. Upper case only, so both names mean the same file
+            $r = & $scan $false; [void]$r.Plan((& $rule @{ Case = 2 })); $rows = $r.Lines(); if ($rows.Count -ne 3) { throw "case rows: $rows" }; [IO.File]::Move("$rd\d\note.txt", "$rd\d\NOTE.txt"); $o = @{ Admin = $false }; . ([scriptblock]::Create($FolderFns)); Save-Json $file @{ Root = "$rd\d"; Open = $true; Rows = $rows }
+            $u = & $undo; if ($u.Ok.Count -ne 1 -or $u.Left.Count -or (& $ls 'd') -cne $was -or (Read-RenLast)) { throw "undo after a crash: $($u.Ok.Count) $($u.Left) $(& $ls 'd')" }
+            # a list somebody else wrote cannot leave the folder; a folder that became a link is not entered
+            $u = New-Object 'HT.Files+Renamer'; $u.Undo("$rd\d", [string[]]@('..\out|b.txt|far.txt|1|1', '|..\x.txt|note.txt|1|1', 'jn|b.txt|far.txt|1|1', 'x'), $false); if ($u.Ok.Count -or (& $ls 'out') -ne 'far.txt' -or -not (Test-Path "$rd\d\note.txt")) { throw 'undo left the folder' }
+            # the page
+            function Set-Status { }; $script:RenRoot = "$rd\d"; $script:Ren = & $scan $false; $RenSet.Num = 'In front'; Show-Ren; if ($ui.BtnRenGo.Content -ne 'Rename 5' -or $ui.RenList.Children.Count -ne 5 -or $ui.TxtRen.Text -notlike '5 files, 5 get a new name.*') { throw "rename page: $($ui.BtnRenGo.Content), $($ui.TxtRen.Text)" }
+            $ui.TxtRenFrom.Text = 'x'; Show-RenPlan; if ($ui.BtnRenGo.IsEnabled) { throw 'rename with a bad number' }; $ui.TxtRenFrom.Text = '1'
+        } finally { $RenType.Stop(); $RenTimer.Stop(); $script:Ren = $script:RenRoot = $script:RenLast = $script:RenOp = $null; $script:RenRead = $false; $RenSet.Num = 'No numbers'; $ui.RenList.Children.Clear(); $ui.RenBox.Visibility = $ui.TxtRen.Visibility = $ui.BtnRenGo.Visibility = 'Collapsed'; [HT.Files]::Delete($rd) }
+    }
+    'rename: ok'
+    # delete for good: the content is overwritten before the name goes; links, shared files, files in use, Windows and program folders are refused
+    & {
+        $sd = Join-Path $env:TEMP 'hypetweaks-shred-test'; [HT.Files]::Delete($sd); New-Item "$sd\a", "$sd\b" -ItemType Directory -Force | Out-Null; function Set-Status { }; $script:asked = 0; function Show-Dialog { $script:asked++; 'Cancel' }
+        try {
+            $sd = (Get-Item -LiteralPath $sd).FullName; $b = New-Object byte[] 1500000; for ($i = 0; $i -lt $b.Length; $i += 7) { $b[$i] = 65 }; [IO.File]::WriteAllBytes("$sd\a\big.bin", $b); [IO.File]::WriteAllText("$sd\a\ro.txt", 'secret'); [IO.File]::SetAttributes("$sd\a\ro.txt", 'ReadOnly'); [IO.File]::WriteAllText("$sd\a\zero.txt", '')
+            [IO.File]::WriteAllText("$sd\b\x.txt", 'keep'); [IO.File]::WriteAllText("$sd\a\twin.txt", 'keep'); [void](New-Item -ItemType HardLink -Path "$sd\b\twin2.txt" -Value "$sd\a\twin.txt"); [IO.File]::WriteAllText("$sd\a\busy.txt", 'keep'); [HT.Files]::Junction("$sd\jn", "$sd\b")
+            $w = [IO.File]::Open("$sd\a\busy.txt", 'Open', 'Read', 'Read'); try { $s = New-Object 'HT.Files+Shredder'; $s.Run([string[]]@("$sd\a\big.bin", "$sd\a\ro.txt", "$sd\a\zero.txt", "$sd\a\twin.txt", "$sd\a\busy.txt", "$sd\jn\x.txt", "$sd\a", "$sd\none.txt")) } finally { $w.Close() }
+            if ($s.Gone.Count -ne 3 -or $s.Left.Count -ne 5 -or (Test-Path "$sd\a\big.bin") -or (Test-Path "$sd\a\ro.txt") -or (Test-Path "$sd\a\zero.txt")) { throw "delete for good: $($s.Gone -join ', '); $($s.Left -join '; ')" }
+            foreach ($p in 'b\x.txt', 'a\twin.txt', 'b\twin2.txt', 'a\busy.txt') { if ([IO.File]::ReadAllText("$sd\$p") -ne 'keep') { throw "deleted for good by mistake: $p" } }
+            $ms = New-Object IO.MemoryStream; $ms.Write($b, 0, $b.Length); $s.Over($ms); $o = $ms.ToArray(); $same = 0; for ($i = 0; $i -lt $b.Length; $i += 7) { if ($o[$i] -eq 65) { $same++ } }; if ($o.Length -ne $b.Length -or $same -gt 3000 -or $s.Bytes -ne $b.Length) { throw "overwrite: $($o.Length), $same the same" }   # by chance 1 of 256 stays
+            $n = 0L; if (-not [HT.Files+Shredder]::Why('\\pc\share\a.txt', [ref]$n)) { throw 'delete for good on a network drive' }
+            [IO.File]::WriteAllText("$sd\b\cloud.txt", 'x'); [IO.File]::SetAttributes("$sd\b\cloud.txt", 'Offline'); if ((Test-Shred "$sd\b\cloud.txt").Why -ne 'it is only online, not on this PC' -and (Get-FindWhy "$sd\b") -eq '') { throw 'delete for good: a file that is only online' }
+            foreach ($p in "$env:windir\notepad.exe", "$env:ProgramFiles\x\a.exe", "$env:SystemDrive\pagefile.sys", "$env:APPDATA\a.txt") { if (-not (Test-Shred $p).Why) { throw "delete for good allowed: $p" } }
+            Start-Shred @("$env:windir\notepad.exe"); if ($script:asked -or $ui.TxtShred.Text -notlike 'No file was deleted.*') { throw 'delete for good asked about a Windows file' }
+            function Test-Shred($P) { @{ Path = $P; Why = ''; Size = 1 } }; Start-Shred @("$sd\b\x.txt"); if ($script:asked -ne 1 -or $script:Shred -or -not (Test-Path "$sd\b\x.txt")) { throw 'deleted for good after Cancel' }
+            $s = New-Object 'HT.Files+Shredder'; $s.Cancel = $true; $s.Run([string[]]@("$sd\b\x.txt")); if ($s.Gone.Count) { throw 'delete for good not stopped' }
+        } finally { $ui.TxtShred.Visibility = 'Collapsed'; [HT.Files]::Delete($sd) }
+    }
+    'delete for good: ok'
+    # saved texts: encrypted on the drive, order, limits, a damaged file is kept; clipboard history: private texts stay out, 30 at most, nothing on the drive
+    & {
+        $DataDir = Join-Path $env:TEMP 'hypetweaks-texts-test'; [HT.Files]::Delete($DataDir); [void](New-Item $DataDir -ItemType Directory); function Set-Status { }; function Show-Dialog { 'Delete' }; $was = $script:Snips; $script:Snips = $null
+        try {
+            if (@(Get-Snips).Count -or (Add-Snip ' ') -eq '' -or (Test-HotkeyUsed 41) -or -not (Test-HotkeyUsed 1)) { throw 'saved texts: empty' }; $odd = "h$([char]0xE9)llo `"x`"`r`n[1,2]"
+            if ((Add-Snip $odd) -or (Add-Snip 'two') -or (Add-Snip 'three')) { throw 'saved texts: add' }; if (-not (Add-Snip 'two')) { throw 'saved texts: twice' }; if (-not (Test-HotkeyUsed 43)) { throw 'saved texts: hotkey' }
+            $f = Get-SnipFile; if ([Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($f)) -match 'three') { throw 'saved texts are readable on the drive' }; $script:Snips = $null; if ((@(Get-Snips) -join '|') -cne "$odd|two|three") { throw "saved texts: $(@(Get-Snips) -join '|')" }
+            $btn = { param($row, $n) $b = @($ui.SnipList.Children[$row].Children[0].Children | Where-Object { $_.Content -eq $n })[0]; $b.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }
+            Show-Snips; & $btn 2 'Move up'; if ((@(Get-Snips) -join '|') -cne "$odd|three|two") { throw 'saved texts: move' }; & $btn 0 'Delete'; & $btn 0 'Delete'; $script:Snips = $null; if ((@(Get-Snips) -join '|') -cne 'two') { throw "saved texts: delete, $(@(Get-Snips) -join '|')" }
+            Show-Snips; & $btn 0 'Edit'; $ui.TxtSnip.Text = 'TWO'; $ui.BtnSnipSave.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))); if ((@(Get-Snips) -join '|') -cne 'TWO' -or $ui.TxtSnip.Text) { throw 'saved texts: edit' }; & $btn 0 'Delete'; $script:Snips = $null; if (@(Get-Snips).Count) { throw 'saved texts: last one' }
+            [IO.File]::WriteAllText($f, 'broken'); $script:Snips = $null; if (@(Get-Snips).Count -or -not (Test-Path "$f.damaged")) { throw 'saved texts: damaged file' }
+            $u = { param($s) , [Text.Encoding]::Unicode.GetBytes("$s`0junk") }; $pick = { param($h) [HT.Clip]::Pick([Func[string, byte[]]]{ param($n) if ($h.ContainsKey($n)) { , [byte[]]$h[$n] } else { $null } }) }
+            foreach ($c in @(@{ '' = (& $u 'abc') }, 'abc'), @(@{ '' = (& $u 'abc'); 'CanIncludeInClipboardHistory' = [byte[]](1, 0, 0, 0) }, 'abc'), @(@{ '' = (& $u 'pw'); 'CanIncludeInClipboardHistory' = [byte[]](0, 0, 0, 0) }, $null), @(@{ '' = (& $u 'pw'); 'CanIncludeInClipboardHistory' = [byte[]]@() }, $null), @(@{ '' = (& $u 'pw'); 'ExcludeClipboardContentFromMonitorProcessing' = [byte[]](1) }, $null), @(@{ '' = (& $u 'pw'); 'Clipboard Viewer Ignore' = [byte[]]@() }, $null), @(@{ '' = (& $u "  `r`n") }, $null), @(@{}, $null), @(@{ '' = [byte[]](65) }, $null)) {
+                $g = & $pick $c[0]; if ("$g" -cne "$($c[1])") { throw "clipboard: '$g', not '$($c[1])'" } }
+            if ([HT.Clip]::On) { throw 'the clipboard history is on by itself' }; $Clips.Clear(); 1..35 | ForEach-Object { Add-Clip "t$_" }; Add-Clip 't20'; if ($Clips.Count -ne 30 -or $Clips[0] -ne 't20' -or $Clips[1] -ne 't35' -or @($Clips | Where-Object { $_ -eq 't20' }).Count -ne 1) { throw "clipboard history: $($Clips -join ',')" }
+            if (@(Get-ChildItem $DataDir | Where-Object { $_.Name -notlike 'texts-*' }).Count) { throw 'the clipboard history is on the drive' }; Set-ClipHist $false; if ($Clips.Count) { throw 'clipboard history not cleared' }
+        } finally { $script:Snips = $was; $script:SnipEdit = $null; $ui.TxtSnip.Text = ''; $ui.BtnSnipNo.Visibility = 'Collapsed'; $ui.SnipList.Children.Clear(); $Clips.Clear(); [HT.Files]::Delete($DataDir) }
+    }
+    'saved texts and clipboard: ok'
+    # right-click menu: finds what programs added, never Windows' own; off and on again, twice, after a restart, and with a value that was there before
+    & {
+        $rk = 'Software\HypeTweaksSelfTest-tools'; $cu = [Microsoft.Win32.Registry]::CurrentUser; $cu.DeleteSubKeyTree($rk, $false); $cd = Join-Path $env:TEMP 'hypetweaks-ctx-test'; [HT.Files]::Delete($cd); [void](New-Item "$cd\app", "$cd\pkg" -ItemType Directory); $BackupFile = "$cd\backup.json"; $DataDir = $cd; function Set-Status { }
+        try {
+            $reg = { param($p, $n, $v) $k = $cu.CreateSubKey("$rk\$p"); $k.SetValue($n, $v); $k.Close() }; $val = { param($p, $n) Read-Key "HKCU:\$rk\$p" $n }; Copy-Item "$env:windir\System32\where.exe" "$cd\app\My Tool.exe"; [IO.File]::WriteAllText("$cd\app\menu.dll", 'x')
+            & $reg 'C\*\shell\MyTool' '' 'Open with &My Tool'; & $reg 'C\*\shell\MyTool\command' '' "`"$cd\app\My Tool.exe`" `"%1`""; & $reg 'C\Directory\shell\MyTool' 'MUIVerb' 'Open with My Tool'; & $reg 'C\Directory\shell\MyTool\command' '' "$cd\app\My Tool.exe %1"
+            & $reg 'C\Directory\shell' '' 'dbl'; & $reg 'C\Directory\shell\dbl\command' '' "`"$cd\app\My Tool.exe`""; & $reg 'C\Folder\shell\open\command' '' "`"$cd\app\My Tool.exe`""; & $reg 'C\Drive\shell\hid' 'ProgrammaticAccessOnly' ''; & $reg 'C\Drive\shell\hid\command' '' "`"$cd\app\My Tool.exe`""
+            & $reg 'C\Drive\shell\a/b' 'LegacyDisable' 'by me'; & $reg 'C\Drive\shell\a/b\command' '' "`"$cd\app\My Tool.exe`""
+            $g1, $g2, $g3, $g4 = 1..4 | ForEach-Object { "{0000000$_-AAAA-4AAA-8AAA-AAAAAAAAAAAB}" }; foreach ($s in '*', 'Directory', 'Drive') { & $reg "C\$s\shellex\ContextMenuHandlers\Packer" '' $g1.ToLower() }; & $reg "C\CLSID\$g1\InprocServer32" '' "$cd\app\menu.dll"
+            & $reg "C\*\shellex\ContextMenuHandlers\$g2" '' ''; & $reg "C\CLSID\$g2\InprocServer32" '' '%windir%\System32\shell32.dll'; & $reg 'C\*\shellex\ContextMenuHandlers\Gone' '' $g3; & $reg "C\CLSID\$g3\InprocServer32" '' "$cd\app\gone.dll"; & $reg 'C\*\shellex\ContextMenuHandlers\Broken' '' 'nonsense'
+            & $reg 'C\PackagedCom\Package\My.App_1_x64__abc' '' ''; & $reg 'P\My.App_1_x64__abc' 'PackageRootFolder' "$cd\pkg"; & $reg 'P\My.App_1_x64__abc' 'DisplayName' 'My Store App'
+            [IO.File]::WriteAllText("$cd\pkg\AppxManifest.xml", "<Package xmlns='a' xmlns:d='b'><Extensions><d:Extension Category='windows.fileExplorerContextMenus'><d:FileExplorerContextMenus><d:ItemType Type='.png'><d:Verb Id='Cut' Clsid='$($g4.Trim('{}'))'/></d:ItemType><d:ItemType Type='Directory'><d:Verb Id='Cut' Clsid='$($g4.Trim('{}'))'/></d:ItemType></d:FileExplorerContextMenus></d:Extension></Extensions></Package>")
+            $scan = { Show-Ctx (& $CtxWork @{ Classes = @("HKCU:\$rk\C", "HKCU:\$rk\None"); Blocked = @("HKCU:\$rk\B1", "HKCU:\$rk\B2"); Packages = "HKCU:\$rk\P" }) }; $row = { param($t) @($script:CtxRows | Where-Object { $_.Title -like $t }) }
+            & $scan; $got = @($script:CtxRows | ForEach-Object { "$($_.Title):$($_.In -join '+'):$($_.Off)" }) -join ' / '
+            if ($got -ne 'a/b:Drives:True / My Store App:Some file types+Folders:False / Open with My Tool:Files+Folders:False / Packer:Files+Folders+Drives:False') { throw "right-click menu: $got" }; if ($ui.CtxList.Children.Count -ne 4 -or $ui.TxtCtx.Text -ne '4 entries from programs, 1 switched off.' -or $ui.BtnCtxUndo.Visibility -ne 'Collapsed') { throw "right-click page: $($ui.TxtCtx.Text)" }
+            foreach ($i in 1, 2) { foreach ($t in 'Open*', 'Packer', 'My Store*') { Set-Ctx (& $row $t)[0] $false }; & $scan }
+            if (@($script:CtxRows | Where-Object Off).Count -ne 4 -or $null -eq (& $val 'C\*\shell\MyTool' 'LegacyDisable') -or $null -eq (& $val 'C\Directory\shell\MyTool' 'LegacyDisable') -or (& $val 'B1' $g1) -ne 'Packer' -or $null -ne (& $val 'B2' $g1) -or @((Read-Backup).Keys).Count -ne 4 -or $ui.BtnCtxUndo.Visibility -ne 'Visible') { throw "right-click off: $(@($script:CtxRows | ForEach-Object Off) -join ',') $(@((Read-Backup).Keys) -join ',')" }
+            Set-Ctx (& $row 'Packer')[0] $true; Set-Ctx (& $row 'a/b')[0] $true; & $scan; if ((& $row 'Packer')[0].Off -or (& $row 'a/b')[0].Off -or $null -ne (& $val 'C\Drive\shell\a/b' 'LegacyDisable') -or $null -ne (& $val 'B1' $g1) -or @((Read-Backup).Keys).Count -ne 4) { throw "right-click on again: $(@((Read-Backup).Keys) -join ',')" }
+            & $reg 'B2' $g1 'other tool'; & $scan; if (-not (& $row 'Packer')[0].Off) { throw 'right-click: blocked for this user' }; Set-Ctx (& $row 'Packer')[0] $true; if ($null -ne (& $val 'B2' $g1)) { throw 'right-click: second list' }
+            # everything back, while one program was removed meanwhile: its key is not made again
+            $cu.DeleteSubKeyTree("$rk\C\Directory\shell\MyTool"); $bad = Undo-Ctx; if ($bad -or @((Read-Backup).Keys).Count -or (& $val 'C\Drive\shell\a/b' 'LegacyDisable') -ne 'by me' -or (& $val 'B2' $g1) -ne 'other tool' -or $null -ne (& $val 'C\*\shell\MyTool' 'LegacyDisable') -or $cu.OpenSubKey("$rk\C\Directory\shell\MyTool") -or $null -ne (& $val 'B1' $g4)) { throw "right-click put back: $bad" }
+            Show-Ctx '[]'; if ($ui.TxtCtx.Text -notlike 'No program*') { throw 'right-click: empty list' }; Show-Ctx 'ERROR: x'; if ($ui.TxtCtx.Text -notlike 'The list could not*') { throw 'right-click: error' }
+        } finally { $script:CtxRows = $null; $ui.CtxList.Children.Clear(); $ui.TxtCtx.Visibility = $ui.BtnCtxUndo.Visibility = 'Collapsed'; $cu.DeleteSubKeyTree($rk, $false); [HT.Files]::Delete($cd) }
+        # this PC's own list, only read
+        $real = @(& $CtxWork @{ Classes = @('HKCU:\Software\Classes', 'HKLM:\SOFTWARE\Classes'); Blocked = $CtxBlocked; Packages = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages' } | ConvertFrom-Json | ForEach-Object { $_ })
+        $own = @($real | Where-Object { $_.Id -match '\|\{(09799AFB-AD67-11D1-ABCD-00C04FC30936|F81E9010-6EA4-11CE-A7FF-00AA003CA9F6|7BA4C740-9E81-11CF-99D3-00AA004AE837|D969A300-E7FF-11D0-A93B-00A0C90F2719)\}' }); if ($own) { throw "Windows' own entry offered: $($own[0].Title)" }
+        "right-click menu: ok ($($real.Count) entries here)"
+    }
+    # END TEST tools
+    # TEST game
+    & {
+        # game pages: a piece of each real file, one choice written, the rest stays the same, restore
+        foreach ($fx in @(
+            @('Overwatch 2', 'FPS limit', '240', "[Render.13]`r`nFrameRateCap = `"300`"`r`nLimitToRefresh = `"1`"`r`nVerticalSyncEnabled = `"0`"`r`n", "[Render.13]`r`nFrameRateCap = `"240`"`r`nLimitToRefresh = `"0`"`r`nVerticalSyncEnabled = `"0`"`r`n"),
+            @('Marvel Rivals', 'Frame generation', 'Off', "[/Script/Marvel.MarvelGameUserSettings]`r`nbDlssFrameGeneration=True`r`nbFSRFrameGeneration=False`r`nbXeFrameGeneration=False`r`nFrameRateLimit=0.000000`r`n", "[/Script/Marvel.MarvelGameUserSettings]`r`nbDlssFrameGeneration=False`r`nbFSRFrameGeneration=False`r`nbXeFrameGeneration=False`r`nFrameRateLimit=0.000000`r`n"),
+            @('GTA V', 'Shadows', 'High', "<Settings>`r`n  <graphics>`r`n    <ShadowQuality value=`"3`" />`r`n    <Shadow_SoftShadows value=`"3`" />`r`n    <MSAA value=`"4`" />", "<Settings>`r`n  <graphics>`r`n    <ShadowQuality value=`"2`" />`r`n    <Shadow_SoftShadows value=`"3`" />`r`n    <MSAA value=`"4`" />"),
+            @('FiveM', 'FXAA', 'Off', "<FXAA_Enabled value=`"true`"></FXAA_Enabled>`n<TXAA_Enabled value=`"true`"></TXAA_Enabled>", "<FXAA_Enabled value=`"false`"></FXAA_Enabled>`n<TXAA_Enabled value=`"true`"></TXAA_Enabled>"))) {
+            $c = (Get-GameCfg $fx[0]).Clone(); $row = @($GameTune[$fx[0]].Groups.Values | ForEach-Object { $_ } | Where-Object { $_.T -eq $fx[1] })[0]; $c.Set = Get-TuneSet $row $row.C[$fx[2]]
+            $gf = Join-Path $env:TEMP "ht-game-new-$PID.txt"; $c.Files = [scriptblock]::Create("'$gf'"); $c.Proc = 'zzz-no-such-game'
+            try {
+                [IO.File]::WriteAllText($gf, $fx[3]); [void](Invoke-GameCfg $c); $now = [IO.File]::ReadAllText($gf); if ($now -cne $fx[4]) { throw "game page $($fx[0]): $now" }
+                if (@($row.C.Keys | Where-Object { Test-TuneOn $now $c.Fmt $row $row.C[$_] }) -join ',' -ne $fx[2]) { throw "game page $($fx[0]): wrong choice marked" }
+                [void](Undo-GameCfg $c); if ([IO.File]::ReadAllText($gf) -cne $fx[3]) { throw "game page $($fx[0]): restore" }
+            } finally { Remove-Item $gf, "$gf.hypebak" -Force -ErrorAction SilentlyContinue }
+        }
+        foreach ($x in @('GTA V', 'Grand Theft Auto V'), @('GTA V', 'Grand Theft Auto V Legacy'), @('Overwatch 2', "Overwatch$([char]0xAE) 2"), @('FiveM', 'FiveM')) { if ($x[1] -notmatch $GameTune[$x[0]].Match) { throw "game name: $($x[1])" } }
+        if ('Grand Theft Auto V Enhanced' -match $GameTune['GTA V'].Match -or 'Grand Theft Auto VI' -match $GameTune['GTA V'].Match) { throw 'game name: another GTA' }
+        foreach ($n in 'Overwatch 2', 'Marvel Rivals', 'GTA V', 'FiveM') { Show-Prof $n; if ($ui.ProfBody.Children.Count -lt 3) { throw "game page $n" } }; $ui.NavDash.IsChecked = $true
+    }
+    & {   # game sessions, in a folder of their own
+        $DataDir = Join-Path $env:TEMP "ht-sess-$PID"; [void](New-Item $DataDir -ItemType Directory -Force); $gn = $script:GameNow; $script:GameNow = $null; $sg = $script:SessGame, $script:SessShow
+        try {
+            $l = New-Object HT.FrameLog; $fs = New-Object HT.FpsStream; $fs.Log = $l; $feed = { param($id, $ms, $n) $fs.Feed('Application,ProcessID,MsBetweenPresents', [string[]](@("a.exe,$id,$ms") * $n)) }
+            & $feed 7 '10' 500; $l.Keep(7, $true); if ($l.Stats()) { throw 'frames from before the game counted' }
+            & $feed 7 '10' 9900; & $feed 7 '50' 100; & $feed 8 '1' 5000; $l.Keep(7, $true); & $feed 7 '33' 5000; $l.Keep(9, $false); & $feed 7 '33' 100; $l.Keep(7, $true)   # another process, and frames while alt-tabbed
+            $st = $l.Stats(); if ([math]::Abs($st[0] - 96.2) -gt 0.1 -or [math]::Abs($st[1] - 20) -gt 0.1 -or $st[2] -ne 1.7) { throw "session frames: $($st -join ' ')" }
+            Show-Sessions; if ($ui.SessList.Children.Count -ne 1 -or $ui.BtnSessCsv.IsEnabled) { throw 'no sessions' }
+            $s = @{ Name = 'Test, "Game"'; Start = (Get-Date).AddMinutes(-30); MaxCpu = 71.4; MaxGpu = 0.0; Frames = $l }; Complete-Session $s
+            $s.Start = (Get-Date).AddSeconds(-20); Complete-Session $s; $r = @(Read-Sessions); if ($r.Count -ne 1 -or $r[0].G -ne $s.Name -or $r[0].Fps -ne $st[0] -or $r[0].Cpu -ne 71 -or $r[0].Gpu -ne 0) { throw "session saved: $($r | ConvertTo-Json -Compress)" }
+            [IO.File]::AppendAllText((Get-SessFile), "`n{`"G`":`"Half"); Add-Session (ConvertTo-Session @{ G = 'Other'; S = '2026-01-02T03:04:05'; Sec = 600 }); if ((@(Read-Sessions | ForEach-Object G) -join '|') -ne "Other|$($s.Name)") { throw 'damaged session line' }
+            foreach ($x in @{ G = ''; S = '2026-01-02T03:04:05'; Sec = 60 }, @{ G = 'a'; S = 'x'; Sec = 60 }, @{ G = 'a'; S = '2026-01-02T03:04:05'; Sec = 'x' }, $null) { if (ConvertTo-Session $x) { throw 'damaged session' } }
+            # a crash during a game: the once-a-minute note counts one time, and never while that game still runs
+            $s.Start = (Get-Date).AddMinutes(-5); $s.Name = 'Crashed'; Save-SessionNow $s; $script:GameNow = $s; Restore-Session; if (@(Read-Sessions).Count -ne 2) { throw 'running session added' }
+            $script:GameNow = $null; Restore-Session; Restore-Session; if (@(Read-Sessions | Where-Object G -eq 'Crashed').Count -ne 1) { throw 'session after a crash' }
+            [IO.File]::WriteAllText((Get-SessFile 'session-now.json'), '{{{'); Restore-Session; if (@(Read-Sessions).Count -ne 3 -or (Test-Path (Get-SessFile 'session-now.json'))) { throw 'damaged running session' }
+            Add-Session (ConvertTo-Session @{ G = 'Once'; S = '2026-01-02T03:04:05'; Sec = 1200 }); $script:SessGame = 'Once'; Show-Sessions; if (-not $ui.BtnSessCsv.IsEnabled -or $ui.TxtSessTimeSub.Text -ne '1 sessions') { throw "a game with one session: $($ui.TxtSessTimeSub.Text)" }; Remove-Session { param($x) $x.G -eq 'Once' }
+            Add-Session (ConvertTo-Session @{ G = 'Other'; S = '2026-01-03T03:04:05'; Sec = 1200; Fps = 100; Low = 60; Min = 10 }); $script:SessGame = 'Other'; $script:SessShow = 'Time played'; Show-Sessions
+            if ($ui.TxtSessTime.Text -ne '30 min' -or $ui.TxtSessFps.Text -ne '100' -or $ui.TxtSessFpsSub.Text -ne 'Measured in 1 of 2 sessions' -or $ui.SessLine.Points.Count -ne 2 -or $ui.SessList.Children.Count -ne 2 -or $ui.TxtSessHot.Text -ne '--') { throw "session page: $($ui.TxtSessTime.Text) $($ui.TxtSessFps.Text)" }
+            $csv = "$DataDir\a b.csv"; Export-Sessions $csv @(Read-Sessions); $c = @(Import-Csv $csv -UseCulture); if ($c.Count -ne 4 -or $c[0].Start -ne '2026-01-02 03:04' -or $c[0].'Average FPS' -ne '' -or $c[3].Game -ne 'Test, "Game"' -and $c[2].Game -ne 'Test, "Game"') { throw 'session export' }
+            Remove-Session { param($x) $x.G -eq 'Other' }; if (@(Read-Sessions).Count -ne 2) { throw 'delete a game' }; $script:SessGame = $null; Remove-Session { $true }; if (@(Read-Sessions).Count) { throw 'delete all sessions' }
+        } finally { $script:GameNow = $gn; $script:SessGame, $script:SessShow = $sg; [HT.Files]::Delete($DataDir) }
+    }
+    & {   # soundboard: reading files and the list; nothing is played
+        $sf0 = $SettingsFile; $SettingsFile = Join-Path $env:TEMP "ht-board-$PID.json"; $keep = @{}; foreach ($k in 'Sounds', 'HotkeyMap', 'SoundOut', 'SoundMe') { $keep[$k] = $AppSettings[$k]; $AppSettings[$k] = $null }; $d = Join-Path $env:TEMP "ht-snd-$PID"; [void](New-Item $d -ItemType Directory -Force)
+        function Set-Hotkeys { }
+        try {
+            $wav = "$d\Test, one.wav"; $n = 22050; $w = New-Object IO.BinaryWriter ([IO.File]::Create($wav)); $w.Write([Text.Encoding]::ASCII.GetBytes('RIFF')); $w.Write([int](36 + $n * 2)); $w.Write([Text.Encoding]::ASCII.GetBytes('WAVEfmt ')); $w.Write(16); $w.Write([int16]1); $w.Write([int16]1); $w.Write(22050); $w.Write(44100); $w.Write([int16]2); $w.Write([int16]16); $w.Write([Text.Encoding]::ASCII.GetBytes('data')); $w.Write([int]($n * 2)); for ($i = 0; $i -lt $n; $i++) { $w.Write([int16]16384) }; $w.Close()
+            $mp3 = "$d\two.mp3"; $fr = New-Object byte[] 417; $fr[0] = 0xFF; $fr[1] = 0xFB; $fr[2] = 0x90; $w = [IO.File]::Create($mp3); 1..40 | ForEach-Object { $w.Write($fr, 0, 417) }; $w.Close()   # 40 silent frames of 44.1 kHz stereo, about a second
+            $read = { param($f) $c = New-Object HT.SoundFile $f; try { $t = 0; $pk = 0.0; while ($null -ne ($b = $c.Next())) { $t += $b.Length; $pk = [math]::Max($pk, $b[0]) }; @($c.Rate, $c.Ch, ($t / $c.Ch / $c.Rate), $pk) } finally { $c.Dispose() } }
+            $media = $true; try { $r = & $read $wav } catch { $media = "$_" -notmatch 'media support'; if ($media) { throw } }   # a Windows without media (server, N) has the message instead
+            if ($media) {
+                if ($r[0] -ne 22050 -or $r[1] -ne 1 -or [math]::Abs($r[2] - 1) -gt 0.01 -or [math]::Abs($r[3] - 0.5) -gt 0.001) { throw "wav: $($r -join ' ')" }
+                $r = & $read $mp3; if ($r[0] -ne 44100 -or $r[1] -ne 2 -or [math]::Abs($r[2] - 1.04) -gt 0.1) { throw "mp3: $($r -join ' ')" }
+                [IO.File]::WriteAllText("$d\bad.mp3", 'not a sound'); $m = try { [void](& $read "$d\bad.mp3"); '' } catch { "$_" }; if ($m -notmatch 'cannot read this sound file') { throw "bad mp3: $m" }
+            }
+            if ((Add-Sounds @($wav, $mp3, $wav, "$d\x.exe")) -ne 2 -or (@(Get-Sounds | ForEach-Object { "$($_.Id) $($_.Name) $($_.Vol)" }) -join '|') -ne '101 Test, one 80|102 two 80') { throw 'add sounds' }
+            $AppSettings.Sounds = @($AppSettings.Sounds) + 'junk' + '103|x|50|C:\Windows\calc.exe' + '999|x|50|C:\a.wav' + '104|x|101|C:\a.wav' + '100|x|50|C:\a.wav'; if (@(Get-Sounds).Count -ne 2) { throw 'damaged sounds' }
+            Set-Sound 101 'Vol' 30; if ((Get-Sounds)[0].Vol -ne 30 -or @(Get-Sounds).Count -ne 2) { throw 'sound volume' }
+            if ((Set-HotkeyFromKey 101 3 49) -or (Set-HotkeyFromKey 102 3 49) -notmatch 'already used for Test, one' -or (Set-HotkeyFromKey 101 3 83) -notmatch 'already used' -or (Set-HotkeyFromKey 101 0 65) -notmatch 'Hold Ctrl') { throw 'sound hotkey' }
+            if ((Get-HotkeyIds) -notcontains '101' -or (Get-HotkeyIds) -contains '102') { throw 'sound hotkey ids' }
+            if ((Get-SoundTargets '' 'def' $true) -join ',' -ne 'def' -or (Get-SoundTargets 'cable' 'def' $true) -join ',' -ne 'cable,def' -or (Get-SoundTargets 'cable' 'def' $false) -join ',' -ne 'cable' -or @(Get-SoundTargets '' '' $true).Count) { throw 'sound outputs' }
+            $AppSettings.SoundOut = 'gone-device'; $ui.NavSound.IsChecked = $true; if ($ui.SoundList.Children.Count -ne 2 -or $ui.SoundList.Children[0].FindName('Key').Content -ne 'Ctrl+Alt+1' -or @($ui.SoundOut.Children | Where-Object { $_.Content -eq 'Not connected now' }).Count -ne 1) { throw 'soundboard page' }
+            Remove-Item $mp3; $m = try { Switch-Sound 102; '' } catch { "$_" }; if ($m -notmatch 'file is gone') { throw "missing sound: $m" }
+            Remove-Sound 101; if (@(Get-Sounds).Count -ne 1 -or (Get-GameOpt 'HotkeyMap' '101') -or -not (Test-Path $wav)) { throw 'remove sound' }; [HT.Board]::Stop(0); $ui.NavDash.IsChecked = $true
+        } finally { foreach ($k in $keep.Keys) { $AppSettings[$k] = $keep[$k] }; Remove-Item $SettingsFile -Force -ErrorAction SilentlyContinue; $SettingsFile = $sf0; [HT.Files]::Delete($d) }
+    }
+    & {   # screen setups: the real screens are only read and asked (0x40), every switch goes to a stand-in
+        $real = Get-ScreensNow; if ($real) {
+            if (-not (Test-ScreensSame $real $real) -or -not (Test-ScreensHere $real $real)) { throw "screens read: $real" }
+            $r = Set-ScreensNow $real 0x40; if ($r -ne 0 -and $env:GITHUB_ACTIONS -ne 'true') { throw "this setup is refused by Windows: $r" }
+            if ((Set-ScreensNow $real 0x80) -ne -9 -or (Set-ScreensNow $real 0x280) -ne -9 -or (Set-ScreensBack $real) -ne -9) { throw 'a test could switch the real screens' }
+            if ((Set-ScreensNow ($real -replace '[^,;]+(?=;|$)', '\\?\DISPLAY#NOTHERE') 0x40) -ne -1) { throw 'setup of other screens' }
+        }
+        $dev = '\\?\DISPLAY#AAA1234#5&1&0&UID1#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}'; $dev2 = $dev -replace 'AAA', 'BBB'
+        $a = "0,2560,1440,165000,1000,0,0,1,1,$dev;-1,1920,1080,60000,1001,2560,0,1,1,$dev2"; $b = "1,1920,1080,60,1,0,0,1,1,$dev;-1,1920,1080,60,1,-1920,0,1,1,$dev2"
+        if ((Format-Screens $a) -ne '2560 x 1440 at 165 Hz (main)  +  1920 x 1080 at 60 Hz' -or (Format-Screens $b) -notmatch '\(main\), HDR on') { throw "format screens: $(Format-Screens $a)" }
+        if ((Test-ScreensSame $a $b) -or -not (Test-ScreensSame $a (($a -split ';')[1, 0] -join ';')) -or -not (Test-ScreensHere $a $b) -or (Test-ScreensHere $a ($a -split ';')[0]) -or -not (Test-ScreensSame $b ($b -replace '^1', '0') -NoHdr) -or (Test-ScreensSame $b ($b -replace '^1', '0'))) { throw 'compare screens' }
+        foreach ($x in '', 'junk', "$a;", ($a -replace '2560,1440', '2560,14x0'), ($a -replace '165000,1000', '165000,0'), ($a -replace [regex]::Escape('\\?\'), 'C:\'), "$a;'; calc") { if ((Read-Screens $x) -or (Set-ScreensNow $x 0x40) -ne -3) { throw "damaged setup: $x" } }
+        $sf0 = $SettingsFile; $SettingsFile = Join-Path $env:TEMP "ht-scr-$PID.json"; $uf0 = $ScreenUndoFile; $ScreenUndoFile = Join-Path $env:TEMP "ht-scr-$PID undo's.txt"; $keep = @{}; foreach ($k in @('DispProfiles', 'GameUndo') + $GameKeys) { $keep[$k] = $AppSettings[$k]; $AppSettings[$k] = $null }
+        $pc = @{ Now = $a; Log = @(); Fail = 0; Other = $null }; $gx = $GameExes; $script:Keep = $null   # an earlier test leaves a $keep of its own there
+        try {
+            function Get-ScreensNow { $pc.Now }
+            function Set-ScreensNow([string]$Snap, [int]$How) { $pc.Log += $How; if ($How -eq 0x40) { return 0 }; if ($How -eq 0x80 -and $pc.Undo -and -not (Test-Path -LiteralPath $ScreenUndoFile)) { throw 'switched without an undo file' }; if ($pc.Fail) { return $pc.Fail }; $pc.Now = $(if ($pc.Other) { $pc.Other } else { $Snap }); 0 }
+            function Set-ScreensBack([string]$Snap) { $pc.Log += 'back'; $pc.Now = $Snap; 0 }
+            Set-GameOpt 'DispProfiles' 'Couch' $b; $pc.Undo = $true
+            Complete-ScreenSwitch $a $b; if ($pc.Now -ne $b -or $script:Keep.Kind -ne 'screens' -or $ui.KeepBar2.Visibility -ne 'Visible' -or $ui.TxtKeep2.Text -notmatch '^Keep these screen settings\? Going back in 15 s' -or [IO.File]::ReadAllText($ScreenUndoFile) -ne $a) { throw 'screen switch' }
+            Switch-Screens 'Couch'; if ($pc.Log[-1] -ne 0x80) { throw 'second switch while asked' }
+            $script:KeepLeft = 0; Stop-Keep $false; if ($pc.Now -ne $a -or (Test-Path $ScreenUndoFile) -or $ui.KeepBar2.Visibility -eq 'Visible' -or $pc.Log -contains 0x280) { throw 'screens did not go back' }
+            Complete-ScreenSwitch $a $b; Stop-Keep $true; if ($pc.Now -ne $b -or (Test-Path $ScreenUndoFile) -or $pc.Log[-1] -ne 0x280) { throw 'screens not kept' }
+            $pc.Now = $a; $pc.Other = $a -replace '165000', '60000'; Complete-ScreenSwitch $a $b; if ($pc.Now -ne $a -or $script:Keep -or (Test-Path $ScreenUndoFile)) { throw 'wrong screens accepted' }; $pc.Other = $null
+            $pc.Fail = 87; Complete-ScreenSwitch $a $b; if ($pc.Now -ne $a -or $script:Keep -or (Test-Path $ScreenUndoFile)) { throw 'refused setup' }; $pc.Fail = 0
+            Show-ScreenSets; if ($ui.ScreenSets.Children.Count -ne 1) { throw 'screen setups list' }
+            # per game: on with the game, back after it, also from the record a crash leaves, and not when you changed it yourself
+            $pc.Undo = $false; $g = @{ Name = 'ST Game' }; $script:GameExes = @{ 'st.exe' = 'ST Game' }; Set-GameOpt 'GameDisp' 'ST Game' 'Couch'; if (-not (Test-GameSet 'ST Game') -or (Get-GameSummary ([pscustomobject]@{ Name = 'ST Game'; Exe = $null })) -notmatch 'screen setup Couch') { throw 'screen setup of a game' }
+            $AppSettings.GameHz = $null; $gp = $AppSettings.GmOn; $AppSettings.GmOn = $false
+            Start-GameSet $g; if ($pc.Now -ne $b -or $pc.Log[-1] -ne 0x80) { throw 'game start: screens' }; Undo-GameSet (Read-GameUndo); if ($pc.Now -ne $a -or $AppSettings.GameUndo) { throw 'game end: screens' }; Undo-GameSet $g.Undo; if ($pc.Now -ne $a) { throw 'game end twice' }
+            Start-GameSet $g; $pc.Now = $b -replace '^1', '0'; Undo-GameSet $g.Undo; if ($pc.Now -ne $a) { throw 'game end: HDR was switched meanwhile' }
+            Start-GameSet $g; $n = $pc.Log.Count; $script:Keep = @{ Kind = 'screens' }; Undo-GameSet $g.Undo; $script:Keep = $null; if ($pc.Log.Count -ne $n) { throw 'game end during the question' }; $pc.Now = $a
+            $script:Keep = @{ Kind = 'mode' }; $n = $pc.Log.Count; Switch-Screens 'Couch'; $script:Keep = $null; if ($pc.Log.Count -ne $n) { throw 'switched while another question waits' }
+            if ([HT.Theme]::Parse("<TextBlock xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Text='$(ConvertTo-XmlText '{meme}')'/>").Text -ne '{meme}') { throw 'a name with { }' }
+            Start-GameSet $g; $pc.Now = $a -replace '165000', '120000'; $hand = $pc.Now; Undo-GameSet $g.Undo; if ($pc.Now -ne $hand) { throw 'game end: own screen change lost' }
+            Set-GameOpt 'DispProfiles' 'Couch' ''; Start-GameSet $g; if ($g.Bad -notmatch 'Couch was deleted' -or $pc.Now -ne $hand) { throw 'deleted setup' }; Undo-GameSet $g.Undo; $AppSettings.GmOn = $gp
+            $w = Start-ScreenGuard (Get-ScreenGuardScript $a $PID); try { if (-not $w.Ready.Wait(40000) -or $w.Ready.Result -ne 'READY') { throw 'screen helper did not start with the real code' } } finally { try { $w.P.Kill() } catch { } }   # there is no undo file, so it never acts
+            # the helper itself, with a stand-in for the screens: it must act when the app dies, and only then
+            foreach ($die in $true, $false) {
+                $mark = Join-Path $env:TEMP "ht-guard-$PID.txt"; Remove-Item $mark -ErrorAction SilentlyContinue
+                $src = 'public static int ScreenBack(string[] old) { System.IO.File.WriteAllText(@"' + $mark + '", string.Join(";", old)); return 0; }'
+                $app = Start-Process powershell.exe '-NoProfile -NonInteractive -Command Start-Sleep 60' -WindowStyle Hidden -PassThru; $w = $null
+                try {
+                    $w = Start-ScreenGuard (Get-ScreenGuardScript $a $app.Id $src); if (-not $w.Ready.Wait(40000) -or $w.Ready.Result -ne 'READY') { throw 'screen helper did not start' }
+                    [IO.File]::WriteAllText($ScreenUndoFile, $a); Start-Sleep -Milliseconds 1200; if (Test-Path $mark) { throw 'screen helper too early' }
+                    if ($die) { $app.Kill() } else { Remove-Item -LiteralPath $ScreenUndoFile }
+                    if (-not $w.P.WaitForExit(10000)) { throw 'screen helper keeps running' }
+                    if ($die -ne (Test-Path $mark) -or (Test-Path -LiteralPath $ScreenUndoFile) -or ($die -and [IO.File]::ReadAllText($mark) -ne $a)) { throw "screen helper, app closed: $die" }
+                } finally { foreach ($p in $app, $w.P) { try { if ($p -and -not $p.HasExited) { $p.Kill() } } catch { } }; Remove-Item $mark -ErrorAction SilentlyContinue }
+            }
+        } finally { $script:GameExes = $gx; foreach ($k in $keep.Keys) { $AppSettings[$k] = $keep[$k] }; Remove-Item -LiteralPath $SettingsFile, $ScreenUndoFile -Force -ErrorAction SilentlyContinue; $SettingsFile = $sf0; $ScreenUndoFile = $uf0 }
+    }
+    'game tests: ok'
+    # END TEST game
     "SELFTEST OK: $($Tweaks.Count) tweaks, $(@(Get-StartupItems).Count) startup items, XAML loaded"
     exit 0
 }
@@ -20478,10 +24165,14 @@ if ($ScreenshotDir) {
     $Window.WindowStartupLocation = 'Manual'; $Window.Left = -5000; $Window.Top = 0
     $script:Shots = @('NavDash', 'NavAbout', 'NavPerf', 'NavMon', 'NavClean', 'NavSettings', 'NavDisplay', 'NavNet', 'NavPad', 'NavApps', 'NavTools', 'NavFixer', 'NavInput', 'NavProfiles', 'NavColor', 'NavTasks', 'NavBench', 'NavDebloat', 'NavFans', 'NavRec', 'NavMouse', 'NavKeys', 'NavBoost', 'NavGpu', 'NavAudio', 'NavSvc', 'NavStorage', 'NavSec', 'NavLib', 'NavFpsTool', 'NavHist', 'NavHwid', 'NavSpecs', 'NavStretch', 'NavOc', 'Tcp', 'GamePing', 'LibCfg', 'SetGen', 'Curves', 'Health', 'MonMore', 'CleanMore', 'Speed', 'Sys', 'Upd', 'Mac', 'FpsBa'); $script:ShotIdx = -1
     $script:Shots += 'NavCross', 'NavAim', 'NavTime', 'NavAch', 'Desk'
-    $script:Shots += 'NavFiles', 'NavToolbox'
+    $script:Shots += 'NavFiles', 'NavToolbox'; $script:Shots += 'NavNetTools', 'WifiTool'
+    $script:Shots += 'NavRoutines', 'Quick', 'News', 'NavCtx', 'Rename', 'Shred', 'Clips'
     $ShotScroll = @{ Mac = 'NavNet', 'MacList'; SetGen = 'NavSettings', 'ThemeRow'; GamePing = 'NavNet', 'GamePingList'; LibCfg = 'NavLib', 'GameCfgList'; Tcp = 'NavNet', 'ListTcp'; Curves = 'NavPad', 'CurveLine'; Health = 'NavDash', 'HealthList'; MonMore = 'NavMon', 'BtnGpuBack'; CleanMore = 'NavClean', 'BtnCleanAll'; FpsBa = 'NavFpsTool', 'FpsRuns' }   # page, element scrolled into view
-    $ShotScroll.Desk = 'NavMon', 'SwDeskLock'; $ShotScroll.Board = 'NavBench', 'BtnBoardJoin'
-    $script:Shots += 'NavSaves', 'Board', 'NavRgb', 'NavTips'
+    $ShotScroll.WifiTool = 'NavNetTools', 'WifiOut'
+    $ShotScroll.Rename = 'NavFiles', 'RenList'; $ShotScroll.Shred = 'NavFiles', 'BtnShred'; $ShotScroll.Clips = 'NavToolbox', 'ClipList'
+    $ShotScroll.Desk = 'NavMon', 'SwDeskLock'; $ShotScroll.Board = 'NavBench', 'BtnBoardJoin'; $ShotScroll.Screens = 'NavDisplay', 'SlDim'
+    $script:Shots += 'NavSaves', 'NavSess', 'NavSound', 'Screens', 'Board', 'NavRgb', 'NavTips'
+    $script:Shots += 'NavDrivers', 'Bottleneck', 'Progs'; $ShotScroll.Bottleneck = 'NavFpsTool', 'HeadClip'; $ShotScroll.Progs = 'NavBoost', 'ProgList'
     $script:Shots += 'NavCrash'; $ShotScroll.Mic = 'NavAudio', 'MicRow'; $ShotScroll.BigDrive = 'NavStorage', 'BigDrives'
     $st = New-Object Windows.Threading.DispatcherTimer; $st.Interval = [TimeSpan]::FromSeconds(4)
     $st.Add_Tick({
@@ -20494,7 +24185,10 @@ if ($ScreenshotDir) {
         }
         $script:ShotIdx++
         if ($script:ShotIdx -ge $script:Shots.Count) { $this.Stop(); $Window.Close(); return }
+        Hide-Quick; Hide-News
         if ($script:Shots[$script:ShotIdx] -eq 'Upd') { $ui.NavSettings.IsChecked = $true; Show-UpdateOffer '{"Tag":"v9.9","Notes":"**New:** cartoon benchmark, faster speed test\n- Fans page\n- Cleaner redesign","Size":420000}'; $this.Interval = [TimeSpan]::FromSeconds(3) }
+        elseif ($script:Shots[$script:ShotIdx] -eq 'Quick') { $ui.NavDash.IsChecked = $true; Show-Quick; $ui.TxtQuick.Text = 'timer' }
+        elseif ($script:Shots[$script:ShotIdx] -eq 'News') { $ui.NavDash.IsChecked = $true; Show-News }
         elseif ($script:Shots[$script:ShotIdx] -eq 'Speed') { $ui.NavNet.IsChecked = $true; $Window.Dispatcher.BeginInvoke([Action]{ $ui.BtnSpeed.BringIntoView() }, [Windows.Threading.DispatcherPriority]::Background) | Out-Null }
         elseif ($ShotScroll[$script:Shots[$script:ShotIdx]]) { $sc = $ShotScroll[$script:Shots[$script:ShotIdx]]; $ui[$sc[0]].IsChecked = $true; $script:ShotEl = $ui[$sc[1]]; $Window.Dispatcher.BeginInvoke([Action]{ $script:ShotEl.BringIntoView() }, [Windows.Threading.DispatcherPriority]::Background) | Out-Null }
         elseif ($script:Shots[$script:ShotIdx] -eq 'Sys') { $ui.NavDash.IsChecked = $true; Show-SysDetail; $this.Interval = [TimeSpan]::FromSeconds(14) } else { $ui[$script:Shots[$script:ShotIdx]].IsChecked = $true }
