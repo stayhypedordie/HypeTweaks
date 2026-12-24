@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '1.46'                          # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '1.47'                          # bump for each release; the GitHub release tag must be v<this>
 $WinBuild   = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber   # not OSVersion: Windows tells the .exe it is an old version (no Windows 10/11 entry in its manifest)
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DiscordUrl = 'https://discord.gg/DPeFnvBUHM'
@@ -367,6 +367,19 @@ public static int SetScaled(int w, int h, int hz, int fixedOut, int flags) {
     return flags == 2 ? 0 : ChangeDisplaySettings(ref dm, flags);
 }
 public static int CurrentFixed() { var d = new DevMode(); d.Size = (short)Marshal.SizeOf(d); EnumDisplaySettings(null, -1, ref d); return d.Fixed; }
+// desktop widget: above the wallpaper, below every other window. 0x80 | 0x08000000 = no Alt+Tab entry, never takes the focus; through: clicks reach the icons below
+[DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, System.Text.StringBuilder s, int n);
+[DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+[DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int s);
+public static int ScreenState() { int s; return SHQueryUserNotificationState(out s) == 0 ? s : 0; }   // 2 = something fills the screen, 3 = a game in exclusive fullscreen
+static bool IsDesk(IntPtr h) { var s = new System.Text.StringBuilder(32); GetClassNameW(h, s, 32); return s.ToString() == "Progman" || s.ToString() == "WorkerW"; }
+public static void DeskStyle(IntPtr h, bool through) { SetWL(h, -20, new IntPtr(GetWL(h, -20).ToInt64() | 0x80 | 0x80000 | 0x08000000 | (through ? 0x20L : 0L))); }
+public static bool DeskCovers(IntPtr h) { for (int i = 0; i < 2000 && (h = GetWindow(h, 3)) != IntPtr.Zero; i++) if (IsWindowVisible(h) && IsDesk(h)) return true; return false; }
+public static void KeepOnDesk(IntPtr h) {   // Win+D lifts the desktop over every normal window: stay on top of it until another window is in front
+    bool front = IsDesk(GetForegroundWindow()), top = (GetWL(h, -20).ToInt64() & 8) != 0;
+    if (front && (top || DeskCovers(h))) SetWindowPosTop(h, new IntPtr(-1), 0, 0, 0, 0, 0x0013); else SetWindowPosTop(h, new IntPtr(1), 0, 0, 0, 0, 0x0013);
+}
 '@
 Add-Type -Namespace HT -Name Native -ErrorAction SilentlyContinue -MemberDefinition $NativeSrc   # kept in a variable: the color keeper reuses it
 
@@ -588,6 +601,32 @@ public static class GameScan {
         return hits;
     }
 }
+// which programs hold files open, and closing them: Windows' own Restart Manager, the part installers use
+public static class Holders {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Info { public int Pid; public uint T1, T2;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string App; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string Service; public int Type; public uint Status, Session; public int Restartable; }
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmStartSession(out uint h, int flags, System.Text.StringBuilder key);
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmRegisterResources(uint h, uint n, string[] files, uint a, IntPtr apps, uint s, string[] services);
+    [DllImport("rstrtmgr.dll")] static extern int RmGetList(uint h, out uint need, ref uint n, [In, Out] Info[] l, out uint why);
+    [DllImport("rstrtmgr.dll")] static extern int RmShutdown(uint h, uint flags, IntPtr progress);
+    [DllImport("rstrtmgr.dll")] static extern int RmRestart(uint h, int flags, IntPtr progress);
+    [DllImport("rstrtmgr.dll")] static extern int RmEndSession(uint h);
+    public class Found { public List<string> Names = new List<string>(); public bool CanClose; }
+    // then == null only looks. Otherwise: closes them, runs then, and starts the services and Explorer again
+    public static Found Run(string[] files, Action then) {
+        uint h; int e = RmStartSession(out h, 0, new System.Text.StringBuilder(64)); if (e != 0) throw new Win32Exception(e);
+        try {
+            if ((e = RmRegisterResources(h, (uint)files.Length, files, 0, IntPtr.Zero, 0, null)) != 0) throw new Win32Exception(e);
+            uint need, n = 0, why; Info[] l = new Info[0];
+            for (int i = 0; i < 5 && (e = RmGetList(h, out need, ref n, l, out why)) == 234; i++) { n = need + 5; l = new Info[n]; }
+            if (e != 0) throw new Win32Exception(e);
+            var r = new Found { CanClose = n > 0 }; int me = System.Diagnostics.Process.GetCurrentProcess().Id;
+            for (int i = 0; i < n; i++) { if (!r.Names.Contains(l[i].App)) r.Names.Add(l[i].App); if (l[i].Type == 1000 || l[i].Pid == me) r.CanClose = false; }   // 1000: Windows stops without it
+            if (then != null && r.CanClose) { RmShutdown(h, 1, IntPtr.Zero); try { then(); } finally { RmRestart(h, 0, IntPtr.Zero); } }
+            return r;
+        } finally { RmEndSession(h); }
+    }
+}
 // moving games and backing up saves: long paths work, links are never followed, and a copy can be read back and compared
 public class CopyJob { public volatile bool Cancel; public volatile string Stage = ""; public long Done, Total; }
 public class FileRow { public string Rel; public long Size, Time; public bool Dir; }
@@ -644,6 +683,7 @@ public static class Files {
     }
     public static void MkDir(string p) { if (!CreateDirectoryW(L(p), IntPtr.Zero) && Kind(p) != 2) throw Bad(p); }
     public static void Move(string a, string b, bool replace) { if (!MoveFileExW(L(a), L(b), replace ? 9u : 8u)) throw Bad(a); }   // written through to the drive
+    public static void AtRestart(string p) { if (!MoveFileExW(L(p), null, 4)) throw Bad(p); }   // Windows deletes it while it starts; needs an admin
     public static void RemoveDir(string p) { if (!RemoveDirectoryW(L(p))) throw Bad(p); }   // an empty folder, or a link (what it points to stays)
     public static void Delete(string p) {
         int k = Kind(p); if (k == 0) return; if (k == 3) { RemoveDir(p); return; }
@@ -698,6 +738,251 @@ public static class Files {
         var b = new byte[1 << 20]; int n; using (var s = System.Security.Cryptography.SHA256.Create()) {
             while ((n = from.Read(b, 0, b.Length)) > 0) { s.TransformBlock(b, 0, n, null, 0); if (to != null) to.Write(b, 0, n); }
             s.TransformFinalBlock(b, 0, 0); return BitConverter.ToString(s.Hash).Replace("-", ""); }
+    }
+    static string Hex(System.Security.Cryptography.HashAlgorithm h) { return BitConverter.ToString(h.Hash).Replace("-", "").ToLowerInvariant(); }
+    public static string[] Sums(string path, CopyJob j) {   // SHA-256, SHA-1 and MD5 in one read
+        var b = new byte[1 << 20]; int n;
+        using (var f = Open(path, false)) using (var a = System.Security.Cryptography.SHA256.Create()) using (var c = System.Security.Cryptography.SHA1.Create()) using (var d = System.Security.Cryptography.MD5.Create()) {
+            while ((n = f.Read(b, 0, b.Length)) > 0) { if (j.Cancel) throw new OperationCanceledException(); a.TransformBlock(b, 0, n, null, 0); c.TransformBlock(b, 0, n, null, 0); d.TransformBlock(b, 0, n, null, 0); }
+            a.TransformFinalBlock(b, 0, 0); c.TransformFinalBlock(b, 0, 0); d.TransformFinalBlock(b, 0, 0); return new[] { Hex(a), Hex(c), Hex(d) };
+        }
+    }
+    [StructLayout(LayoutKind.Sequential)] struct Info { public uint Attr; public System.Runtime.InteropServices.ComTypes.FILETIME C, A, W; public uint Vol, SizeHigh, SizeLow, Links, IdHigh, IdLow; }
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle h, out Info i);
+    static Twin Look(System.IO.FileStream s, string p) {
+        Info i; if (!GetFileInformationByHandle(s.SafeFileHandle, out i)) throw Bad(p);
+        return new Twin { Path = p, Size = ((long)i.SizeHigh << 32) | i.SizeLow, Time = ((long)(uint)i.W.dwHighDateTime << 32) | (uint)i.W.dwLowDateTime, Linked = i.Links > 1, Id = i.Vol + ":" + i.IdHigh + ":" + i.IdLow };
+    }
+    static System.IO.FileStream Hold(string p, uint share) {   // while it is open nobody can write to it
+        var h = CreateFileW(L(p), 0x80000000u, share, IntPtr.Zero, 3, 0x08000000, IntPtr.Zero); if (h.IsInvalid) throw Bad(p); return new System.IO.FileStream(h, System.IO.FileAccess.Read, 1);
+    }
+    static void Go(System.Threading.ThreadStart run) { var t = new System.Threading.Thread(run, 16 << 20); t.IsBackground = true; t.Priority = System.Threading.ThreadPriority.BelowNormal; t.SetApartmentState(System.Threading.ApartmentState.STA); t.Start(); }
+    public class Finder {
+        public volatile bool Cancel, Done; public volatile string At = "", Error = ""; public long Count, Bytes, Total; public int Skipped;
+        public List<TwinGroup> Groups = new List<TwinGroup>(); public List<string> Empty = new List<string>();
+        HashSet<string> skip; System.Text.RegularExpressions.Regex names; bool folders; readonly byte[] buf = new byte[1 << 20];
+        Dictionary<long, List<string>> sizes = new Dictionary<long, List<string>>();
+        static readonly HashSet<string> parts = new HashSet<string>(new[] { ".dll", ".sys", ".ocx", ".drv", ".mui" }, StringComparer.OrdinalIgnoreCase);   // every program needs its own copy next to it
+        public void Start(string root, string[] skipDirs, string skipNames, bool emptyFolders) { Go(() => Run(root, skipDirs, skipNames, emptyFolders)); }
+        public void Run(string root, string[] skipDirs, string skipNames, bool emptyFolders) {
+            try {
+                skip = new HashSet<string>(skipDirs, StringComparer.OrdinalIgnoreCase); names = new System.Text.RegularExpressions.Regex(skipNames, System.Text.RegularExpressions.RegexOptions.IgnoreCase); folders = emptyFolders;
+                root = root.TrimEnd('\\'); if (Kind(root + (root.Length == 2 ? "\\" : "")) != 2) throw new System.IO.IOException("That folder is no longer there"); Walk(root, 0); if (!folders) Match();
+            } catch (Exception e) { Error = e.Message; }
+            finally { sizes = null; Done = true; }
+        }
+        bool Walk(string dir, int deep) {   // true when there is nothing but empty folders inside
+            At = dir; List<FD> l; try { l = Read(dir); } catch (System.IO.IOException) { Skipped++; return false; }
+            bool empty = true; var kids = new List<string>();
+            foreach (var d in l) {
+                if (Cancel) return false; string p = dir + "\\" + d.Name; bool odd = ((d.Attr & 0x400) != 0 && (d.Tag & 0x20000000) != 0) || (d.Attr & 0x441004) != 0 || d.Name.EndsWith(".") || d.Name.EndsWith(" ");   // links, files that are only online (reading downloads them), Windows' own, and names the Recycle Bin cannot take
+                if ((d.Attr & 0x10) != 0) { if (!odd && !skip.Contains(p) && !names.IsMatch(d.Name) && Walk(p, deep + 1)) kids.Add(p); else empty = false; continue; }
+                empty = false; Count++; long n = ((long)d.SizeHigh << 32) | d.SizeLow; if (folders || odd || n == 0 || parts.Contains(System.IO.Path.GetExtension(d.Name))) continue;
+                List<string> s; if (!sizes.TryGetValue(n, out s)) sizes[n] = s = new List<string>(1); s.Add(p);
+            }
+            if (folders && (!empty || deep == 0)) Empty.AddRange(kids); return empty;
+        }
+        string Hash(string p, int max, long size, out Twin t) {
+            using (var f = Open(p, false)) using (var s = System.Security.Cryptography.SHA256.Create()) {
+                t = Look(f, p); if (t.Size != size) throw new System.IO.IOException(); long left = max > 0 ? max : long.MaxValue; int n;
+                while (left > 0 && (n = f.Read(buf, 0, (int)Math.Min(buf.Length, left))) > 0) { if (Cancel) return ""; s.TransformBlock(buf, 0, n, null, 0); left -= n; if (max == 0) Bytes += n; }
+                s.TransformFinalBlock(buf, 0, 0); return Hex(s);
+            }
+        }
+        List<List<Twin>> Split(List<string> l, long size, int max) {
+            var m = new Dictionary<string, List<Twin>>(); var r = new List<List<Twin>>();
+            foreach (var p in l) { if (Cancel) return r; Twin t; string h; try { h = Hash(p, max, size, out t); } catch (Exception) { Skipped++; continue; } List<Twin> g; if (!m.TryGetValue(h, out g)) m[h] = g = new List<Twin>(); g.Add(t); }
+            foreach (var g in m.Values) if (g.Count > 1) r.Add(g); return r;
+        }
+        static readonly System.Text.RegularExpressions.Regex copy = new System.Text.RegularExpressions.Regex(@"(\(\d+\)|- [^\\]*(copy|copia|c\u00F3pia)[^\\]*)\.[^.\\]*$|\\copy of ", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        void Match() {
+            const int First = 65536; foreach (var s in sizes) if (s.Value.Count > 1) Total += s.Key * s.Value.Count;
+            foreach (var s in sizes) {
+                if (Cancel) return; if (s.Value.Count < 2) continue; long all = s.Key * s.Value.Count, before = Bytes; At = s.Value[0];
+                foreach (var a in Split(s.Value, s.Key, First)) {
+                    var full = new List<List<Twin>>(); if (s.Key <= First) full.Add(a); else full = Split(a.ConvertAll(x => x.Path), s.Key, 0);
+                    foreach (var g in full) {
+                        var ids = new HashSet<string>(); g.RemoveAll(x => !ids.Add(x.Id)); int own = 0; foreach (var x in g) if (!x.Linked) own++;   // names of one and the same file take no extra space
+                        long waste = s.Key * (own == g.Count ? own - 1 : own); if (g.Count < 2 || waste <= 0) continue;
+                        g.Sort((x, y) => { int c = y.Linked.CompareTo(x.Linked); if (c == 0) c = copy.IsMatch(x.Path).CompareTo(copy.IsMatch(y.Path)); if (c == 0) c = x.Time.CompareTo(y.Time); return c != 0 ? c : string.CompareOrdinal(x.Path, y.Path); });   // the one to keep comes first
+                        Groups.Add(new TwinGroup { Files = g, Size = s.Key, Waste = waste });
+                    }
+                }
+                Bytes = before + all;
+            }
+            Groups.Sort((a, b) => b.Waste.CompareTo(a.Waste));
+        }
+    }
+    public class Recycler {
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHCreateItemFromParsingName(string p, IntPtr bind, ref Guid id, [MarshalAs(UnmanagedType.Interface)] out IBinItem item);
+        public volatile bool Cancel, Done; public int At, Total; public long Freed; public List<string> Gone = new List<string>(), Bin = new List<string>(), Left = new List<string>(); readonly byte[] a = new byte[1 << 20], b = new byte[1 << 20];
+        public void Start(TwinGroup[] g, string[] empty) { Go(() => Run(g, empty)); }
+        public void Run(TwinGroup[] groups, string[] empty) {
+            foreach (var g in groups) foreach (var t in g.Files) if (t.Tick) Total++; Total += empty.Length;
+            try {
+                foreach (var g in groups) Twins(g);
+                foreach (var p in empty) { if (Cancel) return; At++; try { Plain(p, 2); foreach (var f in List(p)) if (!f.Dir) throw new System.IO.IOException("something is in it now"); Move(p); Gone.Add(p); } catch (Exception e) { Left.Add(p + "\n" + e.Message); } }
+            } finally { Done = true; }
+        }
+        void Twins(TwinGroup g) {
+            var stay = g.Files.FindAll(x => !x.Tick || x.Linked); if (stay.Count == 0) stay.Add(g.Files[0]);   // one copy always stays
+            foreach (var t in g.Files) {
+                if (!t.Tick || Cancel) continue; At++; if (stay.Contains(t)) { Left.Add(t.Path + "\nit is the last copy"); continue; }
+                try {
+                    Plain(t.Path, 1);
+                    using (var x = Hold(t.Path, 5)) {   // it can be moved, not written to
+                        var now = Look(x, t.Path); if (now.Size != t.Size || now.Time != t.Time || now.Id != t.Id || now.Linked) throw new System.IO.IOException("it changed after the scan");
+                        bool ok = false;
+                        foreach (var k in stay) {
+                            System.IO.FileStream y; try { y = Hold(k.Path, 1); } catch (System.IO.IOException) { continue; }   // gone or in use: no proof, try the next copy
+                            using (y) { if (Look(y, k.Path).Id == now.Id || !Same(x, y)) continue; Move(t.Path); ok = true; break; }
+                        }
+                        if (!ok && Cancel) return; if (!ok) throw new System.IO.IOException("no other copy with the same content is left");
+                    }
+                    Gone.Add(t.Path); Freed += t.Size;
+                } catch (Exception e) { Left.Add(t.Path + "\n" + e.Message); }
+            }
+        }
+        bool Same(System.IO.FileStream x, System.IO.FileStream y) {
+            if (x.Length != y.Length) return false; x.Position = 0; y.Position = 0;
+            for (;;) { if (Cancel) return false; int n = Fill(x, a); if (n != Fill(y, b) || memcmp(a, b, (UIntPtr)(uint)n) != 0) return false; if (n == 0) return true; }
+        }
+        static void Plain(string p, int kind) {   // still what was scanned, and no link on the way to it
+            if (Kind(p) != kind) throw new System.IO.IOException("it is no longer there"); for (string d = System.IO.Path.GetDirectoryName(p); d != null && d.Length > 3; d = System.IO.Path.GetDirectoryName(d)) if (Kind(d) != 2) throw new System.IO.IOException("its folder is now a link to another place");
+        }
+        void Move(string p) {
+            var id = typeof(IBinItem).GUID; IBinItem it; int hr = SHCreateItemFromParsingName(p, IntPtr.Zero, ref id, out it); if (hr != 0) throw Marshal.GetExceptionForHR(hr);
+            var op = (IBinOp)new BinOpCom(); var s = new BinSink();
+            try { op.SetOperationFlags(0x20080614); op.DeleteItem(it, s); hr = op.PerformOperations(); }   // ADDUNDORECORD | RECYCLEONDELETE | no windows
+            finally { Marshal.FinalReleaseComObject(op); Marshal.FinalReleaseComObject(it); }
+            if (s.Made != "") Bin.Add(s.Made); if (s.Refused) throw new System.IO.IOException("the Recycle Bin of this drive cannot take it"); if (Kind(p) != 0) throw new System.IO.IOException(hr < 0 ? Marshal.GetExceptionForHR(hr).Message : "Windows did not move it to the Recycle Bin");
+        }
+    }
+}
+// duplicate files and empty folders. Deleting reads every byte again next to a copy that stays, and only ever moves to the Recycle Bin
+public class Twin { public string Path, Id; public long Size, Time; public bool Linked, Tick; }
+public class TwinGroup { public List<Twin> Files; public long Size, Waste; }
+[ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] public interface IBinItem {
+    [PreserveSig] int BindToHandler(IntPtr a, ref Guid b, ref Guid c, out IntPtr d); [PreserveSig] int GetParent(out IntPtr a); [PreserveSig] int GetDisplayName(uint kind, [MarshalAs(UnmanagedType.LPWStr)] out string name);
+}
+[ComImport, Guid("04b0f1a7-9490-44bc-96e1-4296a31252e2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] public interface IBinSink {
+    [PreserveSig] int StartOperations(); [PreserveSig] int FinishOperations(int hr); [PreserveSig] int PreRenameItem(uint f, IntPtr a, IntPtr n); [PreserveSig] int PostRenameItem(uint f, IntPtr a, IntPtr n, int hr, IntPtr made);
+    [PreserveSig] int PreMoveItem(uint f, IntPtr a, IntPtr to, IntPtr n); [PreserveSig] int PostMoveItem(uint f, IntPtr a, IntPtr to, IntPtr n, int hr, IntPtr made); [PreserveSig] int PreCopyItem(uint f, IntPtr a, IntPtr to, IntPtr n); [PreserveSig] int PostCopyItem(uint f, IntPtr a, IntPtr to, IntPtr n, int hr, IntPtr made);
+    [PreserveSig] int PreDeleteItem(uint f, IntPtr a); [PreserveSig] int PostDeleteItem(uint f, IntPtr a, int hr, IBinItem made); [PreserveSig] int PreNewItem(uint f, IntPtr to, IntPtr n); [PreserveSig] int PostNewItem(uint f, IntPtr to, IntPtr n, IntPtr tpl, uint attr, int hr, IntPtr made);
+    [PreserveSig] int UpdateProgress(uint total, uint done); [PreserveSig] int ResetTimer(); [PreserveSig] int PauseTimer(); [PreserveSig] int ResumeTimer();
+}
+[ComImport, Guid("947aab5f-0a5c-4c13-b4d6-4bf7836fc9f8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IBinOp {
+    void Advise(IBinSink s, out uint cookie); void Unadvise(uint cookie); void SetOperationFlags(uint f); void SetProgressMessage(IntPtr a); void SetProgressDialog(IntPtr a); void SetProperties(IntPtr a); void SetOwnerWindow(IntPtr a); void ApplyPropertiesToItem(IntPtr a); void ApplyPropertiesToItems(IntPtr a);
+    void RenameItem(IntPtr a, IntPtr b, IntPtr c); void RenameItems(IntPtr a, IntPtr b); void MoveItem(IntPtr a, IntPtr b, IntPtr c, IntPtr d); void MoveItems(IntPtr a, IntPtr b); void CopyItem(IntPtr a, IntPtr b, IntPtr c, IntPtr d); void CopyItems(IntPtr a, IntPtr b);
+    void DeleteItem(IBinItem item, IBinSink s); void DeleteItems(IntPtr a); void NewItem(IntPtr a, uint b, IntPtr c, IntPtr d, IntPtr e); [PreserveSig] int PerformOperations(); void GetAnyOperationsAborted(out bool any);
+}
+[ComImport, Guid("3ad05575-8857-4850-9277-11b85bdb8e09")] class BinOpCom { }
+public class BinSink : IBinSink {
+    public static uint Must = 0x80;   // TSF_DELETE_RECYCLE_IF_POSSIBLE: missing when Windows would delete for good (no bin on the drive, too big, bin turned off), so the delete is refused
+    public string Made = ""; public bool Refused;
+    public int PreDeleteItem(uint f, IntPtr a) { if ((f & Must) != 0) return 0; Refused = true; return unchecked((int)0x80004004); }
+    public int PostDeleteItem(uint f, IntPtr a, int hr, IBinItem made) { string n; if (made != null && made.GetDisplayName(0x80058000, out n) == 0) Made = n; return 0; }
+    public int StartOperations() { return 0; } public int FinishOperations(int hr) { return 0; } public int PreRenameItem(uint f, IntPtr a, IntPtr n) { return 0; } public int PostRenameItem(uint f, IntPtr a, IntPtr n, int hr, IntPtr made) { return 0; }
+    public int PreMoveItem(uint f, IntPtr a, IntPtr to, IntPtr n) { return 0; } public int PostMoveItem(uint f, IntPtr a, IntPtr to, IntPtr n, int hr, IntPtr made) { return 0; } public int PreCopyItem(uint f, IntPtr a, IntPtr to, IntPtr n) { return 0; } public int PostCopyItem(uint f, IntPtr a, IntPtr to, IntPtr n, int hr, IntPtr made) { return 0; }
+    public int PreNewItem(uint f, IntPtr to, IntPtr n) { return 0; } public int PostNewItem(uint f, IntPtr to, IntPtr n, IntPtr tpl, uint attr, int hr, IntPtr made) { return 0; } public int UpdateProgress(uint total, uint done) { return 0; } public int ResetTimer() { return 0; } public int PauseTimer() { return 0; } public int ResumeTimer() { return 0; }
+}
+public static class Pictures {   // ready to save: 24 bits when nothing is see-through; for JPG the see-through parts turn white
+    public static System.Windows.Media.Imaging.BitmapSource Flat(System.Windows.Media.Imaging.BitmapSource s, bool white) {
+        var f = System.Windows.Media.PixelFormats.Pbgra32; if (s.Format != f) s = new System.Windows.Media.Imaging.FormatConvertedBitmap(s, f, null, 0);
+        int w = s.PixelWidth, h = s.PixelHeight, line = w * 4; var b = new byte[(long)line * h]; s.CopyPixels(b, line, 0); bool solid = true;
+        for (int i = 3; i < b.Length; i += 4) { if (b[i] == 255) continue; solid = false; if (!white) break; int add = 255 - b[i]; b[i - 3] = (byte)Math.Min(255, b[i - 3] + add); b[i - 2] = (byte)Math.Min(255, b[i - 2] + add); b[i - 1] = (byte)Math.Min(255, b[i - 1] + add); }
+        return System.Windows.Media.Imaging.BitmapSource.Create(w, h, 96, 96, solid || white ? System.Windows.Media.PixelFormats.Bgr32 : f, null, b, line);
+    }
+}
+// other programs' windows: on top, see-through or without a border, through the normal window styles. What was there before is kept, so it can be put back
+public static class Wins {
+    [StructLayout(LayoutKind.Sequential)] struct R { public int L, T, Rt, B; }
+    [StructLayout(LayoutKind.Sequential)] struct WP { public int Len, Flags, Show, MinX, MinY, MaxX, MaxY; public R Normal; }
+    [StructLayout(LayoutKind.Sequential)] struct MI { public int Size; public R Mon, Work; public uint Flags; }
+    delegate bool Each(IntPtr h, IntPtr p);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Each e, IntPtr p);
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint c);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, System.Text.StringBuilder s, int n);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, System.Text.StringBuilder s, int n);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWL(IntPtr h, int i);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern IntPtr SetWL(IntPtr h, int i, IntPtr v);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint f);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out R r);
+    [DllImport("user32.dll")] static extern bool GetWindowPlacement(IntPtr h, ref WP p);
+    [DllImport("user32.dll")] static extern bool SetWindowPlacement(IntPtr h, ref WP p);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int c);
+    [DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr h, out uint key, out byte a, out uint f);
+    [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte a, uint f);
+    [DllImport("user32.dll")] static extern bool RedrawWindow(IntPtr h, IntPtr r, IntPtr rg, uint f);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
+    [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")] static extern bool GetMonitorInfo(IntPtr m, ref MI i);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int n);
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint a, bool i, uint pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageNameW(IntPtr h, uint f, System.Text.StringBuilder s, ref int n);
+    public class Win { public IntPtr H; public string Title, Path = ""; public uint Pid; public bool Top, Bare; public int See = 100; public bool Changed { get { return kept.ContainsKey(H); } } }
+    class Old { public uint Pid, Key, Fl; public bool Top, HasTop, Layered, HasSee, HasBare; public byte A; public int See = 100; public long Style, Ex; public WP Place; public R At; }
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, Old> kept = new System.Collections.Concurrent.ConcurrentDictionary<IntPtr, Old>(); static Old gone;
+    static long Get(IntPtr h, int i) { return GetWL(h, i).ToInt64(); } static void Set(IntPtr h, int i, long v) { SetWL(h, i, new IntPtr(v)); }
+    static uint Pid(IntPtr h) { uint p; GetWindowThreadProcessId(h, out p); return p; }
+    static bool Alive(IntPtr h, Old o) { return IsWindow(h) && Pid(h) == o.Pid; }   // Windows gives a closed window's number to a new one
+    public static bool Ok(IntPtr h, uint pid) { return IsWindow(h) && Pid(h) == pid && !IsHungAppWindow(h); }   // a frozen program would freeze this app too
+    public static string PathOf(uint pid) {   // asks Windows for the name only, without access to the program's memory
+        IntPtr p = OpenProcess(0x1000, false, pid); if (p == IntPtr.Zero) return ""; try { var s = new System.Text.StringBuilder(1024); int n = 1024; return QueryFullProcessImageNameW(p, 0, s, ref n) ? s.ToString() : ""; } finally { CloseHandle(p); }
+    }
+    public static List<Win> List() {
+        foreach (var k in new List<IntPtr>(kept.Keys)) if (!Alive(k, kept[k])) kept.TryRemove(k, out gone);
+        var r = new List<Win>(); uint me = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+        EnumWindows((h, p) => {
+            if (!IsWindowVisible(h) || GetWindow(h, 4) != IntPtr.Zero || (Get(h, -20) & 0x80) != 0) return true; int cloak; if (DwmGetWindowAttribute(h, 14, out cloak, 4) == 0 && cloak != 0) return true;
+            var s = new System.Text.StringBuilder(512); GetWindowTextW(h, s, 512); string t = s.ToString().Trim(); if (t == "") return true; GetClassNameW(h, s, 512); string c = s.ToString(); if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c == "Windows.UI.Core.CoreWindow") return true;
+            uint pid = Pid(h); if (pid == me) return true; r.Add(Read(h, t)); return true; }, IntPtr.Zero);
+        return r;
+    }
+    public static Win Read(IntPtr h, string title) { Old o; kept.TryGetValue(h, out o); uint pid = Pid(h); return new Win { H = h, Title = title, Pid = pid, Path = PathOf(pid), Top = (Get(h, -20) & 8) != 0, See = o == null ? 100 : o.See, Bare = o != null && o.HasBare }; }
+    static Old Keep(IntPtr h) { Old o; if (kept.TryGetValue(h, out o) && Alive(h, o)) return o; return kept[h] = new Old { Pid = Pid(h) }; }
+    static void Drop(IntPtr h, Old o) { if (!o.HasTop && !o.HasSee && !o.HasBare) kept.TryRemove(h, out gone); }
+    public static bool Top(IntPtr h, bool on) {
+        var o = Keep(h); bool was = (Get(h, -20) & 8) != 0; if (!o.HasTop) { o.HasTop = true; o.Top = was; }
+        SetWindowPos(h, new IntPtr(on ? -1 : -2), 0, 0, 0, 0, 0x13); if (o.Top == on) o.HasTop = false; Drop(h, o); return ((Get(h, -20) & 8) != 0) == on;
+    }
+    public static bool See(IntPtr h, int pct) {
+        var o = Keep(h); long ex = Get(h, -20);
+        if (!o.HasSee) { o.Layered = (ex & 0x80000) != 0; o.A = 255; o.Key = o.Fl = 0; if (o.Layered && !GetLayeredWindowAttributes(h, out o.Key, out o.A, out o.Fl)) { Drop(h, o); return false; } }   // it draws its own see-through parts
+        if (pct >= 100) { if (o.HasSee) { if (o.Layered) SetLayeredWindowAttributes(h, o.Key, o.A, o.Fl); else { Set(h, -20, ex & ~0x80000L); RedrawWindow(h, IntPtr.Zero, IntPtr.Zero, 0x485); } } o.HasSee = false; o.See = 100; Drop(h, o); return true; }
+        if ((ex & 0x80000) == 0) Set(h, -20, ex | 0x80000); bool ok = SetLayeredWindowAttributes(h, o.Key, (byte)(255 * pct / 100), o.Fl | 2);
+        o.HasSee = true; o.See = pct; if (!ok) See(h, 100); return ok;
+    }
+    const long Frame = 0xC40000, FrameEx = 0x20301;   // CAPTION | THICKFRAME, and DLGMODALFRAME | WINDOWEDGE | CLIENTEDGE | STATICEDGE
+    public static bool Bare(IntPtr h, bool on) {
+        var o = Keep(h);
+        if (on && !o.HasBare) {
+            var p = new WP { Len = Marshal.SizeOf(typeof(WP)) }; if (!GetWindowPlacement(h, ref p)) { Drop(h, o); return false; } if (p.Show != 1) ShowWindow(h, 9);
+            long st = Get(h, -16), ex = Get(h, -20); if ((st & 0xC00000) == 0) { Drop(h, o); return false; }   // it has no border now
+            GetWindowRect(h, out o.At); o.Place = p; o.Style = st & Frame; o.Ex = ex & FrameEx; o.HasBare = true;
+            var m = new MI { Size = Marshal.SizeOf(typeof(MI)) }; GetMonitorInfo(MonitorFromWindow(h, 2), ref m); Set(h, -16, st & ~Frame); Set(h, -20, ex & ~FrameEx);
+            SetWindowPos(h, IntPtr.Zero, m.Mon.L, m.Mon.T, m.Mon.Rt - m.Mon.L, m.Mon.B - m.Mon.T, 0x234); if ((Get(h, -16) & 0xC00000) == 0) return true; Bare(h, false); return false;
+        }
+        if (!on && o.HasBare) {
+            Set(h, -16, Get(h, -16) | o.Style); Set(h, -20, Get(h, -20) | o.Ex);
+            if (o.Place.Show != 1) SetWindowPlacement(h, ref o.Place);   // maximized or minimized before
+            SetWindowPos(h, IntPtr.Zero, o.At.L, o.At.T, o.At.Rt - o.At.L, o.At.B - o.At.T, o.Place.Show == 1 ? 0x234u : 0x237u); o.HasBare = false;
+        }
+        Drop(h, o); return true;
+    }
+    public static bool Undo(IntPtr h) {
+        Old o; if (!kept.TryGetValue(h, out o)) return true; if (!Alive(h, o)) { kept.TryRemove(h, out gone); return true; } if (IsHungAppWindow(h)) return false;
+        if (o.HasBare) Bare(h, false); if (o.HasSee) See(h, 100); if (o.HasTop) Top(h, o.Top); return !kept.ContainsKey(h);
+    }
+    public static void UndoAll() { foreach (var h in new List<IntPtr>(kept.Keys)) Undo(h); }
+    // on its own thread: Windows waits for the other program to answer, and a frozen one would freeze this app too (it only counts as frozen after a while)
+    public static bool Try(string what, IntPtr h, int v, int ms) {
+        bool ok = false; var t = new System.Threading.Thread(() => { try { if (what == "Top") ok = Top(h, v != 0); else if (what == "See") ok = See(h, v); else if (what == "Bare") ok = Bare(h, v != 0); else if (what == "Undo") ok = Undo(h); else { UndoAll(); ok = true; } } catch (Exception) { } });
+        t.IsBackground = true; t.Start(); return t.Join(ms) && ok;
     }
 }
 public static class RawMouse {
@@ -1810,6 +2095,7 @@ function Test-Tweak($t) {
     } catch { $false }
 }
 function Invoke-Tweak($t) {
+    if ($t.Min -and $WinBuild -lt $t.Min) { throw "This needs $(if ($t.Min -ge 22000) { 'a newer version of Windows 11' } else { 'a newer version of Windows' })." }
     $b = Read-Backup
     if ($t.Apply) {
         Save-Backup $b   # a backup that cannot be written stops the tweak before anything changes
@@ -1887,6 +2173,19 @@ function New-TcpTweak([hashtable]$T, [scriptblock]$Get, [string]$Want, [string]$
         if ($prev -notin 'Disabled', 'Enabled', 'Normal', 'HighlyRestricted', 'Restricted', 'Experimental') { $prev = 'default' }
         $a = ($t.Tcp[2] -f $prev) -split ' '; $o = netsh @a; if ($LASTEXITCODE) { throw "netsh refused it: $o" } }
     $T
+}
+# one string value holds several DirectX options: check, change and undo only this one. The backup holds the whole old string
+function New-DxTweak([hashtable]$T, [string]$Opt) {
+    $T.Dx = $Opt
+    $T.Check  = { param($t) "$((Get-RegValue $GpuPrefKey 'DirectXUserGlobalSettings').Value)" -match "(^|;)$($t.Dx)=1(;|$)" }
+    $T.Apply  = { param($t) $prev = "$((Get-RegValue $GpuPrefKey 'DirectXUserGlobalSettings').Value)"; Set-DxOption $t.Dx '1'; $prev }
+    $T.Revert = { param($prev, $t) Set-DxOption $t.Dx $(if ("$prev" -match "(?:^|;)$($t.Dx)=(\d+)") { $Matches[1] }) }
+    $T
+}
+function Set-DxOption([string]$Opt, [string]$Value) {   # an empty value takes the option out
+    $s = @("$((Get-RegValue $GpuPrefKey 'DirectXUserGlobalSettings').Value)" -split ';' | Where-Object { $_ -and $_ -notlike "$Opt=*" }) + @($(if ($Value) { "$Opt=$Value" }))
+    $s = @($s | Where-Object { $_ })
+    if ($s) { Set-RegValue $GpuPrefKey 'DirectXUserGlobalSettings' "$($s -join ';');" 'String' } else { Remove-ItemProperty -LiteralPath $GpuPrefKey -Name 'DirectXUserGlobalSettings' -ErrorAction SilentlyContinue }
 }
 function New-SvcTweak([string]$Id, [string[]]$Svc, [string]$Title, [string]$Desc, [bool]$Rec, [string]$Level) {   # services missing on this PC are left out
     $have = @($Svc | Where-Object { Test-Path "$SVC\$_" })
@@ -2028,13 +2327,8 @@ $Tweaks = @(
     @{ Id='hags'; Cat='Perf'; Rec=$true; Restart='Restart'; Title='Hardware-accelerated GPU scheduling'
        Desc='The GPU handles its own memory scheduling, which lowers latency and CPU load. Needs a GTX 1000 / RX 5000 or newer GPU.'
        Regs=@((Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' 'HwSchMode' 2)) }
-    @{ Id='windowedopt'; Cat='Display'; Rec=$true; Title='Optimizations for windowed games'
-       Desc='Uses the modern flip model for borderless/windowed DX10-11 games, for lower input lag and VRR support.'
-       # one string holds several options (Auto HDR too): change only this one
-       Check={ "$((Get-RegValue $GpuPrefKey 'DirectXUserGlobalSettings').Value)" -match 'SwapEffectUpgradeEnable=1' }
-       Apply={ $prev = "$((Get-RegValue $GpuPrefKey 'DirectXUserGlobalSettings').Value)"
-               Set-RegValue $GpuPrefKey 'DirectXUserGlobalSettings' ((($prev -replace 'SwapEffectUpgradeEnable=\d+;?').TrimEnd(';') + ';SwapEffectUpgradeEnable=1;').TrimStart(';')) 'String'; $prev }
-       Revert={ param($prev) if ($prev) { Set-RegValue $GpuPrefKey 'DirectXUserGlobalSettings' "$prev" 'String' } else { Remove-ItemProperty -LiteralPath $GpuPrefKey -Name 'DirectXUserGlobalSettings' -ErrorAction SilentlyContinue } } }
+    (New-DxTweak @{ Id='windowedopt'; Cat='Display'; Rec=$true; Title='Optimizations for windowed games'
+       Desc='Uses the modern flip model for borderless/windowed DX10-11 games, for lower input lag and VRR support.' } 'SwapEffectUpgradeEnable')
     @{ Id='mmcss'; Cat='Perf'; Rec=$true; Title='Prioritize games in the CPU/GPU scheduler'
        Desc='Raises the "Games" multimedia task to high GPU and CPU priority, and holds back less CPU for background work.'
        Regs=@((Reg $MM 'SystemResponsiveness' 10), (Reg "$MM\Tasks\Games" 'GPU Priority' 8), (Reg "$MM\Tasks\Games" 'Priority' 6),
@@ -2083,7 +2377,7 @@ $Tweaks = @(
        Desc='Turns off the printing service. It frees resources and closes a common security hole. Only do this if you never print.'
        Regs=@((Reg "$SVC\Spooler" 'Start' 4)); After={ Sync-Service 'Spooler' } }
     @{ Id='xboxsvc'; Cat='Svc'; Level='Advanced'; Title='Disable Xbox Live services'
-       Desc='Turns off Xbox sign-in and cloud-save services. Do NOT enable this if you play Game Pass / Xbox app games.'
+       Desc='Turns off Xbox sign-in and cloud-save services. Leave this off if you play Game Pass or Xbox app games.'
        Regs=@((Reg "$SVC\XblAuthManager" 'Start' 4), (Reg "$SVC\XblGameSave" 'Start' 4), (Reg "$SVC\XboxNetApiSvc" 'Start' 4))
        After={ 'XblAuthManager', 'XblGameSave', 'XboxNetApiSvc' | ForEach-Object { Sync-Service $_ } } }
 
@@ -2465,6 +2759,83 @@ $Tweaks = @(
        Check={ (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' 'HibernateEnabled').Value -eq 0 }
        Apply={ $prev = "$((Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' 'HibernateEnabled').Value)"; $o = powercfg /hibernate off; if ($LASTEXITCODE) { throw "powercfg refused: $o" }; $prev }
        Revert={ param($prev) if ($prev -ne '0') { $o = powercfg /hibernate on; if ($LASTEXITCODE) { throw "powercfg refused: $o" } } } }
+    # ---- AI, search and browser extras
+    @{ Id='aiapps'; Cat='Priv'; Min=22621; Title='AI off in Notepad and Paint'
+       Desc='Removes the Copilot writing tools in Notepad and Cocreator, generative fill and Image Creator in Paint. The rest of both apps works as before.'
+       Regs=@((Reg 'HKLM:\SOFTWARE\Policies\WindowsNotepad' 'DisableAIFeatures' 1), (Reg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint' 'DisableCocreator' 1), (Reg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint' 'DisableGenerativeFill' 1), (Reg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint' 'DisableImageCreator' 1)) }
+    @{ Id='clicktodo'; Cat='Priv'; Min=26100; Title='Disable Click to Do'
+       Desc='Stops Windows analyzing what is on your screen when you hold the Windows key and click. Only Copilot+ PCs have it.'
+       Regs=@((Reg 'HKCU:\Software\Policies\Microsoft\Windows\WindowsAI' 'DisableClickToDo' 1)) }
+    @{ Id='searchhl'; Cat='Priv'; Rec=$true; Restart='Sign out'; Title='No search highlights'
+       Desc='Removes the daily pictures, holidays and trending topics from the search box and the search window.'
+       Regs=@((Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' 'EnableDynamicContentInWSB' 0)) }
+    @{ Id='langlist'; Cat='Priv'; Rec=$true; Title='Hide your language list from websites'
+       Desc='Websites can no longer read which languages are set up in Windows. Some sites may open in another language.'
+       Regs=@((Reg 'HKCU:\Control Panel\International\User Profile' 'HttpAcceptLanguageOptOut' 1)) }
+    @{ Id='syncads'; Cat='Priv'; Rec=$true; Title='No OneDrive ads in File Explorer'
+       Desc='Turns off sync provider notifications, which File Explorer also uses to advertise OneDrive. OneDrive sync warnings inside File Explorer are hidden too.'
+       Regs=@((Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'ShowSyncProviderNotifications' 0)) }
+    @{ Id='welcomeexp'; Cat='Priv'; Rec=$true; Title='No welcome page after updates'
+       Desc='Stops the full-screen page that shows what is new and what Microsoft suggests after some updates and sign-ins.'
+       Regs=@((Reg $CDM 'SubscribedContent-310093Enabled' 0)) }
+    @{ Id='locknotif'; Cat='Priv'; Title='No notifications on the lock screen'
+       Desc='People who walk past cannot read your messages. Alarms and calls no longer show there either.'
+       Regs=@((Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' 'DisableLockScreenAppNotifications' 1)) }
+    @{ Id='edgeside'; Cat='Priv'; Title='Hide the Microsoft Edge sidebar'
+       Desc='Removes the bar with apps on the right side of Edge. Edge then says it is managed by your organization.'
+       Regs=@((Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' 'HubsSidebarEnabled' 0)) }
+    @{ Id='chromebg'; Cat='Net'; Title='Stop Google Chrome running in the background'
+       Desc='Chrome closes fully when you close its last window, so it frees its RAM. Chrome apps and extensions stop working while it is closed, and Chrome says it is managed by your organization.'
+       Regs=@((Reg 'HKLM:\SOFTWARE\Policies\Google\Chrome' 'BackgroundModeEnabled' 0)) }
+    @{ Id='remassist'; Cat='Priv'; Rec=$true; Title='Remote Assistance off'
+       Desc='Nobody can be invited to see or control this PC with the old Windows Remote Assistance. Quick Assist, Discord and AnyDesk are not affected.'
+       Regs=@((Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' 'fAllowToGetHelp' 0)) }
+    # ---- Windows comfort
+    @{ Id='cliphist'; Cat='Win'; Title='Clipboard history (Win+V)'
+       Desc='Win+V shows the last things you copied, so you can paste an older one. It also keeps copied passwords until you restart or clear it.'
+       Regs=@((Reg 'HKCU:\Software\Microsoft\Clipboard' 'EnableClipboardHistory' 1)) }
+    @{ Id='copydetails'; Cat='Win'; Title='Always show copy speed and details'
+       Desc='The copy window opens with the speed graph, time left and items left, handy when you move games between drives.'
+       Regs=@((Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\OperationStatusManager' 'EnthusiastMode' 1)) }
+    @{ Id='compactview'; Cat='Win'; Min=22000; Title='Compact view in File Explorer'
+       Desc='Removes the extra space between files, so more of them fit on screen, like in Windows 10. Harder to hit on a touch screen.'
+       Regs=@((Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'UseCompactMode' 1)) }
+    @{ Id='longpaths'; Cat='Win'; Restart='Restart'; Title='Allow long file paths'
+       Desc='Programs that support it can use paths longer than 260 characters, which fixes some mod and modpack installs. File Explorer itself keeps the old limit.'
+       Regs=@((Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' 'LongPathsEnabled' 1)) }
+    @{ Id='alttab'; Cat='Win'; Restart='Sign out'; Min=19042; Title='Alt+Tab shows windows only'
+       Desc='Browser tabs no longer fill the Alt+Tab list, so you get back to your game faster.'
+       Regs=@((Reg 'HKCU:\Software\Policies\Microsoft\Windows\Explorer' 'MultiTaskingAltTabFilter' 4)) }
+    @{ Id='snapsuggest'; Cat='Win'; Restart='Sign out'; Title='No window suggestions when snapping'
+       Desc='When you snap a window to one side, Windows no longer asks what to put next to it.'
+       Regs=@((Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'SnapAssist' 0)) }
+    @{ Id='bsodinfo'; Cat='Win'; Restart='Restart'; Title='Show details on blue screens'
+       Desc='Shows the error''s technical codes on a blue screen, so you can look the crash up. It does not prevent crashes.'
+       Regs=@((Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl' 'DisplayParameters' 1)) }
+    (New-PowerTweak @{ Id='nosleep'; Cat='Win'; Title='Never sleep while plugged in'
+       Desc='The PC stays awake so downloads and lobbies are not cut off while you are away. Uses more power if you leave it on.' } `
+       '238c9fa8-0aad-41ed-83f4-97be242c8f20' '29f6c1db-86da-48c5-9fdb-f2b67b1f44da' 0)
+    (New-PowerTweak @{ Id='diskidle'; Cat='Disk'; Title='Hard disks never spin down'
+       Desc='Stops the pause of a few seconds when a game loads from a hard disk that went to sleep. A little more power and noise; no use without a hard disk (applies when plugged in).' } `
+       '0012ee47-9041-4b5d-9b77-535fba8b1442' '6738e2c4-e8a5-4a42-b16a-e040e769756e' 0)
+    # ---- display, input and CPU
+    (New-DxTweak @{ Id='vrrwin'; Cat='Display'; Title='Variable refresh rate for more games'
+       Desc='Turns on the Windows switch that gives G-Sync, FreeSync and other VRR screens a variable refresh rate in fullscreen DirectX 11 games without their own support. Does nothing without a VRR screen; turn it off if a game flickers.' } 'VRROptimizeEnable')
+    (New-PowerTweak @{ Id='cpuepp'; Cat='Perf'; Level='Advanced'; Title='CPU favors speed over saving power'
+       Desc='Tells the processor''s own speed control to favor performance (energy performance preference 0), so it speeds up sooner. More heat and power; the Ultimate Performance plan already does this (applies when plugged in).' } `
+       $CPU '36687f9e-e3a5-4dbf-b1dc-15eb381c6863' 0)
+    @{ Id='prtscn'; Cat='Keys'; Restart='Sign out'; Title='Print Screen does not open the Snipping Tool'
+       Desc='Frees the Print Screen key for ShareX, Lightshot, Steam or a game. Win+Shift+S still opens the Snipping Tool.'
+       Regs=@((Reg 'HKCU:\Control Panel\Keyboard' 'PrintScreenKeyForSnippingEnabled' 0)) }
+    @{ Id='narrkey'; Cat='Keys'; Title='Disable the Narrator shortcut'
+       Desc='Win+Ctrl+Enter no longer starts the voice that reads your screen aloud. Leave this off if you use Narrator.'
+       Regs=@((Reg 'HKCU:\Software\Microsoft\Narrator\NoRoam' 'WinEnterLaunchEnabled' 0)) }
+    @{ Id='contrastkey'; Cat='Keys'; Rec=$true; Restart='Sign out'; Title='Disable the high contrast shortcut'
+       Desc='Left Alt + Left Shift + Print Screen no longer pops up a question or changes all your colors mid-game. High contrast still works from Settings.'
+       Regs=@((Reg 'HKCU:\Control Panel\Accessibility\HighContrast' 'Flags' (Get-NoHotkey 'HighContrast' 126) 'String')) }
+    @{ Id='cursorjump'; Cat='Mouse'; Restart='Sign out'; Min=22000; Title='Pointer stops at the real screen edge'
+       Desc='With several screens, the pointer no longer jumps across corners that do not line up. It can get stuck where one screen is taller, as in Windows 10.'
+       Regs=@((Reg 'HKCU:\Control Panel\Cursors' 'CursorDeadzoneJumpingSetting' 0)) }
     # services (Start = 4: disabled; Undo restores the original start type)
     (New-SvcTweak 'svcfax' 'Fax' 'Disable Fax' 'Fax machine support. Nobody games with a fax.' $true)
     (New-SvcTweak 'svcmaps' 'MapsBroker' 'Disable Downloaded Maps Manager' 'Keeps offline maps for the Windows Maps app up to date in the background.' $true)
@@ -2944,6 +3315,25 @@ $CleanWork = {
     '#JSON ' + (@{ Sizes = $sizes; Total = $total } | ConvertTo-Json -Compress)
 }
 
+$StuckWork = {   # Op: delete (what is not in use), close (the programs that hold the rest, then delete), restart (Windows deletes it while it starts)
+    param($json)
+    $o = $json | ConvertFrom-Json; $err = ''
+    $del = { foreach ($p in $o.Paths) { try { [HT.Files]::Delete($p) } catch { $script:err = "$($_.Exception.GetBaseException().Message)" } } }
+    $left = { foreach ($p in $o.Paths) { $k = [HT.Files]::Kind($p); if ($k) { $p; if ($k -eq 2) { foreach ($f in [HT.Files]::List($p)) { "$p\$($f.Rel)" } } } } }   # folders before what is in them
+    $files = { @(& $left | Where-Object { [HT.Files]::Kind($_) -eq 1 } | Select-Object -First 2000) }   # shortcut: the first 2000 files still there are checked, raise it when a folder has more in use
+    $r = @{ Left = 0; Who = @(); CanClose = $false; Later = $false; Err = '' }
+    try {
+        if ($o.Op -eq 'restart') { $l = @(& $left); [array]::Reverse($l); foreach ($p in $l) { [HT.Files]::AtRestart($p) }; $r.Later = $true }
+        else {
+            if ($o.Op -eq 'close') { $f = & $files; if ($f.Count) { [void][HT.Holders]::Run([string[]]$f, [Action]$del) } }
+            & $del
+            $r.Left = @(& $left).Count; $f = & $files
+            if ($f.Count) { $w = [HT.Holders]::Run([string[]]$f, $null); $r.Who = @($w.Names); $r.CanClose = $w.CanClose }
+        }
+    } catch { $err = "$($_.Exception.GetBaseException().Message)"; $r.Left = [math]::Max(1, $r.Left) }
+    $r.Err = $err; ConvertTo-Json $r -Compress
+}
+
 # ---------------------------------------------------------------- UI
 $Xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -2980,6 +3370,13 @@ $Xaml = @'
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ProgressBar">
         <Grid><Border x:Name="PART_Track" CornerRadius="3" Background="#222226"/>
               <Border x:Name="PART_Indicator" CornerRadius="3" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}"/></Grid>
+        <ControlTemplate.Triggers><MultiDataTrigger><!-- busy without effects: it stands still, so faded, or it looks finished -->
+          <MultiDataTrigger.Conditions><Condition Binding="{Binding IsIndeterminate, RelativeSource={RelativeSource Self}}" Value="True"/><Condition Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=Window}}" Value="False"/></MultiDataTrigger.Conditions>
+          <Setter TargetName="PART_Indicator" Property="Opacity" Value="0.45"/></MultiDataTrigger>
+        <MultiDataTrigger><!-- busy: pulses only while it shows; Window.Tag = effects are on, see Set-Pulse -->
+          <MultiDataTrigger.Conditions><Condition Binding="{Binding IsIndeterminate, RelativeSource={RelativeSource Self}}" Value="True"/><Condition Binding="{Binding IsVisible, RelativeSource={RelativeSource Self}}" Value="True"/><Condition Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=Window}}" Value="True"/></MultiDataTrigger.Conditions>
+          <MultiDataTrigger.EnterActions><BeginStoryboard x:Name="Pulse"><Storyboard Timeline.DesiredFrameRate="20"><DoubleAnimation Storyboard.TargetName="PART_Indicator" Storyboard.TargetProperty="Opacity" From="1" To="0.25" Duration="0:0:0.7" AutoReverse="True" RepeatBehavior="Forever"/></Storyboard></BeginStoryboard></MultiDataTrigger.EnterActions>
+          <MultiDataTrigger.ExitActions><StopStoryboard BeginStoryboardName="Pulse"/></MultiDataTrigger.ExitActions></MultiDataTrigger></ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
 
@@ -3167,7 +3564,7 @@ $Xaml = @'
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
         <Border x:Name="Bd" CornerRadius="10" Padding="16,14" Background="#111113" BorderBrush="#1F1F23" BorderThickness="1.5">
           <Grid><ContentPresenter/>
-            <Border x:Name="Tick" Width="22" Height="22" CornerRadius="11" HorizontalAlignment="Right" VerticalAlignment="Top" Background="#1A1A1E" BorderBrush="#34343A" BorderThickness="1">
+            <Border x:Name="Tick" Width="22" Height="22" CornerRadius="11" HorizontalAlignment="Right" VerticalAlignment="Top" Background="#1A1A1E" BorderBrush="#6A6A72" BorderThickness="1">
               <TextBlock x:Name="Mark" Text="&#xE73E;" FontFamily="{StaticResource Icons}" FontSize="11" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/></Border></Grid></Border>
         <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#3A3A40"/></Trigger>
@@ -3213,17 +3610,26 @@ $Xaml = @'
       <Setter Property="VerticalScrollBarVisibility" Value="Auto"/><Setter Property="HorizontalScrollBarVisibility" Value="Auto"/>
     </Style>
 
+    <Style TargetType="Expander">
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Expander"><StackPanel>
+        <ToggleButton FocusVisualStyle="{StaticResource Focus}" Cursor="Hand" HorizontalAlignment="Left" Foreground="{TemplateBinding Foreground}" Content="{TemplateBinding Header}" IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+          <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><StackPanel Orientation="Horizontal" Background="Transparent"><TextBlock x:Name="Arr" Text="&#xE76C;" FontFamily="{StaticResource Icons}" FontSize="10" VerticalAlignment="Center" Margin="0,0,8,0"/><ContentPresenter/></StackPanel>
+            <ControlTemplate.Triggers><Trigger Property="IsChecked" Value="True"><Setter TargetName="Arr" Property="Text" Value="&#xE70D;"/></Trigger></ControlTemplate.Triggers></ControlTemplate></ToggleButton.Template></ToggleButton>
+        <ContentPresenter x:Name="ExpandSite" Visibility="Collapsed"/></StackPanel>
+        <ControlTemplate.Triggers><Trigger Property="IsExpanded" Value="True"><Setter TargetName="ExpandSite" Property="Visibility" Value="Visible"/></Trigger></ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
     <Style TargetType="CheckBox">
       <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/><Setter Property="Foreground" Value="#DDDDE2"/><Setter Property="Margin" Value="0,7"/><Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
         <StackPanel Orientation="Horizontal" Background="Transparent">
-          <Border x:Name="Box" Width="18" Height="18" CornerRadius="5" BorderThickness="1.5" BorderBrush="#3A3A40" Background="#0E0E10" VerticalAlignment="Top" Margin="0,2,0,0">
+          <Border x:Name="Box" Width="18" Height="18" CornerRadius="5" BorderThickness="1.5" BorderBrush="#6A6A72" Background="#0E0E10" VerticalAlignment="Top" Margin="0,2,0,0">
             <TextBlock x:Name="Mark" Text="&#xE73E;" FontFamily="{StaticResource Icons}" FontSize="11" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
           </Border>
           <ContentPresenter Margin="12,0,0,0"/>
         </StackPanel>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#5A5A62"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#8E8E96"/></Trigger>
           <Trigger Property="IsChecked" Value="True">
             <Setter TargetName="Box" Property="Background" Value="{StaticResource AccentBrush}"/><Setter TargetName="Box" Property="BorderBrush" Value="Transparent"/>
             <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
@@ -3270,6 +3676,7 @@ $Xaml = @'
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
         <Track x:Name="PART_Track" IsDirectionReversed="True"><Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb">
           <Border x:Name="T" CornerRadius="4" Background="#2A2A2F" Margin="1"/><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="T" Property="Background" Value="#46464E"/></Trigger><Trigger Property="IsDragging" Value="True"><Setter TargetName="T" Property="Background" Value="#FF2E4A"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track>
+        <ControlTemplate.Triggers><Trigger Property="IsEnabled" Value="False"><Setter TargetName="PART_Track" Property="Visibility" Value="Hidden"/></Trigger></ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
       <Style.Triggers>
         <Trigger Property="Orientation" Value="Horizontal">
@@ -3316,6 +3723,8 @@ $Xaml = @'
       <RadioButton x:Name="NavProfiles" Style="{StaticResource Nav}" Tag="&#xE8FD;" Content="Game Profiles"/>
       <RadioButton x:Name="NavMon" Style="{StaticResource Nav}" Tag="&#xE7F4;" Content="Monitor"/>
       <RadioButton x:Name="NavBench" Style="{StaticResource Nav}" Tag="&#xE9D9;" Content="Benchmark"/>
+      <RadioButton x:Name="NavTips" Style="{StaticResource Nav}" Tag="&#xE82F;" Content="Tips"/>
+      <RadioButton x:Name="NavAch" Style="{StaticResource Nav}" Tag="&#xEB95;" Content="Achievements"/>
       <TextBlock Tag="PERFORMANCE" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
       <RadioButton x:Name="NavPerf" Style="{StaticResource Nav}" Tag="&#xEC4A;" Content="FPS &amp; Performance"/>
       <RadioButton x:Name="NavGpu" Style="{StaticResource Nav}" Tag="&#xE964;" Content="Graphics Card"/>
@@ -3345,6 +3754,7 @@ $Xaml = @'
       <TextBlock Tag="CLEANUP &amp; REPAIR" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
       <RadioButton x:Name="NavClean" Style="{StaticResource Nav}" Tag="&#xE74D;" Content="Cleaner"/>
       <RadioButton x:Name="NavStorage" Style="{StaticResource Nav}" Tag="&#xEDA2;" Content="Storage"/>
+      <RadioButton x:Name="NavFiles" Style="{StaticResource Nav}" Tag="&#xE8B7;" Content="File Tools"/>
       <RadioButton x:Name="NavFixer" Style="{StaticResource Nav}" Tag="&#xE90F;" Content="Fixer"/>
       <RadioButton x:Name="NavCrash" Style="{StaticResource Nav}" Tag="&#xEBE8;" Content="Crash Reports"/>
       <RadioButton x:Name="NavTasks" Style="{StaticResource Nav}" Tag="&#xE950;" Content="Task Manager"/>
@@ -3362,6 +3772,7 @@ $Xaml = @'
       <RadioButton x:Name="NavRecApps" Style="{StaticResource Nav}" Tag="&#xE734;" Content="Recommended Apps"/>
       <TextBlock Tag="TOOLS" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
       <RadioButton x:Name="NavTools" Style="{StaticResource Nav}" Tag="&#xE896;" Content="Tools &amp; Downloads"/>
+      <RadioButton x:Name="NavToolbox" Style="{StaticResource Nav}" Tag="&#xEC7A;" Content="Toolbox"/>
       <RadioButton x:Name="NavTime" Style="{StaticResource Nav}" Tag="&#xE916;" Content="Timers &amp; Reminders"/>
       <TextBlock Tag="INFO" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
       <RadioButton x:Name="NavHist" Style="{StaticResource Nav}" Tag="&#xE81C;" Content="History"/>
@@ -3468,6 +3879,13 @@ $Xaml = @'
             </StackPanel></Border>
           </UniformGrid>
 
+          <Border x:Name="DashTip" Style="{StaticResource Card}"><Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock Text="&#xE82F;" FontFamily="{StaticResource Icons}" FontSize="18" Foreground="#FF4A62" VerticalAlignment="Center" Margin="0,0,16,0"/>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,16,0"><TextBlock Text="TIP OF THE DAY" Style="{StaticResource Label}"/>
+              <TextBlock x:Name="TxtTipDay" FontWeight="SemiBold" Foreground="White" TextWrapping="Wrap" Margin="0,3,0,2"/><TextBlock x:Name="TxtTipDayText" Style="{StaticResource Small}"/></StackPanel>
+            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="BtnTipNext" Content="Next tip" Style="{StaticResource Ghost}" Padding="12,6"/><Button x:Name="BtnTipAll" Content="All tips" Style="{StaticResource Ghost}" Padding="12,6"/>
+              <Button x:Name="BtnTipHide" Content="&#xE711;" FontFamily="{StaticResource Icons}" FontSize="11" ToolTip="Hide the tip of the day" Style="{StaticResource Ghost}" Padding="9,8" Margin="0"/></StackPanel></Grid></Border>
           <Grid Margin="0,10,0,8"><TextBlock Text="My widgets" Style="{StaticResource H2}" Margin="0,0,0,0" VerticalAlignment="Center"/>
             <Button x:Name="BtnAddWidget" Content="+ Add widget" Style="{StaticResource Ghost}" HorizontalAlignment="Right" Padding="12,5" Margin="0"/></Grid>
           <TextBlock x:Name="TxtWidgetHint" Style="{StaticResource Small}" Margin="0,0,0,12" TextWrapping="Wrap" Text="Add live widgets like a clock, CPU, ping, Spotify or notes, then drag them anywhere here. Right-click a widget to remove it."/>
@@ -3475,7 +3893,7 @@ $Xaml = @'
           <UniformGrid Rows="1" Margin="-6,0">
             <Border x:Name="CardSys" Style="{StaticResource Card}" VerticalAlignment="Top" Margin="6,0,6,10" Cursor="Hand" ToolTip="Click for full system details"><StackPanel>
               <Grid Margin="0,0,0,10"><TextBlock Text="SYSTEM" Style="{StaticResource Label}"/>
-                <TextBlock Text="View all details &#x203A;" Foreground="#FF4A62" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Right"/></Grid>
+                <Button x:Name="BtnSysMore" Content="View all details &#x203A;" Style="{StaticResource Ghost}" Padding="10,4" FontSize="12" HorizontalAlignment="Right" Margin="0"/></Grid>
               <StackPanel x:Name="SysInfo"/>
             </StackPanel></Border>
             <Border x:Name="DashHealth" Style="{StaticResource Card}" Margin="6,0,6,10"><StackPanel>
@@ -3489,6 +3907,21 @@ $Xaml = @'
               </WrapPanel>
             </StackPanel></Border>
           </UniformGrid>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- TIPS -->
+      <ScrollViewer x:Name="PageTips" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,24,32,28">
+          <TextBlock Text="Tips" Style="{StaticResource H1}"/>
+          <TextBlock Text="Short tips for more FPS, less delay and an easier PC. Star the ones you want to keep." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
+          <StackPanel x:Name="PcTipBox" Visibility="Collapsed" Margin="0,0,0,14"><TextBlock Text="For your PC" Style="{StaticResource H2}" Margin="0,0,0,10"/><StackPanel x:Name="PcTipList"/></StackPanel>
+          <Grid Margin="0,0,0,12"><TextBox x:Name="TxtTipFind" Padding="36,8,10,8"/>
+            <TextBlock Text="&#xE721;" FontFamily="{StaticResource Icons}" Foreground="#8E8E96" VerticalAlignment="Center" Margin="13,0,0,0" IsHitTestVisible="False"/>
+            <TextBlock x:Name="TxtTipFindHint" Text="Search tips" Foreground="#8E8E96" VerticalAlignment="Center" Margin="37,0,0,0" IsHitTestVisible="False"/></Grid>
+          <WrapPanel x:Name="TipCats" Margin="0,0,0,8"/>
+          <TextBlock x:Name="TxtTipNone" Style="{StaticResource Small}" Margin="0,8,0,0" Visibility="Collapsed"/>
+          <StackPanel x:Name="TipList"/>
         </StackPanel>
       </ScrollViewer>
 
@@ -3602,7 +4035,7 @@ $Xaml = @'
               <TextBlock x:Name="TxtPtr" Style="{StaticResource Small}" TextWrapping="Wrap"/>
             </StackPanel>
             <StackPanel Grid.Column="2" VerticalAlignment="Top">
-              <Button x:Name="BtnPtr11" Content="Set 1:1 (6/11)" Style="{StaticResource Btn}" Margin="0,0,0,8"/>
+              <Button x:Name="BtnPtr11" Content="Set 1:1" Style="{StaticResource Ghost}" Margin="0,0,0,8"/>
               <Button x:Name="BtnMouseCpl" Content="Windows mouse settings" Style="{StaticResource Ghost}" Margin="0"/>
             </StackPanel>
           </Grid></Border>
@@ -3644,11 +4077,38 @@ $Xaml = @'
       </ScrollViewer>
 
       <!-- KEYBOARD -->
+      <ScrollViewer x:Name="PageAch" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,24,32,28">
+          <TextBlock Text="Achievements" Style="{StaticResource H1}"/>
+          <TextBlock Text="Earned by really using the app and your PC. Everything is counted and kept on this PC only." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <Border Width="74" Height="74" CornerRadius="37" Background="#2A1015" BorderBrush="#FF2E4A" BorderThickness="2.5"><TextBlock x:Name="TxtAchLevel" FontSize="32" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+              <StackPanel Grid.Column="1" Margin="18,0" VerticalAlignment="Center"><TextBlock x:Name="TxtAchRank" FontSize="22" FontWeight="Bold" Foreground="White"/><TextBlock x:Name="TxtAchSum" Style="{StaticResource Small}"/>
+                <ProgressBar x:Name="BarAch" Style="{StaticResource Bar}" Maximum="100" Height="8" Margin="0,8,0,6"/><TextBlock x:Name="TxtAchNext" Style="{StaticResource Small}"/></StackPanel>
+              <Button x:Name="BtnAchShare" Grid.Column="2" Content="Share as picture" Style="{StaticResource Btn}" VerticalAlignment="Center" Margin="0" ToolTip="Copies a picture of your rank and saves it to your desktop"/></Grid>
+            <Border Height="1" Background="#1E1E22" Margin="0,16,0,14"/>
+            <Grid><StackPanel Margin="0,0,70,0"><TextBlock Text="Show a popup when I earn one" FontWeight="SemiBold"/><TextBlock Text="Never while a game runs. What you earn during a game shows up after it." Style="{StaticResource Small}"/></StackPanel>
+              <ToggleButton x:Name="SwAchPop" Style="{StaticResource Switch}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
+          </StackPanel></Border>
+          <StackPanel x:Name="AchList"/>
+          <TextBlock Text="PC card" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <Grid><TextBlock Text="A picture of your PC, your optimization score and your rank for Discord. Serial numbers, your user name and your PC name are not on it." Style="{StaticResource Small}" Margin="0,0,210,0" VerticalAlignment="Center"/>
+              <Button x:Name="BtnPcCard" Content="Share as picture" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0" IsEnabled="False" ToolTip="Copies the picture and saves it to your desktop"/></Grid>
+            <Border MaxWidth="700" HorizontalAlignment="Left" Margin="0,14,0,0" BorderBrush="#2A2A2F" BorderThickness="1"><Viewbox x:Name="PcCardView"/></Border>
+          </StackPanel></Border>
+        </StackPanel>
+      </ScrollViewer>
+
       <ScrollViewer x:Name="PageMacro" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
         <StackPanel Margin="32,24,32,28">
           <TextBlock Text="Macros" Style="{StaticResource H1}"/>
           <TextBlock Text="Auto clicker, anti-AFK and macros you record and play back. Each one has a hotkey, so you can use it inside a game." Style="{StaticResource Sub}"/>
-          <Border Style="{StaticResource Card}" Margin="0,12,0,0" Padding="16,12" Background="#2A1015"><TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Foreground="#FFB3BC" Text="Some online games ban auto clickers, macros or anti-AFK tools. Only use them where the game allows it."/></Border>
+          <Border Style="{StaticResource Card}" Margin="0,12,0,0" Background="#1F1809" BorderBrush="#4A3714"><Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <TextBlock Text="&#xE7BA;" FontFamily="{StaticResource Icons}" FontSize="18" Foreground="#FFB648" Margin="0,0,14,0" VerticalAlignment="Center"/>
+            <TextBlock Grid.Column="1" Style="{StaticResource Small}" Foreground="#C9C9CF" VerticalAlignment="Center" Text="Some online games ban auto clickers, macros or anti-AFK tools. Only use them where the game allows it."/></Grid></Border>
           <TextBlock Text="Auto clicker" Style="{StaticResource H2}"/>
           <Border Style="{StaticResource Card}"><StackPanel>
             <Grid><StackPanel Margin="0,0,70,0"><TextBlock x:Name="TxtClicker" FontWeight="SemiBold"/><TextBlock x:Name="TxtClickerSub" Style="{StaticResource Small}" TextWrapping="Wrap"/></StackPanel>
@@ -3681,10 +4141,10 @@ $Xaml = @'
           <TextBlock Text="Key tester" Style="{StaticResource H2}"/>
           <Border Style="{StaticResource Card}"><StackPanel>
             <Grid><TextBlock x:Name="TxtKeyTest" Style="{StaticResource Small}" Margin="0,0,180,0" VerticalAlignment="Center" Text="Checks every key works and catches chatter: a worn switch that types twice from one press. Press Start, then press each key once, slowly."/>
-              <Button x:Name="BtnKeyTest" Content="Start" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
-            <WrapPanel x:Name="KeyChips" Margin="0,10,0,0"/>
+              <Button x:Name="BtnKeyTest" Content="Start" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
+            <WrapPanel x:Name="KeyChips" Margin="0,10,0,0" Visibility="Collapsed"/>
           </StackPanel></Border>
-          <TextBlock Text="Filter keys" Style="{StaticResource H2}"/>
+          <TextBlock Text="Filter Keys" Style="{StaticResource H2}"/>
           <Border Style="{StaticResource Card}"><StackPanel>
             <TextBlock x:Name="TxtFk" FontSize="18" FontWeight="SemiBold" Foreground="White"/>
             <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,4,0,12" Text="Windows' Filter Keys can make held keys repeat much faster than the normal keyboard settings allow (as fast as every 5 ms). Great for fast menus, building, chat and typing. Key presses themselves are never delayed: acceptance delay and bounce stay at 0."/>
@@ -3698,7 +4158,7 @@ $Xaml = @'
             <Grid Margin="0,12,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
               <TextBox x:Name="TxtFkTest" Height="34" Padding="10,0" ToolTip="Hold a key here to feel the repeat speed"/>
               <TextBlock x:Name="TxtFkHint" Text="Hold a key here to test..." Foreground="#8E8E96" Margin="12,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
-              <Button x:Name="BtnFkApply" Grid.Column="1" Content="Apply custom" Style="{StaticResource Btn}" Margin="8,0,0,0"/></Grid>
+              <Button x:Name="BtnFkApply" Grid.Column="1" Content="Apply custom" Style="{StaticResource Ghost}" Margin="8,0,0,0"/></Grid>
           </StackPanel></Border>
           <TextBlock Text="Settings" Style="{StaticResource H2}"/>
           <StackPanel x:Name="ListKeys"/>
@@ -3721,14 +4181,14 @@ $Xaml = @'
           </StackPanel></Border>
 
           <TextBlock Text="MAC address changer" Style="{StaticResource H2}"/>
-          <TextBlock Style="{StaticResource Small}" Margin="2,0,0,10" Text="Give a network adapter a new MAC address (the hardware ID routers and networks see). Random makes a valid one; Original puts back the one the adapter came with. The adapter disconnects for a few seconds. Right-click an adapter for more."/>
+          <TextBlock Style="{StaticResource Small}" Margin="0,0,0,10" Text="Give a network adapter a new MAC address (the hardware ID routers and networks see). Random makes a valid one; Original puts back the one the adapter came with. The adapter disconnects for a few seconds. Right-click an adapter for more."/>
           <StackPanel x:Name="MacList"/>
 
           <Grid Margin="0,0,0,0"><TextBlock Text="TCP optimizer" Style="{StaticResource H2}"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,0,8">
               <Button x:Name="BtnTcpUndo" Content="Windows defaults" Style="{StaticResource Ghost}" Padding="12,6"/>
               <Button x:Name="BtnRecTcp" Tag="Tcp" Content="Apply optimal" Style="{StaticResource Btn}" Padding="12,6" Margin="0"/></StackPanel></Grid>
-          <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Margin="2,0,0,10" Text="The same global TCP/IP settings TCP Optimizer changes, read live from Windows. &quot;Apply optimal&quot; turns on the recommended ones; &quot;Windows defaults&quot; puts back every TCP value Hype Tweaks changed."/>
+          <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,0,0,10" Text="The same global TCP/IP settings TCP Optimizer changes, read live from Windows. &quot;Apply optimal&quot; turns on the recommended ones; &quot;Windows defaults&quot; puts back every TCP value Hype Tweaks changed."/>
           <StackPanel x:Name="ListTcp"/>
           <TextBlock Text="Game server ping" Style="{StaticResource H2}"/>
           <Border Style="{StaticResource Card}"><StackPanel>
@@ -3839,6 +4299,17 @@ $Xaml = @'
             <Grid Margin="44,4,0,0"><TextBlock x:Name="TxtTempFrom" Style="{StaticResource Small}"/><TextBlock Text="now" Style="{StaticResource Small}" HorizontalAlignment="Right"/></Grid>
             <TextBlock x:Name="TxtTemp" Style="{StaticResource Small}" Margin="0,8,0,0"/>
           </StackPanel></Border>
+          <TextBlock x:Name="HeadDesk" Text="Desktop widget" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <Grid><StackPanel Margin="0,0,70,0"><TextBlock Text="Show live numbers on my desktop" FontWeight="SemiBold"/><TextBlock Text="A small window on your desktop, behind your other windows. It works while Hype Tweaks is open (the tray is fine) and hides while a game runs in fullscreen." Style="{StaticResource Small}"/></StackPanel>
+              <ToggleButton x:Name="SwDesk" Style="{StaticResource Switch}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
+            <TextBlock Text="SHOW" Style="{StaticResource Label}" Margin="0,16,0,6"/><WrapPanel x:Name="DeskRowPills"/>
+            <TextBlock Text="SIZE" Style="{StaticResource Label}" Margin="0,8,0,6"/><WrapPanel x:Name="DeskSizes"/>
+            <Grid Margin="0,14,0,0"><TextBlock Text="See-through" FontWeight="SemiBold"/><TextBlock x:Name="TxtDeskSee" HorizontalAlignment="Right" Foreground="#FF4A62" FontWeight="SemiBold"/></Grid>
+            <Slider x:Name="SlDeskSee" Minimum="0" Maximum="40" SmallChange="5" LargeChange="10" IsSnapToTickEnabled="True" TickFrequency="5" Margin="0,6,0,10"/>
+            <Grid><StackPanel Margin="0,0,70,0"><TextBlock Text="Lock its position" FontWeight="SemiBold"/><TextBlock Text="Unlocked, drag it with the mouse to where you want it. Locked, clicks go through it to the desktop icons below." Style="{StaticResource Small}"/></StackPanel>
+              <ToggleButton x:Name="SwDeskLock" Style="{StaticResource Switch}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid>
+          </StackPanel></Border>
           <TextBlock Text="Drivers &amp; updates" Style="{StaticResource H2}"/>
           <Border Style="{StaticResource Card}"><StackPanel>
             <Grid>
@@ -3915,7 +4386,7 @@ $Xaml = @'
         <StackPanel Margin="32,24,32,28">
           <TextBlock Text="Fixer" Style="{StaticResource H1}"/>
           <TextBlock Text="One-click repairs for common Windows problems. Run one fix at a time; the result shows in the log." Style="{StaticResource Sub}" Margin="0,4,0,14"/>
-          <TextBox x:Name="TxtFixOut" Style="{StaticResource Log}" Height="120" Margin="0,0,0,14" Text="Pick a fix below."/>
+          <TextBox x:Name="TxtFixOut" Style="{StaticResource Log}" MinHeight="40" MaxHeight="160" Margin="0,0,0,14" Text="Pick a fix below."/>
           <StackPanel x:Name="FixList"/>
         </StackPanel>
       </ScrollViewer>
@@ -3944,9 +4415,9 @@ $Xaml = @'
           <TextBlock Text="Game Profiles" Style="{StaticResource H1}"/>
           <TextBlock Text="Open your game to change its own settings one by one, or pick how you play and one click sets Windows, your network and your NVIDIA driver. Every change can be undone." Style="{StaticResource Sub}" Margin="0,4,0,8"/>
           <TextBlock x:Name="TxtProfHw" Style="{StaticResource Small}" Margin="0,0,0,14"/>
-          <TextBlock Text="YOUR GAME" Style="{StaticResource Label}" Margin="2,0,0,8"/>
+          <TextBlock Text="YOUR GAME" Style="{StaticResource Label}" Margin="0,0,0,8"/>
           <UniformGrid x:Name="ProfGames" Columns="3" Margin="-5,0"/>
-          <TextBlock Text="HOW YOU PLAY" Style="{StaticResource Label}" Margin="2,10,0,8"/>
+          <TextBlock Text="HOW YOU PLAY" Style="{StaticResource Label}" Margin="0,10,0,8"/>
           <StackPanel x:Name="ProfileList"/>
           <Border Style="{StaticResource Card}" Background="#121214" BorderBrush="#2A2A2F"><TextBlock Style="{StaticResource Small}" Foreground="#C9C9CF"
             Text="Click a profile to see and switch every tweak in it. Tweaks your PC has no hardware for (for example Wi-Fi on a desktop) are skipped."/></Border>
@@ -4029,9 +4500,9 @@ $Xaml = @'
                 <GradientStop Color="#0000FF" Offset="0.67"/><GradientStop Color="#FF00FF" Offset="0.83"/><GradientStop Color="#FF0000" Offset="1"/></LinearGradientBrush></Border.Background></Border>
               <UniformGrid Columns="5" Height="58" Margin="0,8,0,0">
                 <Border Background="#E0AC69" CornerRadius="8" Margin="0,0,4,0"><TextBlock Text="Skin" Foreground="#3A2412" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Bottom" Margin="6,0,0,4"/></Border>
-                <Border Background="#4A90E2" CornerRadius="8" Margin="2,0"><TextBlock Text="Sky" Foreground="White" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Bottom" Margin="6,0,0,4"/></Border>
-                <Border Background="#3FA34D" CornerRadius="8" Margin="2,0"><TextBlock Text="Grass" Foreground="White" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Bottom" Margin="6,0,0,4"/></Border>
-                <Border Background="#FF6B35" CornerRadius="8" Margin="2,0"><TextBlock Text="Sunset" Foreground="White" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Bottom" Margin="6,0,0,4"/></Border>
+                <Border Background="#4A90E2" CornerRadius="8" Margin="2,0"><TextBlock Text="Sky" Foreground="#101012" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Bottom" Margin="6,0,0,4"/></Border>
+                <Border Background="#3FA34D" CornerRadius="8" Margin="2,0"><TextBlock Text="Grass" Foreground="#101012" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Bottom" Margin="6,0,0,4"/></Border>
+                <Border Background="#FF6B35" CornerRadius="8" Margin="2,0"><TextBlock Text="Sunset" Foreground="#101012" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Bottom" Margin="6,0,0,4"/></Border>
                 <Border x:Name="PvEnemy" CornerRadius="8" Margin="4,0,0,0"><TextBlock Text="Enemy" Foreground="White" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Bottom" Margin="6,0,0,4"/></Border>
               </UniformGrid>
               <TextBlock Text="Grayscale" Style="{StaticResource Small}" Margin="0,10,0,4"/>
@@ -4150,7 +4621,7 @@ $Xaml = @'
             <TextBlock x:Name="TxtGpuName" FontSize="20" FontWeight="SemiBold" Foreground="White"/>
             <TextBlock x:Name="TxtGpuDrv" Style="{StaticResource Small}" Margin="0,2,0,0"/>
             <UniformGrid x:Name="GpuGrid" Columns="4" Margin="-5,14,-5,0"/>
-            <TextBlock x:Name="TxtGpuNote" Style="{StaticResource Small}" Margin="0,6,0,0"/>
+            <TextBlock x:Name="TxtGpuNote" Style="{StaticResource Small}" Margin="0,6,0,0" Visibility="Collapsed"/>
           </StackPanel></Border>
           <TextBlock Text="Tuning tools" Style="{StaticResource H2}"/>
           <Border Style="{StaticResource Card}"><StackPanel>
@@ -4272,6 +4743,69 @@ $Xaml = @'
         </StackPanel>
       </ScrollViewer>
 
+      <!-- FILE TOOLS -->
+      <ScrollViewer x:Name="PageFiles" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,24,32,28">
+          <TextBlock Text="File Tools" Style="{StaticResource H1}"/>
+          <TextBlock Text="Find duplicate files and empty folders, check a download, and make pictures smaller." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <TextBlock Text="Duplicate files and empty folders" FontWeight="SemiBold"/>
+            <TextBlock Style="{StaticResource Small}" Text="Looks inside your files, so only exact copies count, whatever their name is. Nothing is ticked or deleted by itself. What you delete goes to the Recycle Bin, and one copy always stays. Not for game folders: games need their own copies."/>
+            <WrapPanel x:Name="FindPlaces" Margin="0,12,0,0"/>
+            <TextBlock x:Name="TxtFindRoot" FontWeight="SemiBold" Margin="0,12,0,10" TextTrimming="CharacterEllipsis"/>
+            <WrapPanel><Button x:Name="BtnFindDup" Content="Find duplicates" Style="{StaticResource Btn}"/><Button x:Name="BtnFindEmpty" Content="Find empty folders" Style="{StaticResource Ghost}"/><Button x:Name="BtnFindStop" Content="Cancel" Style="{StaticResource Ghost}" Margin="0" Visibility="Collapsed"/></WrapPanel>
+            <ProgressBar x:Name="FindBusy" Style="{StaticResource Bar}" Maximum="100" Height="4" Margin="0,12,0,0" Visibility="Collapsed"/>
+            <TextBlock x:Name="TxtFind" Style="{StaticResource Small}" Margin="0,10,0,0" Visibility="Collapsed"/>
+            <WrapPanel x:Name="FindActs" Margin="0,12,0,4" Visibility="Collapsed"><Button x:Name="BtnFindDel" Content="Move to the Recycle Bin" Style="{StaticResource Danger}"/><Button x:Name="BtnFindTick" Content="Tick every extra copy" Style="{StaticResource Ghost}"/><Button x:Name="BtnFindNone" Content="Untick all" Style="{StaticResource Ghost}" Margin="0"/></WrapPanel>
+            <StackPanel x:Name="FindList"/>
+          </StackPanel></Border>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <TextBlock Text="Check a download" FontWeight="SemiBold"/>
+            <TextBlock Style="{StaticResource Small}" Text="Many sites show a checksum (SHA-256) next to a download. If yours is the same, the file arrived whole and is the one the site means."/>
+            <WrapPanel Margin="0,12,0,0"><Button x:Name="BtnSumFile" Content="Pick a file..." Style="{StaticResource Btn}"/><Button x:Name="BtnSumCopy" Content="Copy SHA-256" Style="{StaticResource Ghost}" IsEnabled="False" Margin="0"/></WrapPanel>
+            <TextBlock Text="Paste the checksum from the website here" Style="{StaticResource Small}" Margin="0,12,0,6"/>
+            <TextBox x:Name="TxtSumWant" AutomationProperties.HelpText="Long code of letters and numbers"/>
+            <ProgressBar x:Name="SumBusy" Style="{StaticResource Bar}" IsIndeterminate="True" Height="4" Margin="0,12,0,0" Visibility="Collapsed"/>
+            <TextBlock x:Name="TxtSumSay" FontWeight="SemiBold" Margin="0,12,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
+            <TextBox x:Name="TxtSums" Style="{StaticResource Log}" Margin="0,10,0,0" Visibility="Collapsed"/>
+          </StackPanel></Border>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <TextBlock Text="Make pictures smaller" FontWeight="SemiBold"/>
+            <TextBlock Style="{StaticResource Small}" Text="Good for upload limits. Makes new files next to your pictures and leaves the originals alone. The new files do not carry the place and camera details a phone saves."/>
+            <TextBlock Text="Save as" Style="{StaticResource Small}" Margin="0,12,0,6"/><WrapPanel x:Name="PicKinds"/>
+            <TextBlock Text="Longest side in pixels" Style="{StaticResource Small}" Margin="0,12,0,6"/><WrapPanel x:Name="PicSizes"/>
+            <StackPanel x:Name="PicQBox"><TextBlock x:Name="TxtPicQ" Style="{StaticResource Small}" Margin="0,12,0,4"/><Slider x:Name="SlPicQ" Minimum="30" Maximum="100" Value="85" SmallChange="1" LargeChange="5"/></StackPanel>
+            <WrapPanel Margin="0,14,0,0"><Button x:Name="BtnPicGo" Content="Pick pictures..." Style="{StaticResource Btn}"/><Button x:Name="BtnPicShow" Content="Show in folder" Style="{StaticResource Ghost}" Margin="0" Visibility="Collapsed"/></WrapPanel>
+            <ProgressBar x:Name="PicBusy" Style="{StaticResource Bar}" Maximum="100" Height="4" Margin="0,12,0,0" Visibility="Collapsed"/>
+            <TextBlock x:Name="TxtPic" Style="{StaticResource Small}" Margin="0,10,0,0" Visibility="Collapsed"/>
+          </StackPanel></Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- TOOLBOX -->
+      <ScrollViewer x:Name="PageToolbox" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,24,32,28">
+          <TextBlock Text="Toolbox" Style="{StaticResource H1}"/>
+          <TextBlock Text="A screen color picker, tricks for your windows, and Windows tools most people never find." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <TextBlock Text="Screen color picker" FontWeight="SemiBold"/>
+            <TextBlock Style="{StaticResource Small}" Text="Hype Tweaks steps aside and freezes the screen. Click any spot to copy its color code. Esc or a right click cancels."/>
+            <StackPanel Orientation="Horizontal" Margin="0,12,0,0"><Button x:Name="BtnEye" Content="Pick from the screen" Style="{StaticResource Btn}" Margin="0,0,14,0"/><Border x:Name="EyeNow" Width="34" Height="34" CornerRadius="8" BorderThickness="1" BorderBrush="#34343A" Margin="0,0,10,0" Visibility="Collapsed"/>
+              <Button x:Name="BtnEyeHex" Style="{StaticResource Ghost}" Visibility="Collapsed" ToolTip="Click to copy"/><Button x:Name="BtnEyeRgb" Style="{StaticResource Ghost}" Margin="0" Visibility="Collapsed" ToolTip="Click to copy"/></StackPanel>
+            <WrapPanel x:Name="EyeList" Margin="0,12,0,0"/>
+          </StackPanel></Border>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <Grid><StackPanel Margin="0,0,220,0"><TextBlock Text="Window tricks" FontWeight="SemiBold"/></StackPanel>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"><Button x:Name="BtnWinRefresh" Content="Refresh" Style="{StaticResource Ghost}" Padding="12,5"/><Button x:Name="BtnWinUndo" Content="Put all back" Style="{StaticResource Ghost}" Padding="12,5" Margin="0"/></StackPanel></Grid>
+            <TextBlock Style="{StaticResource Small}" Text="Keep a window on top, look through it, or let a windowed game fill the screen without a border. All of it goes back to normal when you close Hype Tweaks."/>
+            <Border Style="{StaticResource Card}" Background="#1F1809" BorderBrush="#4A3714" Margin="0,12,0,0"><DockPanel><TextBlock Text="&#xE7BA;" FontFamily="{StaticResource Icons}" FontSize="18" Foreground="#FFB648" Margin="0,0,14,0" VerticalAlignment="Center"/><TextBlock Style="{StaticResource Small}" Foreground="#C9C9CF" VerticalAlignment="Center" Text="Some games and anti-cheats do not like it when another program changes their window. If the game has its own borderless setting, use that. Games known to have strict anti-cheat (Valorant, Fortnite, Call of Duty and others) are left out."/></DockPanel></Border>
+            <StackPanel x:Name="WinList" Margin="0,12,0,0"/>
+          </StackPanel></Border>
+          <TextBlock Text="Hidden Windows tools" Style="{StaticResource H2}"/>
+          <UniformGrid x:Name="HiddenTools" Columns="2" Margin="-5,0"/>
+        </StackPanel>
+      </ScrollViewer>
+
       <!-- SECURITY -->
       <ScrollViewer x:Name="PageSec" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
         <StackPanel Margin="32,24,32,28">
@@ -4287,8 +4821,8 @@ $Xaml = @'
           <Border Style="{StaticResource Card}"><StackPanel>
             <Grid><TextBlock Style="{StaticResource Small}" Margin="0,0,200,0" Text="Defender scans every file a game loads, which can slow loading and cause stutter when shaders stream in. Excluding your game folder stops that. Only exclude folders from stores you trust (Steam, Epic, Riot, Battle.net)."/>
               <Button x:Name="BtnExclAdd" Content="Exclude a folder..." Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0"/></Grid>
-            <WrapPanel x:Name="ExclSuggest" Margin="0,10,0,0"/>
-            <StackPanel x:Name="ExclList" Margin="0,6,0,0"/>
+            <WrapPanel x:Name="ExclSuggest" Margin="0,10,0,0" Visibility="Collapsed"/>
+            <StackPanel x:Name="ExclList" Margin="0,6,0,0" Visibility="Collapsed"/>
           </StackPanel></Border>
         </StackPanel>
       </ScrollViewer>
@@ -4336,7 +4870,7 @@ $Xaml = @'
               <TextBlock Text="Quieter music while gaming" FontWeight="SemiBold"/><TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="Turns Spotify down when a game starts and back up when it closes, so you hear footsteps over the music."/>
               <WrapPanel x:Name="SpDuckRow" Margin="0,10,0,0"/></StackPanel></Border>
           </UniformGrid>
-          <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Margin="2,4,0,0" Text="Works with the Spotify desktop app, no login needed. The volume here is Spotify's own, separate from your other apps. Hotkeys for play / pause, next and previous are in Settings, and the FPS overlay can show the song."/>
+          <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,4,0,0" Text="Works with the Spotify desktop app, no login needed. The volume here is Spotify's own, separate from your other apps. Hotkeys for play / pause, next and previous are in Settings, and the FPS overlay can show the song."/>
         </StackPanel>
       </ScrollViewer>
 
@@ -4353,11 +4887,11 @@ $Xaml = @'
               </StackPanel>
               <StackPanel Grid.Column="2" VerticalAlignment="Center">
                 <Button x:Name="BtnAboutUpd" Style="{StaticResource Btn}" Margin="0,0,0,8"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE895;" FontFamily="{StaticResource Icons}" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock Text="Check for updates"/></StackPanel></Button>
-                <StackPanel Orientation="Horizontal">
-                  <Button x:Name="BtnAboutTour" Content="Take the tour" Style="{StaticResource Ghost}"/>
-                  <Button x:Name="BtnAboutDiscord" Content="Join our Discord" Style="{StaticResource Btn}"/>
-                  <Button x:Name="BtnAboutNews" Content="What's new" Style="{StaticResource Ghost}"/>
-                  <Button x:Name="BtnAboutBug" Content="Report a problem" Style="{StaticResource Ghost}" Margin="0"/></StackPanel>
+                <WrapPanel MaxWidth="262">
+                  <Button x:Name="BtnAboutTour" Content="Take the tour" Style="{StaticResource Ghost}" Margin="0,0,8,8"/>
+                  <Button x:Name="BtnAboutDiscord" Content="Join our Discord" Style="{StaticResource Ghost}" Margin="0,0,0,8"/>
+                  <Button x:Name="BtnAboutNews" Content="What's new" Style="{StaticResource Ghost}" Margin="0,0,8,0"/>
+                  <Button x:Name="BtnAboutBug" Content="Report a problem" Style="{StaticResource Ghost}" Margin="0"/></WrapPanel>
               </StackPanel>
             </Grid>
           </Border>
@@ -4411,7 +4945,7 @@ $Xaml = @'
               <ContentControl x:Name="GotdTile" Margin="-6,10,0,0" HorizontalAlignment="Left"/></StackPanel></Border>
             <Border x:Name="RecoCard" Style="{StaticResource Card}" Margin="5"><StackPanel>
               <Grid><TextBlock Text="We recommend" Style="{StaticResource H2}" Margin="0,0,0,4"/>
-                <Button x:Name="BtnRecoNext" Content="Another one" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0" Padding="10,4"/></Grid>
+                <Button x:Name="BtnRecoNext" Content="Another one" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0" Padding="10,3"/></Grid>
               <TextBlock x:Name="TxtReco" Style="{StaticResource Small}" TextWrapping="Wrap"/>
               <ContentControl x:Name="RecoTile" Margin="-6,10,0,0" HorizontalAlignment="Left"/></StackPanel></Border>
           </UniformGrid>
@@ -4424,7 +4958,7 @@ $Xaml = @'
           <WrapPanel x:Name="LibHub" Margin="-6,0"/>
           <Grid><TextBlock Text="Recent screenshots &amp; clips" Style="{StaticResource H2}"/>
             <Button x:Name="BtnCapRefresh" Content="Refresh" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,0,8" Padding="12,6"/></Grid>
-          <TextBlock x:Name="TxtCaps" Style="{StaticResource Small}" Margin="2,0,0,8"/>
+          <TextBlock x:Name="TxtCaps" Style="{StaticResource Small}" Margin="0,0,0,8"/>
           <WrapPanel x:Name="CapList" Margin="-4,0"/>
           <TextBlock Text="Auto game mode" Style="{StaticResource H2}"/>
           <Border Style="{StaticResource Card}"><StackPanel>
@@ -4476,6 +5010,8 @@ $Xaml = @'
           </StackPanel></Border>
           <Border Style="{StaticResource Card}"><StackPanel>
             <TextBlock Text="PRESETS" Style="{StaticResource Label}" Margin="0,0,0,6"/><WrapPanel x:Name="CrossPresets"/>
+            <TextBlock Text="GAME PRESETS" Style="{StaticResource Label}" Margin="0,8,0,6"/><WrapPanel x:Name="CrossGames"/>
+            <TextBlock Style="{StaticResource Small}" Margin="0,0,0,4" Text="Our picks for each game, not official ones. Pick one, then change it below."/>
             <TextBlock Text="STYLE" Style="{StaticResource Label}" Margin="0,8,0,6"/><WrapPanel x:Name="CrossStyles"/>
             <UniformGrid x:Name="CrossSliders" Columns="2" Margin="-12,4,-12,0"/>
             <TextBlock Text="COLOR" Style="{StaticResource Label}" Margin="0,12,0,6"/><WrapPanel x:Name="CrossColors"/>
@@ -4564,7 +5100,7 @@ $Xaml = @'
             <TextBlock x:Name="TxtBa" Style="{StaticResource Small}" TextWrapping="Wrap"/>
             <WrapPanel Margin="0,12,0,0">
               <Button x:Name="BtnBaBefore" Content="Test before" Style="{StaticResource Ghost}" Margin="0,0,8,0"/>
-              <Button x:Name="BtnBaTweak" Content="Set up my PC" Style="{StaticResource Ghost}" Margin="0,0,8,0"/>
+              <Button x:Name="BtnBaTweak" Content="Optimize Now" Style="{StaticResource Ghost}" Margin="0,0,8,0"/>
               <Button x:Name="BtnBaAfter" Content="Test after" Style="{StaticResource Ghost}" Margin="0,0,8,0"/>
               <Button x:Name="BtnBaShare" Content="Share as picture" Style="{StaticResource Ghost}" Margin="0"/></WrapPanel>
           </StackPanel></Border>
@@ -4582,7 +5118,7 @@ $Xaml = @'
       <ScrollViewer x:Name="PageHist" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
         <StackPanel Margin="32,24,32,28">
           <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,160,0"><TextBlock Text="History" Style="{StaticResource H1}"/>
-            <TextBlock Text="Every change Hype Tweaks made on this PC, newest first. Undo any of them right here." Style="{StaticResource Sub}"/></StackPanel>
+            <TextBlock Text="Every change Hype Tweaks made on this PC, newest first. Tweaks that are still on have an Undo button." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnHistClear" Content="Clear list" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
           <StackPanel x:Name="HistList" Margin="0,12,0,0"/>
         </StackPanel>
@@ -4686,19 +5222,17 @@ $Xaml = @'
         <StackPanel Margin="32,24,32,28">
           <TextBlock Text="Benchmark" Style="{StaticResource H1}"/>
           <TextBlock Text="Run it once before you tweak (that run is your baseline), then again after tweaking and restarting, to see what really changed. Close games and heavy apps first." Style="{StaticResource Sub}" Margin="0,4,0,18"/>
-          <Grid Margin="0,0,8,26">
-            <Border CornerRadius="24" Background="#FF2E4A" Margin="8,8,-8,-8"/>
-            <Border CornerRadius="24" Background="#151517" BorderBrush="#F2F2F4" BorderThickness="3" Padding="24,20"><StackPanel>
+          <Border Style="{StaticResource Card}"><StackPanel>
               <Grid>
-                <StackPanel><TextBlock Text="BENCH RACE" FontFamily="Segoe UI Black" FontSize="28" Foreground="White"/>
-                  <TextBlock x:Name="TxtBenchStage" Text="Press Start. Takes about 15 seconds; keep the PC idle." Style="{StaticResource Small}" FontSize="13"/></StackPanel>
+                <StackPanel Margin="0,0,460,0" VerticalAlignment="Center"><TextBlock Text="BENCH RACE" Style="{StaticResource Label}"/>
+                  <TextBlock x:Name="TxtBenchStage" Text="Press Start. Takes about 15 seconds; keep the PC idle." Style="{StaticResource Small}" FontSize="13" Margin="0,4,0,0"/></StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                   <Button x:Name="BtnShareCard" Content="Share report card" Style="{StaticResource Ghost}" Margin="0,0,10,0" ToolTip="Makes a picture of your results (score, FPS, boot time, ping) to post on Discord"/><Button x:Name="BtnBenchReset" Content="Reset baseline" Style="{StaticResource Ghost}" Margin="0,0,10,0"/>
                   <Button x:Name="BtnBench" Style="{StaticResource BtnBig}" Width="170"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE768;" FontFamily="{StaticResource Icons}" VerticalAlignment="Center" Margin="0,0,10,0"/><TextBlock Text="Start"/></StackPanel></Button>
                 </StackPanel>
               </Grid>
               <Grid x:Name="BenchTrack" Height="112" Margin="0,14,0,6" ClipToBounds="True">
-                <Border Height="42" VerticalAlignment="Bottom" CornerRadius="21" Background="#232327" BorderBrush="#3A3A40" BorderThickness="3" ClipToBounds="True">
+                <Border Height="42" VerticalAlignment="Bottom" CornerRadius="21" Background="#1A1A1E" BorderBrush="#2E2E34" BorderThickness="1" ClipToBounds="True">
                   <Line X1="14" X2="3000" Y1="18" Y2="18" Stroke="#55555C" StrokeThickness="3" StrokeDashArray="4 4"/></Border>
                 <TextBlock Text="&#xE7C1;" FontFamily="{StaticResource Icons}" FontSize="34" Foreground="White" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,16,40"/>
                 <Canvas x:Name="BenchCar" Width="134" Height="58" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="8,0,0,12" ToolTip="Hellcat SRT-style muscle car">
@@ -4726,33 +5260,28 @@ $Xaml = @'
                 </Canvas>
               </Grid>
               <UniformGrid Columns="6" Margin="-4,0">
-              <Border x:Name="BStage0" CornerRadius="10" BorderThickness="2.5" Margin="4" Padding="6,7" Background="#151517" BorderBrush="#3A3A40"><TextBlock Text="LATENCY" HorizontalAlignment="Center" FontWeight="Bold" FontSize="12" Foreground="#8E8E96"/></Border>
-              <Border x:Name="BStage1" CornerRadius="10" BorderThickness="2.5" Margin="4" Padding="6,7" Background="#151517" BorderBrush="#3A3A40"><TextBlock Text="CPU" HorizontalAlignment="Center" FontWeight="Bold" FontSize="12" Foreground="#8E8E96"/></Border>
-              <Border x:Name="BStage2" CornerRadius="10" BorderThickness="2.5" Margin="4" Padding="6,7" Background="#151517" BorderBrush="#3A3A40"><TextBlock Text="ALL CORES" HorizontalAlignment="Center" FontWeight="Bold" FontSize="12" Foreground="#8E8E96"/></Border>
-              <Border x:Name="BStage3" CornerRadius="10" BorderThickness="2.5" Margin="4" Padding="6,7" Background="#151517" BorderBrush="#3A3A40"><TextBlock Text="MEMORY" HorizontalAlignment="Center" FontWeight="Bold" FontSize="12" Foreground="#8E8E96"/></Border>
-              <Border x:Name="BStage4" CornerRadius="10" BorderThickness="2.5" Margin="4" Padding="6,7" Background="#151517" BorderBrush="#3A3A40"><TextBlock Text="DISK" HorizontalAlignment="Center" FontWeight="Bold" FontSize="12" Foreground="#8E8E96"/></Border>
-              <Border x:Name="BStage5" CornerRadius="10" BorderThickness="2.5" Margin="4" Padding="6,7" Background="#151517" BorderBrush="#3A3A40"><TextBlock Text="NETWORK" HorizontalAlignment="Center" FontWeight="Bold" FontSize="12" Foreground="#8E8E96"/></Border>
+              <Border x:Name="BStage0" CornerRadius="8" BorderThickness="1" Margin="4" Padding="6,7" Background="#151517" BorderBrush="#232327"><TextBlock Text="LATENCY" HorizontalAlignment="Center" FontWeight="SemiBold" FontSize="11" Foreground="#8E8E96"/></Border>
+              <Border x:Name="BStage1" CornerRadius="8" BorderThickness="1" Margin="4" Padding="6,7" Background="#151517" BorderBrush="#232327"><TextBlock Text="CPU" HorizontalAlignment="Center" FontWeight="SemiBold" FontSize="11" Foreground="#8E8E96"/></Border>
+              <Border x:Name="BStage2" CornerRadius="8" BorderThickness="1" Margin="4" Padding="6,7" Background="#151517" BorderBrush="#232327"><TextBlock Text="ALL CORES" HorizontalAlignment="Center" FontWeight="SemiBold" FontSize="11" Foreground="#8E8E96"/></Border>
+              <Border x:Name="BStage3" CornerRadius="8" BorderThickness="1" Margin="4" Padding="6,7" Background="#151517" BorderBrush="#232327"><TextBlock Text="MEMORY" HorizontalAlignment="Center" FontWeight="SemiBold" FontSize="11" Foreground="#8E8E96"/></Border>
+              <Border x:Name="BStage4" CornerRadius="8" BorderThickness="1" Margin="4" Padding="6,7" Background="#151517" BorderBrush="#232327"><TextBlock Text="DISK" HorizontalAlignment="Center" FontWeight="SemiBold" FontSize="11" Foreground="#8E8E96"/></Border>
+              <Border x:Name="BStage5" CornerRadius="8" BorderThickness="1" Margin="4" Padding="6,7" Background="#151517" BorderBrush="#232327"><TextBlock Text="NETWORK" HorizontalAlignment="Center" FontWeight="SemiBold" FontSize="11" Foreground="#8E8E96"/></Border>
               </UniformGrid>
             </StackPanel></Border>
-          </Grid>
           <StackPanel x:Name="BenchResult" Visibility="Collapsed">
-            <Grid Margin="0,0,8,26">
-              <Border CornerRadius="24" Background="#2A2A2F" Margin="8,8,-8,-8"/>
-              <Border CornerRadius="24" Background="#151517" BorderBrush="#F2F2F4" BorderThickness="3" Padding="24,20"><Grid>
+              <Border Style="{StaticResource Card}"><Grid>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
-                <Grid Width="128" Height="128" RenderTransformOrigin="0.5,0.5"><Grid.RenderTransform><ScaleTransform x:Name="GradeSc"/></Grid.RenderTransform>
-                  <Ellipse Fill="Black" Margin="7,7,-7,-7"/>
-                  <Ellipse Fill="#FF2E4A" Stroke="White" StrokeThickness="4"/>
-                  <TextBlock x:Name="TxtGrade" FontFamily="Segoe UI Black" FontSize="66" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-6,0,0"/></Grid>
+                <Grid Width="96" Height="96" RenderTransformOrigin="0.5,0.5"><Grid.RenderTransform><ScaleTransform x:Name="GradeSc"/></Grid.RenderTransform>
+                  <Ellipse Fill="#C81E3A"/>
+                  <TextBlock x:Name="TxtGrade" FontSize="46" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-4,0,0"/></Grid>
                 <StackPanel Grid.Column="1" Margin="28,0,0,0" VerticalAlignment="Center">
                   <TextBlock Text="YOUR SCORE" Style="{StaticResource Label}"/>
-                  <TextBlock x:Name="TxtBenchScore" FontFamily="Segoe UI Black" FontSize="48" Foreground="White"/>
+                  <TextBlock x:Name="TxtBenchScore" FontSize="34" FontWeight="Bold" Foreground="White"/>
                   <TextBlock x:Name="TxtBenchCmp" Style="{StaticResource Small}" FontSize="13" TextWrapping="Wrap"/>
                   <TextBlock x:Name="TxtBenchTip" Style="{StaticResource Small}" Foreground="#C9C9CF" TextWrapping="Wrap" Margin="0,6,0,0"/>
                 </StackPanel>
               </Grid></Border>
-            </Grid>
-            <UniformGrid x:Name="BenchTiles" Columns="4" Margin="-6,0,2,12"/>
+            <UniformGrid x:Name="BenchTiles" Columns="4" Margin="-5,0,-5,5"/>
           </StackPanel>
           <Border Style="{StaticResource Card}" Margin="0,0,0,12"><StackPanel>
             <Grid><StackPanel Margin="0,0,300,0"><TextBlock Text="Leaderboard" FontWeight="SemiBold" FontSize="15"/>
@@ -4781,7 +5310,7 @@ $Xaml = @'
       <!-- DEBLOAT -->
       <ScrollViewer x:Name="PageDebloat" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
         <StackPanel Margin="32,24,32,28">
-          <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,200,0"><TextBlock Text="Debloat Apps" Style="{StaticResource H1}"/>
+          <Grid Margin="0,0,0,8"><StackPanel Margin="0,0,220,0"><TextBlock Text="Debloat Apps" Style="{StaticResource H1}"/>
             <TextBlock Text="Pick the preinstalled apps you never use and remove them in one go. Only apps on this PC are listed; any of them can be reinstalled from the Microsoft Store." Style="{StaticResource Sub}"/></StackPanel>
             <Button x:Name="BtnDebloatAll" Style="{StaticResource BtnBig}" Width="200" HorizontalAlignment="Right" VerticalAlignment="Center"><TextBlock x:Name="TxtDebloatBtn" Text="Remove selected"/></Button></Grid>
           <Border Style="{StaticResource Card}" Padding="16,12" Margin="0,12,0,10"><Grid>
@@ -4820,11 +5349,12 @@ $Xaml = @'
               <TextBlock x:Name="TxtDiskInfo" Style="{StaticResource Small}" FontSize="13"/>
               <TextBlock x:Name="TxtCleanHead" Text="READY TO FREE" Style="{StaticResource Label}" Margin="0,14,0,0"/>
               <TextBlock x:Name="TxtCleanTotal" Text="Click Analyze" FontSize="34" FontWeight="Bold" Foreground="White"/>
-              <TextBlock x:Name="TxtCleanSub" Style="{StaticResource Small}" Text="Pick what to clean below. Nothing is deleted until you click Clean."/>
+              <TextBlock x:Name="TxtCleanSub" Style="{StaticResource Small}" Text="Pick what to clean below. Nothing is deleted until you click Clean now or Clear cache."/>
             </StackPanel>
             <StackPanel Grid.Column="2" VerticalAlignment="Center" Width="170">
               <Button x:Name="BtnClean" Style="{StaticResource BtnBig}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE74D;" FontFamily="{StaticResource Icons}" VerticalAlignment="Center" Margin="0,0,10,0"/><TextBlock Text="Clean now"/></StackPanel></Button>
               <Button x:Name="BtnScan" Content="Analyze" Style="{StaticResource Ghost}" Margin="0,10,0,0" Padding="16,10"/>
+              <Button x:Name="BtnClearCache" Content="Clear cache" Style="{StaticResource Ghost}" Margin="0,10,0,0" Padding="16,10" ToolTip="Browsers, Discord, Steam, Epic, Spotify, Battle.net, Windows Update and thumbnails. Your ticks below do not matter for this."/>
               <ProgressBar x:Name="CleanBusy" Style="{StaticResource Bar}" IsIndeterminate="True" Height="4" Margin="0,12,0,0" Visibility="Hidden"/>
             </StackPanel>
           </Grid></Border>
@@ -4832,6 +5362,16 @@ $Xaml = @'
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"><Button x:Name="BtnCleanAll" Content="Select all" Style="{StaticResource Ghost}" Padding="10,5" FontSize="12"/><Button x:Name="BtnCleanSafe" Content="Recommended only" Style="{StaticResource Ghost}" Padding="10,5" FontSize="12" Margin="0"/></StackPanel></Grid>
           <UniformGrid x:Name="CleanGrid" Columns="3" Margin="-5,0,-5,6"/>
           <Expander x:Name="CleanDetails" Header="Details" Foreground="#9A9AA2" Margin="2,4,0,10"><TextBox x:Name="TxtCleanOut" Style="{StaticResource Log}" Height="150" Margin="0,8,0,0"/></Expander>
+          <Border Style="{StaticResource Card}"><Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,20,0">
+              <TextBlock Text="Delete a stuck file" FontSize="14.5" FontWeight="SemiBold"/>
+              <TextBlock x:Name="TxtStuck" Style="{StaticResource Small}" Margin="0,5,0,0"
+                Text="For files Windows will not delete because they are open in another program. Shows which program it is, closes it if you agree, or deletes the file at the next restart."/>
+              <ProgressBar x:Name="StuckBusy" Style="{StaticResource Bar}" IsIndeterminate="True" Height="4" Margin="0,10,0,0" Visibility="Collapsed"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="BtnStuckFile" Content="Pick files..." Style="{StaticResource Ghost}"/><Button x:Name="BtnStuckDir" Content="Pick a folder..." Style="{StaticResource Ghost}" Margin="0"/></StackPanel>
+          </Grid></Border>
           <Border Style="{StaticResource Card}"><Grid>
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <StackPanel Margin="0,0,20,0">
@@ -4871,7 +5411,7 @@ $Xaml = @'
             <StackPanel Margin="0,0,330,0"><TextBlock Text="SCREEN TESTS" Style="{StaticResource Label}"/>
               <TextBlock Style="{StaticResource Small}" Margin="0,4,0,0" Text="Dead pixel test: full-screen colors; click or press a key for the next color, Esc to stop. Look for dots that stay one color. Motion test: blur and ghosting at your real refresh rate (opens TestUFO in your browser)."/></StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-              <Button x:Name="BtnDeadPx" Content="Dead pixel test" Style="{StaticResource Btn}"/><Button x:Name="BtnUfo" Content="Motion test" Style="{StaticResource Ghost}" Margin="0"/></StackPanel></Grid></Border>
+              <Button x:Name="BtnDeadPx" Content="Dead pixel test" Style="{StaticResource Ghost}"/><Button x:Name="BtnUfo" Content="Motion test" Style="{StaticResource Ghost}" Margin="0"/></StackPanel></Grid></Border>
           <Border Style="{StaticResource Card}" Margin="0,12,0,10"><Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <Border Width="56" Height="56" CornerRadius="10" Background="#1E1E22" Margin="0,0,18,0"><TextBlock Text="&#xE7F8;" FontFamily="{StaticResource Icons}" FontSize="24" Foreground="#FF4A62" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
@@ -4938,7 +5478,7 @@ $Xaml = @'
               <TextBlock x:Name="TxtPollLink" Style="{StaticResource Small}" HorizontalAlignment="Right"/></Grid>
             <Grid Margin="0,6,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="170"/><ColumnDefinition/></Grid.ColumnDefinitions>
               <StackPanel><TextBlock x:Name="TxtPollHz" Text="-- Hz" FontSize="34" FontWeight="Bold" Foreground="White"/>
-                <TextBlock x:Name="TxtPollMs" Style="{StaticResource Small}" Text="move the sticks to measure"/></StackPanel>
+                <TextBlock x:Name="TxtPollMs" Style="{StaticResource Small}" Text="press Measure, then move the sticks"/></StackPanel>
               <StackPanel Grid.Column="1" VerticalAlignment="Center">
                 <ProgressBar x:Name="BarPoll" Style="{StaticResource Bar}" Maximum="3" Height="10"/>
                 <Grid Margin="0,4,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -5069,14 +5609,14 @@ $Xaml = @'
           <TextBlock x:Name="TxtFanPc" Style="{StaticResource Sub}" Margin="0,4,0,16"/>
           <UniformGrid Columns="3" Margin="-5,0,-5,6">
             <Border Style="{StaticResource Card}" Margin="5,0,5,10"><StackPanel><TextBlock Text="CPU TEMPERATURE" Style="{StaticResource Label}"/>
-              <TextBlock x:Name="TxtFanCpuT" Text="--" FontSize="30" FontWeight="Bold"/><TextBlock Text="ACPI thermal zone (approximate)" Style="{StaticResource Small}"/></StackPanel></Border>
+              <TextBlock x:Name="TxtFanCpuT" Text="--" FontSize="30" FontWeight="Bold"/><TextBlock x:Name="TxtFanCpuSub" Text="ACPI thermal zone (approximate)" Style="{StaticResource Small}"/></StackPanel></Border>
             <Border Style="{StaticResource Card}" Margin="5,0,5,10"><StackPanel><TextBlock Text="GPU TEMPERATURE" Style="{StaticResource Label}"/>
               <TextBlock x:Name="TxtFanGpuT" Text="--" FontSize="30" FontWeight="Bold"/><TextBlock Text="NVIDIA sensor" Style="{StaticResource Small}"/></StackPanel></Border>
             <Border Style="{StaticResource Card}" Margin="5,0,5,10"><StackPanel><TextBlock Text="GPU FAN" Style="{StaticResource Label}"/>
               <TextBlock x:Name="TxtFanGpu" Text="--" FontSize="30" FontWeight="Bold"/><TextBlock x:Name="TxtFanGpuSub" Text="speed set by the GPU driver" Style="{StaticResource Small}"/></StackPanel></Border>
           </UniformGrid>
           <TextBlock Text="Cooling profile" Style="{StaticResource H2}"/>
-          <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Margin="2,0,0,10" Text="Works on every PC: changes how hard Windows lets the CPU boost, which decides most of the heat and fan noise. Applies to your current power plan, plugged in and on battery."/>
+          <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,0,0,10" Text="Works on every PC: changes how hard Windows lets the CPU boost, which decides most of the heat and fan noise. Applies to your current power plan, plugged in and on battery."/>
           <UniformGrid Columns="3" Margin="-5,0,-5,6">
             <CheckBox x:Name="FanSilent" Style="{StaticResource Tile}"><StackPanel Margin="0,0,24,0">
               <TextBlock Text="&#xE708;" FontFamily="{StaticResource Icons}" FontSize="20" Foreground="#FF4A62"/>
@@ -5129,7 +5669,7 @@ $Xaml = @'
               <TextBox x:Name="TxtMediaUrl" AutomationProperties.HelpText="Paste a video or song link" Height="34" Padding="10,0" VerticalContentAlignment="Center" ToolTip="Paste a video or song link, e.g. https://www.youtube.com/watch?v=..."/>
               <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="8,0,0,0">
                 <Button x:Name="BtnMp3" Content="MP3" Style="{StaticResource Btn}" MinWidth="80" Margin="0,0,8,0"/>
-                <Button x:Name="BtnMp4" Content="MP4" Style="{StaticResource Btn}" MinWidth="80" Margin="0,0,8,0"/>
+                <Button x:Name="BtnMp4" Content="MP4" Style="{StaticResource Ghost}" MinWidth="80" Margin="0,0,8,0"/>
                 <Button x:Name="BtnMediaCancel" Content="Cancel" Style="{StaticResource Ghost}" Margin="0,0,8,0" Visibility="Collapsed"/>
                 <Button x:Name="BtnMediaFolder" Content="Open folder" Style="{StaticResource Ghost}" Margin="0"/></StackPanel></Grid>
             <ProgressBar x:Name="MediaBar" Style="{StaticResource Bar}" Margin="0,12,0,0" Maximum="100" Visibility="Collapsed"/>
@@ -5156,7 +5696,7 @@ $Xaml = @'
             <TextBlock Text="{Binding Text, ElementName=TxtDrift}" TextWrapping="Wrap" Foreground="White" VerticalAlignment="Center"/><Button x:Name="BtnHomeDrift" Grid.Column="1" Content="Put them back" Style="{StaticResource Ghost}" Padding="12,6" Margin="12,0,0,0"/></Grid></Border>
           <Button x:Name="BtnHomeSetup" Style="{StaticResource HomeBtn}" Background="#C81E3A" BorderBrush="#C81E3A"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
               <TextBlock Text="&#xE945;" FontFamily="{StaticResource Icons}" FontSize="26" Foreground="#FFFFFF" VerticalAlignment="Center" Margin="0,0,20,0"/>
-              <StackPanel Grid.Column="1" VerticalAlignment="Center"><TextBlock Text="Set up my PC" FontSize="17" FontWeight="Bold"/><TextBlock Text="Turns on the recommended tweaks for your hardware. It asks first, and every change can be undone." Foreground="#FFFFFF" FontSize="13" TextWrapping="Wrap" Margin="0,3,0,0"/></StackPanel></Grid></Button>
+              <StackPanel Grid.Column="1" VerticalAlignment="Center"><TextBlock Text="Optimize Now" FontSize="17" FontWeight="Bold"/><TextBlock Text="Turns on the recommended tweaks for your hardware. It asks first, and every change can be undone." Foreground="#FFFFFF" FontSize="13" TextWrapping="Wrap" Margin="0,3,0,0"/></StackPanel></Grid></Button>
           <UniformGrid Columns="2">
             <Button x:Name="BtnHomePlay" Style="{StaticResource HomeBtn}"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
               <TextBlock Text="&#xE7FC;" FontFamily="{StaticResource Icons}" FontSize="26" Foreground="#FF4A62" VerticalAlignment="Center" Margin="0,0,20,0"/>
@@ -5348,7 +5888,7 @@ $Xaml = @'
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,0,8">
               <Button x:Name="BtnCfgImport" Content="Import file" Style="{StaticResource Ghost}" Padding="12,6"/>
               <Button x:Name="BtnCfgSave" Content="Save current setup" Style="{StaticResource Btn}" Padding="12,6" Margin="0"/></StackPanel></Grid>
-          <TextBlock Text="A config is a snapshot of which tweaks are on. Save one before experimenting, keep one per game, or share the file with a friend." Style="{StaticResource Small}" Margin="2,0,0,10"/>
+          <TextBlock Text="A config is a snapshot of which tweaks are on. Save one before experimenting, keep one per game, or share the file with a friend." Style="{StaticResource Small}" Margin="0,0,0,10"/>
           <StackPanel x:Name="CfgList"/>
 
           <TextBlock Text="Data &amp; backups" Style="{StaticResource H2}"/>
@@ -5544,6 +6084,7 @@ $Window.Dispatcher.Add_UnhandledException({
 })
 # ---------------------------------------------------------------- popups: dark card that pops in (replaces the plain Windows boxes)
 # Show-Dialog 'Title' 'Text' @('Revoke', 'Cancel') 'danger'  -> the button clicked ($null for Esc / X). First button is the main one.
+# Enter presses the main button, but the last one (Cancel) in 'warn' and 'danger'.
 # -InputText 'default' adds a text box; its text is in $DialogInput afterwards. Kinds: info, question, warn, danger, success.
 function Show-Dialog([string]$Title, [string]$Text, [string[]]$Buttons = @('OK'), [string]$Kind = 'info', $InputText = $null, [switch]$Secret) {   # $InputText untyped: [string] would turn $null into '' and always show the input box
     $k = @{ info = 'E946', '#9A9AA2'; question = 'E9CE', '#F2F2F4'; warn = 'E7BA', '#FFB648'; danger = 'E74D', '#FF2E4A'; success = 'E73E', '#3DDC97' }[$Kind]
@@ -5579,14 +6120,14 @@ function Show-Dialog([string]$Title, [string]$Text, [string[]]$Buttons = @('OK')
     $own = if ($Window -and $Window.IsVisible) { $Window }
     if ($own) { $d.Owner = $own; $d.WindowStartupLocation = 'Manual'; $d.Left = $own.Left; $d.Top = $own.Top; $d.Width = $own.ActualWidth; $d.Height = $own.ActualHeight; if ($own.WindowState -eq 'Maximized') { $d.WindowState = 'Maximized' } }
     else { $d.WindowStartupLocation = 'CenterScreen'; $d.Width = 560; $d.SizeToContent = 'Height'; $d.Background = 'Transparent' }
-    $script:DialogResultText = $null
+    $script:DialogResultText = $null; $d.Tag = "B$(if ($Kind -in 'warn', 'danger' -and $null -eq $InputText) { $Buttons.Count - 1 } else { 0 })"   # the button Enter presses
     for ($i = 0; $i -lt $Buttons.Count; $i++) {
         $b = $d.FindName("B$i"); $b.Tag = $Buttons[$i]
         $b.Add_Click({ $script:DialogResultText = $this.Tag; $inp = $this.Tag; $w = [Windows.Window]::GetWindow($this); $box = $w.FindName('Inp')
             if ($box) { $script:DialogInput = if ($box -is [Windows.Controls.PasswordBox]) { $box.Password } else { $box.Text } }
             $w.Close() })
     }
-    $d.Add_KeyDown({ if ($_.Key -eq 'Escape') { $this.Close() } elseif ($_.Key -eq 'Return') { $this.FindName('B0').RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Button]::ClickEvent))) } })
+    $d.Add_KeyDown({ if ($_.Key -eq 'Escape') { $this.Close() } elseif ($_.Key -eq 'Return') { $this.FindName($this.Tag).RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Button]::ClickEvent))) } })
     $d.Add_MouseLeftButtonDown({ if ($_.OriginalSource -eq $this) { $this.Close() } })   # click outside the card = cancel
     $d.Add_Loaded({
         $card = $this.FindName('Card'); $ease = New-Object Windows.Media.Animation.BackEase -Property @{ EasingMode = 'EaseOut'; Amplitude = 0.45 }
@@ -5596,7 +6137,7 @@ function Show-Dialog([string]$Title, [string]$Text, [string[]]$Buttons = @('OK')
         $pop = New-Object Windows.Media.Animation.DoubleAnimation 1, ([TimeSpan]::FromMilliseconds(520)); $pop.BeginTime = [TimeSpan]::FromMilliseconds(120)
         $pop.EasingFunction = New-Object Windows.Media.Animation.ElasticEase -Property @{ EasingMode = 'EaseOut'; Oscillations = 1; Springiness = 4 }
         $this.FindName('IcoSc').BeginAnimation([Windows.Media.ScaleTransform]::ScaleXProperty, $pop); $this.FindName('IcoSc').BeginAnimation([Windows.Media.ScaleTransform]::ScaleYProperty, $pop)
-        $box = $this.FindName('Inp'); if ($box) { [void]$box.Focus() } else { [void]$this.FindName('B0').Focus() }
+        $box = $this.FindName('Inp'); if ($box) { [void]$box.Focus() } else { [void]$this.FindName($this.Tag).Focus() }
     })
     [void]$d.ShowDialog()
     $script:DialogResultText
@@ -5629,6 +6170,8 @@ foreach ($node in $xml.SelectNodes('//*[@*[local-name()="Name"]]')) {
 
 # languages: English text, tab, Spanish, tab, Portuguese. The app works in English inside; HT.Live swaps what is shown. A text that is not in the list stays English
 $LangTable = @'
+Our picks for each game, not official ones. Pick one, then change it below.	Nuestra elección para cada juego, no son oficiales. Elige una y cámbiala abajo.	Nossa escolha para cada jogo, não são oficiais. Escolha uma e mude abaixo.
+GAME PRESETS	AJUSTES POR JUEGO	PREDEFINIÇÕES POR JOGO
 Overview	Resumen	Resumo
 Search all tweaks...	Buscar ajustes...	Buscar ajustes...
 Notifications	Notificaciones	Notificações
@@ -5660,8 +6203,8 @@ Startup Apps	Apps de inicio	Apps de inicialização
 Cleaner	Limpiador	Limpeza
 Storage	Almacenamiento	Armazenamento
 Fixer	Reparador	Reparos
-Crash Reports	Informes de fallos	Relatórios de falhas
-Task Manager	Administrador de tareas	Gerenciador de Tarefas
+Crash Reports	Fallos	Falhas
+Task Manager	Tareas	Tarefas
 Security	Seguridad	Segurança
 Game Hub	Juegos	Jogos
 Game Saves	Partidas guardadas	Jogos salvos
@@ -5743,7 +6286,7 @@ Mouse DPI	DPI del ratón	DPI do mouse
 TO	A	PARA
 ACCELERATION	ACELERACIÓN	ACELERAÇÃO
 Pointer speed	Velocidad del puntero	Velocidade do ponteiro
-Set 1:1 (6/11)	Poner 1:1 (6/11)	Definir 1:1 (6/11)
+Set 1:1	Poner 1:1	Definir 1:1
 Windows mouse settings	Ajustes de ratón de Windows	Configurações de mouse do Windows
 Raw input: most shooters read the mouse directly (raw input), so Windows speed and acceleration only matter on the desktop and in games without it. Turn on "Raw input" in game when you see it. Set DPI and polling rate (1000 Hz or more) in your mouse's own app, and change sensitivity in game, never with Windows pointer speed.	Entrada directa: casi todos los shooters leen el ratón directamente, así que la velocidad y aceleración de Windows solo importan en el escritorio y en juegos sin ella. Activa "Raw input" en el juego si lo ves. Pon los DPI y la frecuencia (1000 Hz o más) en la app de tu ratón y cambia la sensibilidad en el juego, nunca con la velocidad de Windows.	Entrada direta: quase todos os shooters leem o mouse direto, então a velocidade e a aceleração do Windows só importam na área de trabalho e em jogos sem ela. Ative "Raw input" no jogo quando houver. Defina DPI e polling rate (1000 Hz ou mais) no app do mouse e mude a sensibilidade no jogo, nunca pela velocidade do Windows.
 Measure your reaction time and your aim, and see if a new mouse, setting or tweak really helped.	Mide tu reacción y tu puntería, y mira si un ratón, ajuste o cambio nuevo ayudó de verdad.	Meça sua reação e sua mira, e veja se um mouse, ajuste ou mudança realmente ajudou.
@@ -5766,7 +6309,7 @@ Speed	Velocidad	Velocidade
 Faster key repeat with Filter Keys, and no popups or shortcuts that pull you out of a game.	Repetición de teclas más rápida con Filtro de teclas, sin ventanas ni atajos que te saquen del juego.	Repetição de teclas mais rápida com Teclas de Filtro, sem janelas ou atalhos que tirem você do jogo.
 Key tester	Probador de teclas	Testador de teclas
 Checks every key works and catches chatter: a worn switch that types twice from one press. Press Start, then press each key once, slowly.	Comprueba que cada tecla funciona y detecta el doble pulsado: un interruptor gastado que escribe dos veces. Pulsa Empezar y luego cada tecla una vez, despacio.	Verifica se cada tecla funciona e detecta toque duplo: um switch gasto que digita duas vezes. Clique em Iniciar e aperte cada tecla uma vez, devagar.
-Filter keys	Filtro de teclas	Teclas de Filtro
+Filter Keys	Filtro de teclas	Teclas de Filtro
 Windows' Filter Keys can make held keys repeat much faster than the normal keyboard settings allow (as fast as every 5 ms). Great for fast menus, building, chat and typing. Key presses themselves are never delayed: acceptance delay and bounce stay at 0.	El Filtro de teclas de Windows puede repetir las teclas mucho más rápido que los ajustes normales (hasta cada 5 ms). Ideal para menús, construir, chat y escribir. Las pulsaciones nunca se retrasan: la espera y el rebote quedan en 0.	As Teclas de Filtro do Windows podem repetir teclas bem mais rápido que o normal (até a cada 5 ms). Ótimo para menus, construção, chat e digitação. O toque em si nunca atrasa: a espera e o rebote ficam em 0.
 Delay before repeat	Espera antes de repetir	Espera antes de repetir
 Repeat every	Repetir cada	Repetir a cada
@@ -6060,11 +6603,10 @@ Refresh list	Actualizar lista	Atualizar lista
 LENGTH	DURACIÓN	DURAÇÃO
 Before and after	Antes y después	Antes e depois
 Test before	Probar antes	Testar antes
-Set up my PC	Preparar mi PC	Preparar meu PC
 Test after	Probar después	Testar depois
 Share as picture	Compartir como imagen	Compartilhar como imagem
 Why is my game lagging?	¿Por qué va lento mi juego?	Por que meu jogo está travando?
-Every change Hype Tweaks made on this PC, newest first. Undo any of them right here.	Cada cambio que hizo Hype Tweaks en este PC, los más nuevos primero. Deshaz cualquiera aquí.	Cada mudança que o Hype Tweaks fez neste PC, as mais novas primeiro. Desfaça qualquer uma aqui.
+Every change Hype Tweaks made on this PC, newest first. Tweaks that are still on have an Undo button.	Cada cambio que hizo Hype Tweaks en este PC, los más nuevos primero. Los ajustes que siguen activos tienen un botón Deshacer.	Cada mudança que o Hype Tweaks fez neste PC, as mais novas primeiro. Os ajustes que continuam ligados têm um botão Desfazer.
 Clear list	Vaciar lista	Limpar lista
 The serial numbers and IDs of every part, the ones games, anti-cheat and Windows activation use to recognize this PC. Read-only: nothing here is changed.	Los números de serie e IDs de cada pieza, los que usan juegos, anti-cheat y Windows para reconocer este PC. Solo lectura: aquí no se cambia nada.	Os números de série e IDs de cada peça, os que jogos, anti-cheat e o Windows usam para reconhecer este PC. Só leitura: nada muda aqui.
 Show serials	Mostrar números	Mostrar números
@@ -6131,8 +6673,38 @@ Free disk space safely. Every item shows how much space it takes as soon as you 
 USED	USADO	USADO
 READY TO FREE	LISTO PARA LIBERAR	PRONTO PARA LIBERAR
 Click Analyze	Pulsa Analizar	Clique em Analisar
-Pick what to clean below. Nothing is deleted until you click Clean.	Elige abajo qué limpiar. No se borra nada hasta que pulses Limpiar.	Escolha abaixo o que limpar. Nada é apagado até você clicar em Limpar.
+Pick what to clean below. Nothing is deleted until you click Clean now or Clear cache.	Elige abajo qué limpiar. No se borra nada hasta que pulses Limpiar ahora o Vaciar caché.	Escolha abaixo o que limpar. Nada é apagado até você clicar em Limpar agora ou Limpar cache.
 Clean now	Limpiar ahora	Limpar agora
+Clear cache	Vaciar caché	Limpar cache
+Close these programs first?	¿Cerrar antes estos programas?	Fechar estes programas antes?
+They keep their cache open while they run. Save what you are doing in them first. You stay logged in.	Mantienen su caché abierta mientras funcionan. Guarda antes lo que estés haciendo. No se cierra tu sesión.	Eles mantêm o cache aberto enquanto rodam. Salve antes o que estiver fazendo. Você continua conectado.
+Close and clear	Cerrar y vaciar	Fechar e limpar
+Clear the rest	Vaciar el resto	Limpar o resto
+Closing programs...	Cerrando programas...	Fechando programas...
+Delete a stuck file	Borrar un archivo bloqueado	Apagar um arquivo preso
+For files Windows will not delete because they are open in another program. Shows which program it is, closes it if you agree, or deletes the file at the next restart.	Para archivos que Windows no borra porque están abiertos en otro programa. Muestra qué programa es, lo cierra si aceptas o borra el archivo al reiniciar.	Para arquivos que o Windows não apaga porque estão abertos em outro programa. Mostra qual programa é, fecha se você concordar ou apaga o arquivo ao reiniciar.
+Pick files...	Elegir archivos...	Escolher arquivos...
+Pick a folder...	Elegir carpeta...	Escolher pasta...
+Pick the files to delete	Elige los archivos que quieres borrar	Escolha os arquivos para apagar
+Pick the folder to delete	Elige la carpeta que quieres borrar	Escolha a pasta para apagar
+Delete for good?	¿Borrar para siempre?	Apagar de vez?
+This does not go to the Recycle Bin and cannot be undone.	No va a la papelera y no se puede deshacer.	Não vai para a Lixeira e não pode ser desfeito.
+Still in use	Sigue en uso	Ainda em uso
+Open in: {1}	Abierto en: {1}	Aberto em: {1}
+Save your work there first. Closing it loses anything not saved.	Guarda antes tu trabajo. Al cerrarlo se pierde lo que no esté guardado.	Salve seu trabalho antes. Ao fechar, perde-se o que não foi salvo.
+This cannot be closed from here. Windows can delete the file while it starts, before anything opens it.	No se puede cerrar desde aquí. Windows puede borrar el archivo al arrancar, antes de que nada lo abra.	Não dá para fechar por aqui. O Windows pode apagar o arquivo ao iniciar, antes que algo o abra.
+No program was found that has it open.	No se encontró ningún programa que lo tenga abierto.	Nenhum programa foi encontrado com ele aberto.
+Windows can delete the file while it starts, before anything opens it.	Windows puede borrar el archivo al arrancar, antes de que nada lo abra.	O Windows pode apagar o arquivo ao iniciar, antes que algo o abra.
+Close and delete	Cerrar y borrar	Fechar e apagar
+Delete at next restart	Borrar al reiniciar	Apagar ao reiniciar
+Leave it	Dejarlo	Deixar
+Left as it is.	Se dejó como está.	Ficou como estava.
+Deleted.	Borrado.	Apagado.
+Not deleted yet: {1}	Aún no se ha borrado: {1}	Ainda não foi apagado: {1}
+Not deleted, {1}: {2}	No se borró, {1}: {2}	Não foi apagado, {1}: {2}
+Windows did not accept all of it. Some files may still be deleted at the next restart.	Windows no lo aceptó todo. Algunos archivos aún pueden borrarse al reiniciar.	O Windows não aceitou tudo. Alguns arquivos ainda podem ser apagados ao reiniciar.
+It will be deleted at the next restart.	Se borrará al reiniciar.	Será apagado ao reiniciar.
+Windows deletes it at the next restart. Do not put anything with the same name there before that.	Windows lo borra al reiniciar. No pongas antes nada con el mismo nombre ahí.	O Windows apaga ao reiniciar. Não coloque nada com o mesmo nome lá antes disso.
 Analyze	Analizar	Analisar
 What to clean	Qué limpiar	O que limpar
 Select all	Marcar todo	Marcar tudo
@@ -6159,7 +6731,7 @@ LEFT STICK	STICK IZQUIERDO	ANALÓGICO ESQUERDO
 RIGHT STICK	STICK DERECHO	ANALÓGICO DIREITO
 Test vibration	Probar vibración	Testar vibração
 POLLING RATE	FRECUENCIA (HZ)	POLLING RATE
-move the sticks to measure	mueve los sticks para medir	mova os analógicos para medir
+press Measure, then move the sticks	pulsa Medir y mueve los sticks	aperte Medir e mova os analógicos
 How many times per second your controller reports to games. Higher means less input delay (1000 Hz = 1 ms, 125 Hz = 8 ms). Press Measure and move both sticks in circles.	Cuántas veces por segundo informa tu mando al juego. Más es menos retraso (1000 Hz = 1 ms, 125 Hz = 8 ms). Pulsa Medir y mueve ambos sticks en círculos.	Quantas vezes por segundo seu controle fala com o jogo. Mais é menos atraso (1000 Hz = 1 ms, 125 Hz = 8 ms). Clique em Medir e gire os dois analógicos.
 Measure (5 s)	Medir (5 s)	Medir (5 s)
 Raise polling rate...	Subir la frecuencia...	Aumentar a taxa...
@@ -6420,7 +6992,7 @@ Stops the background disk indexer. Start menu file search gets slower; app searc
 Disable Print Spooler	Desactivar cola de impresión	Desativar spooler de impressão
 Turns off the printing service. It frees resources and closes a common security hole. Only do this if you never print.	Apaga el servicio de impresión. Libera recursos y cierra un fallo de seguridad común. Solo si nunca imprimes.	Desliga o serviço de impressão. Libera recursos e fecha uma falha de segurança comum. Só se você nunca imprime.
 Disable Xbox Live services	Desactivar servicios de Xbox Live	Desativar serviços do Xbox Live
-Turns off Xbox sign-in and cloud-save services. Do NOT enable this if you play Game Pass / Xbox app games.	Apaga el inicio de sesión y guardado en la nube de Xbox. NO lo uses si juegas a Game Pass o juegos de la app Xbox.	Desliga o login e os saves na nuvem do Xbox. NÃO use se você joga Game Pass ou jogos do app Xbox.
+Turns off Xbox sign-in and cloud-save services. Leave this off if you play Game Pass or Xbox app games.	Apaga el inicio de sesión y guardado en la nube de Xbox. Déjalo desactivado si juegas a Game Pass o juegos de la app Xbox.	Desliga o login e os saves na nuvem do Xbox. Deixe desligado se você joga Game Pass ou jogos do app Xbox.
 Disable mouse acceleration	Desactivar aceleración del ratón	Desativar aceleração do mouse
 Turns off "Enhance pointer precision", so the same hand movement always moves the same distance. Essential for aim.	Apaga "Mejorar la precisión del puntero", así el mismo movimiento recorre siempre lo mismo. Esencial para apuntar.	Desliga "Aprimorar precisão do ponteiro", então o mesmo movimento anda sempre o mesmo. Essencial para a mira.
 Fastest keyboard response	Respuesta de teclado más rápida	Resposta de teclado mais rápida
@@ -6659,7 +7231,7 @@ Sharing this PC's internet as a Wi-Fi hotspot.	Compartir el internet de este PC 
 Disable Smart Card services	Desactivar tarjetas inteligentes	Desativar cartões inteligentes
 Smart card readers, mostly for work and government logins.	Lectores de tarjetas, casi solo para trabajo y administración.	Leitores de cartão, quase só para trabalho e governo.
 Display & Audio	Pantalla y audio	Tela e áudio
-Cleanup & Repair	Limpieza y reparación	Limpeza e reparo
+Cleanup & Repair	Limpieza	Limpeza
 Cleanup	Limpieza	Limpeza
 Gaming	Juegos	Jogos
 Input	Entrada	Entrada
@@ -6720,7 +7292,7 @@ Fix Start menu search	Arreglar la búsqueda de Inicio	Corrigir a busca do Inicia
 Fix Bluetooth	Arreglar Bluetooth	Corrigir Bluetooth
 CPU USAGE	USO DE CPU	USO DA CPU
 GPU USAGE	USO DE GPU	USO DA GPU
-Windows exposes no CPU sensor here	Windows no muestra sensor de CPU aquí	O Windows não mostra sensor de CPU aqui
+This PC does not report it to Windows	Este PC no se lo comunica a Windows	Este PC não informa isso ao Windows
 VIDEO MEMORY	MEMORIA DE VÍDEO	MEMÓRIA DE VÍDEO
 CPU CLOCK	RELOJ DE CPU	CLOCK DA CPU
 DISK ACTIVITY	ACTIVIDAD DE DISCO	ATIVIDADE DO DISCO
@@ -6878,6 +7450,12 @@ Hype Tweaks restarts to switch.	Hype Tweaks se reinicia para cambiar.	O Hype Twe
 On	Activado	Ligado
 Save	Guardar	Salvar
 Yes	Sí	Sim
+Optimize	Optimizar	Otimizar
+More	Más	Mais
+KEY TYPES	TIPOS DE CLAVE	TIPOS DE CHAVE
+Another program or Windows is holding it at {1} right now.	Otro programa o Windows lo mantiene ahora en {1}.	Outro programa ou o Windows está mantendo em {1} agora.
+Nothing found	No se encontró nada	Nada encontrado
+Try a shorter word, like "fps", "mouse" or "wifi".	Prueba una palabra más corta, como "fps", "mouse" o "wifi".	Tente uma palavra mais curta, como "fps", "mouse" ou "wifi".
 No	No	Não
 Nothing to change on this PC{1}.	Nada que cambiar en este PC{1}.	Nada para mudar neste PC{1}.
 No backup for '{1}' (it was changed outside {2}).	No hay copia de "{1}" (se cambió fuera de {2}).	Não há backup de "{1}" (foi mudado fora do {2}).
@@ -6903,8 +7481,10 @@ Undo: put back the setting you had before Hype Tweaks changed it	Deshacer: vuelv
 Turn on	Activar	Ativar
 Undo (put my old setting back)	Deshacer (volver a mi ajuste anterior)	Desfazer (voltar à minha opção antiga)
 Copy name	Copiar nombre	Copiar nome
-{1} tweak(s){2} match "{3}"	{1} ajuste(s){2} coinciden con "{3}"	{1} ajuste(s){2} combinam com "{3}"
- and {1} page(s)	 y {1} página(s)	 e {1} página(s)
+Found {1} tweaks{2} for "{3}"	{1} ajustes{2} para "{3}"	{1} ajustes{2} para "{3}"
+Found 1 tweak{1} for "{2}"	1 ajuste{1} para "{2}"	1 ajuste{1} para "{2}"
+ and {1} pages	 y {1} páginas	 e {1} páginas
+ and 1 page	 y 1 página	 e 1 página
 This is not a Hype Tweaks setup file.	Este no es un archivo de Hype Tweaks.	Este não é um arquivo do Hype Tweaks.
 Baseline saved ({1}). Tweak, restart, then race again to compare.	Referencia guardada ({1}). Ajusta, reinicia y repite la carrera para comparar.	Referência salva ({1}). Ajuste, reinicie e corra de novo para comparar.
 {1} compared with your baseline ({2}). Ran {3} times.	{1} comparado con tu referencia ({2}). Hecho {3} veces.	{1} comparado com sua referência ({2}). Feito {3} vezes.
@@ -6913,7 +7493,8 @@ Same score	Misma puntuación	Mesma pontuação
 Weakest spot: {1}. {2}	Punto más débil: {1}. {2}	Ponto mais fraco: {1}. {2}
 No weak spots. Nice machine.	Sin puntos débiles. Buen equipo.	Sem pontos fracos. Ótima máquina.
 Stage {1} of 6: testing {2}...	Fase {1} de 6: probando {2}...	Etapa {1} de 6: testando {2}...
-{1} of {2} optimizations active	{1} de {2} optimizaciones activas	{1} de {2} otimizações ativas
+{1} tweaks on, {2} recommended left	{1} ajustes activos, faltan {2} recomendados	{1} ajustes ativos, faltam {2} recomendados
+{1} tweaks on, all recommended ones done	{1} ajustes activos, todos los recomendados listos	{1} ajustes ativos, todos os recomendados prontos
 {1} switched off {2} of your tweaks: {3}.	{1} apagó {2} de tus ajustes: {3}.	{1} desligou {2} dos seus ajustes: {3}.
 Windows was updated, and	Windows se actualizó y	O Windows foi atualizado e
 Something outside Hype Tweaks, often a Windows or driver update,	Algo fuera de Hype Tweaks, a menudo una actualización de Windows o de un controlador,	Algo fora do Hype Tweaks, muitas vezes uma atualização do Windows ou de driver,
@@ -7122,7 +7703,7 @@ Graphics class: {1} (RTX 4090 = 100)	Clase de gráfica: {1} (RTX 4090 = 100)	Cla
 Graphics card not in the list: estimates use a mid-range card	La gráfica no está en la lista: se calcula con una de gama media	A placa não está na lista: o cálculo usa uma intermediária
 benchmark score x{1}	puntuación x{1}	pontuação x{1}
 not benchmarked yet (assumed upper-mid)	sin prueba todavía (se supone gama media-alta)	ainda sem teste (supõe intermediária-alta)
-Set up my PC ({1})	Preparar mi PC ({1})	Preparar meu PC ({1})
+Optimize Now ({1})	Optimizar ahora ({1})	Otimizar agora ({1})
 All applied	Todo aplicado	Tudo aplicado
 Everything recommended is on	Todo lo recomendado está activado	Tudo que é recomendado está ligado
 Your PC already has every recommended Windows setting. Nice.	Tu PC ya tiene todos los ajustes recomendados de Windows. Genial.	Seu PC já tem todas as opções recomendadas do Windows. Ótimo.
@@ -7210,7 +7791,8 @@ Steam is checking {1}'s files and re-downloads any that are broken.	Steam está 
 {1} is hidden. The button next to Your games shows it again.	{1} está oculto. El botón junto a Tus juegos lo muestra otra vez.	{1} está oculto. O botão ao lado de Seus jogos mostra de novo.
 {1} removed from the Game Hub.	{1} quitado del centro de juegos.	{1} removido da central de jogos.
 Show {1} hidden	Mostrar {1} ocultos	Mostrar {1} ocultos
-{1} game(s) found. Click the gear on a game to set its resolution, colors, volume, power plan and more.	{1} juego(s). Pulsa el engranaje de un juego para elegir su resolución, colores, volumen, plan de energía y más.	{1} jogo(s). Clique na engrenagem de um jogo para definir resolução, cores, volume, plano de energia e mais.
+{1} games found.	{1} juegos encontrados.	{1} jogos encontrados.
+1 game found.	1 juego encontrado.	1 jogo encontrado.
 No games found yet. Press "Scan for games" to search all your drives.	Aún no hay juegos. Pulsa "Buscar juegos" para mirar en todos tus discos.	Nenhum jogo ainda. Aperte "Procurar jogos" para olhar em todos os discos.
 No games yet	Aún no hay juegos	Nenhum jogo ainda
 Click "+ Add a game" above, or install one and press "Scan for games".	Pulsa "+ Añadir un juego" arriba, o instala uno y pulsa "Buscar juegos".	Clique em "+ Adicionar um jogo" acima, ou instale um e aperte "Procurar jogos".
@@ -7411,8 +7993,9 @@ Move back	Devolver	Voltar
 Still working on the saves. Try again in a moment.	Aún se trabaja en las partidas. Prueba en un momento.	Ainda cuidando dos saves. Tente em um momento.
 Wait until the game move is finished.	Espera a que termine de moverse el juego.	Espere o jogo terminar de ser movido.
 That folder cannot be used: {1}. Pick the folder that holds only this game's saves.	Esa carpeta no vale: {1}. Elige la que tiene solo las partidas de este juego.	Essa pasta não serve: {1}. Escolha a que tem só os saves deste jogo.
-Saves of {1} game(s) found.	Partidas de {1} juego(s) encontradas.	Saves de {1} jogo(s) encontrados.
-No saves found yet. Games are taken from the Game Hub.	Aún no hay partidas. Los juegos se toman del centro de juegos.	Nenhum save ainda. Os jogos vêm da central de jogos.
+Saves of {1} games found.	Partidas de {1} juegos encontradas.	Saves de {1} jogos encontrados.
+Saves of 1 game found.	Partidas de 1 juego encontradas.	Saves de 1 jogo encontrados.
+No saves found yet. Open Game Hub and press Scan for games, then Look again.	Aún no hay partidas. Abre Juegos y pulsa Buscar juegos; luego, Buscar otra vez.	Nenhum save ainda. Abra Jogos e aperte Procurar jogos; depois, Procurar de novo.
 Back up	Hacer copia	Fazer backup
 Restore saves of {1}?	¿Restaurar las partidas de {1}?	Restaurar os saves de {1}?
 Restore...	Restaurar...	Restaurar...
@@ -7455,15 +8038,18 @@ Open Device Manager	Abrir Administrador de dispositivos	Abrir o Gerenciador de D
 Leave fullscreen (F11)	Salir de pantalla completa (F11)	Sair da tela cheia (F11)
 Hide to the tray (to quit: right-click the Hype Tweaks icon by the clock > Quit)	Ocultar en la bandeja (para salir: clic derecho en el icono de Hype Tweaks junto al reloj > Salir)	Esconder na bandeja (para sair: clique direito no ícone do Hype Tweaks perto do relógio > Sair)
 Everything recommended here is already on.	Todo lo recomendado aquí ya está activado.	Tudo que é recomendado aqui já está ligado.
-Apply {1} recommended tweak(s)?	¿Aplicar {1} ajuste(s) recomendados?	Aplicar {1} ajuste(s) recomendados?
+Apply {1} recommended tweaks?	¿Aplicar {1} ajustes recomendados?	Aplicar {1} ajustes recomendados?
+Apply 1 recommended tweak?	¿Aplicar 1 ajuste recomendado?	Aplicar 1 ajuste recomendado?
 All recommended optimizations for this PC are already active.	Todas las optimizaciones recomendadas para este PC ya están activas.	Todas as otimizações recomendadas para este PC já estão ativas.
 A safety restore point is still being created. Try again in a moment.	Aún se crea un punto de restauración. Prueba en un momento.	Um ponto de restauração ainda está sendo criado. Tente em um momento.
 Restore point created.	Punto de restauración creado.	Ponto de restauração criado.
 Restore point failed: {1}	Falló el punto de restauración: {1}	O ponto de restauração falhou: {1}
 Nothing to revert. No changes have been made by Hype Tweaks.	Nada que revertir. Hype Tweaks no ha cambiado nada.	Nada para reverter. O Hype Tweaks não mudou nada.
-Restore the original settings for {1} optimization(s)?	¿Restaurar los ajustes originales de {1} optimización(es)?	Restaurar as opções originais de {1} otimização(ões)?
+Restore the original settings for {1} optimizations?	¿Restaurar los ajustes originales de {1} optimizaciones?	Restaurar as opções originais de {1} otimizações?
+Restore the original settings for 1 optimization?	¿Restaurar los ajustes originales de 1 optimización?	Restaurar as opções originais de 1 otimização?
 Reverted with errors: {1}	Revertido con errores: {1}	Revertido com erros: {1}
-Restored {1} optimization(s) to original. Restart to fully apply.	{1} optimización(es) restauradas. Reinicia para terminar.	{1} otimização(ões) restauradas. Reinicie para terminar.
+Restored {1} optimizations to original. Restart to fully apply.	{1} optimizaciones restauradas. Reinicia para terminar.	{1} otimizações restauradas. Reinicie para terminar.
+Restored 1 optimization to original. Restart to fully apply.	1 optimización restaurada. Reinicia para terminar.	1 otimização restaurada. Reinicie para terminar.
 Enter at least one host, e.g. 1.1.1.1	Escribe al menos un servidor, p. ej. 1.1.1.1	Digite pelo menos um servidor, ex.: 1.1.1.1
 Pinging {1} (10 packets each)...	Haciendo ping a {1} (10 paquetes cada uno)...	Fazendo ping em {1} (10 pacotes cada)...
 Benchmarking DNS servers...	Midiendo servidores DNS...	Medindo servidores DNS...
@@ -7603,7 +8189,7 @@ Version {1} is ready to install.	La versión {1} está lista para instalar.	A ve
 Updates are checked when the app opens.	Se buscan actualizaciones al abrir la app.	As atualizações são verificadas quando o app abre.
 Stop the tour	Parar la visita	Parar o tour
 Welcome to {1}	Te damos la bienvenida a {1}	Boas-vindas ao {1}
-Press Set up my PC for the recommended tweaks. It asks first, and every change can be undone. Want every page and setting? Pick All pages at the bottom right.	Pulsa Preparar mi PC para los ajustes recomendados. Pregunta antes, y todo se puede deshacer. ¿Quieres todas las páginas? Elige Todas las páginas abajo a la derecha.	Aperte Preparar meu PC para os ajustes recomendados. Ele pergunta antes, e tudo pode ser desfeito. Quer todas as páginas? Escolha Todas as páginas embaixo à direita.
+Press Optimize Now for the recommended tweaks. It asks first, and every change can be undone. Want every page and setting? Pick All pages at the bottom right.	Pulsa Optimizar ahora para los ajustes recomendados. Pregunta antes, y todo se puede deshacer. ¿Quieres todas las páginas? Elige Todas las páginas abajo a la derecha.	Aperte Otimizar agora para os ajustes recomendados. Ele pergunta antes, e tudo pode ser desfeito. Quer todas as páginas? Escolha Todas as páginas embaixo à direita.
 Show me all pages	Ver todas las páginas	Ver todas as páginas
 Press Optimize Now on the Dashboard for the safe, recommended tweaks; every change can be undone. The tour shows you the main pages in a minute.	Pulsa Optimizar ahora en el Panel para los ajustes seguros y recomendados; todo se puede deshacer. La visita te enseña las páginas principales en un minuto.	Aperte Otimizar agora no Painel para os ajustes seguros e recomendados; tudo pode ser desfeito. O tour mostra as páginas principais em um minuto.
 Show me around	Enséñame la app	Me mostre o app
@@ -7895,9 +8481,8 @@ Plugged in.	Enchufado.	Na tomada.
 Windows reports this drive as {1}. Back up your files.	Windows dice que este disco está {1}. Haz una copia de tus archivos.	O Windows diz que este disco está {1}. Faça backup dos seus arquivos.
 Windows on a spinning hard disk makes everything slow. An SSD is the best upgrade you can buy.	Windows en un disco duro mecánico hace lento todo. Un SSD es la mejor mejora que puedes comprar.	O Windows em um HD deixa tudo lento. Um SSD é o melhor upgrade que você pode comprar.
 {1}% of base {2} GHz	{1}% de la base de {2} GHz	{1}% da base de {2} GHz
-down  {2}  up {1} Mbps	bajada  {2}  subida {1} Mbps	download  {2}  upload {1} Mbps
+Download above, upload {1} Mbps	Arriba la bajada, subida {1} Mbps	Acima o download, upload {1} Mbps
 avg {1} ms over the last {2} pings	media {1} ms en los últimos {2} pings	média {1} ms nos últimos {2} pings
-RAM + page file promised to apps	RAM + paginación prometida a las apps	RAM + paginação prometida aos apps
 Available on NVIDIA GPUs	Disponible en gráficas NVIDIA	Disponível em placas NVIDIA
 of {1} GB dedicated	de {1} GB dedicados	de {1} GB dedicados
 dedicated in use	dedicada en uso	dedicada em uso
@@ -7906,7 +8491,8 @@ Released {1} days ago. Update it for game fixes and performance (button below).	
 Windows Update: could not check	Windows Update: no se pudo comprobar	Windows Update: não foi possível verificar
 Windows Update: up to date	Windows Update: al día	Windows Update: em dia
 Updates are waiting for a restart to finish installing.	Hay actualizaciones esperando un reinicio para terminar.	Há atualizações esperando reiniciar para terminar.
-Last update installed {1} day(s) ago	Última actualización hace {1} día(s)	Última atualização há {1} dia(s)
+Last update installed {1} days ago	Última actualización hace {1} días	Última atualização há {1} dias
+Last update installed 1 day ago	Última actualización hace 1 día	Última atualização há 1 dia
 Windows has not installed updates in a while.	Windows no instala actualizaciones desde hace tiempo.	O Windows não instala atualizações há um tempo.
 All devices are working	Todos los dispositivos funcionan	Todos os dispositivos funcionam
 No missing or broken drivers in Device Manager.	No faltan controladores ni hay rotos en el Administrador de dispositivos.	Nenhum driver faltando ou quebrado no Gerenciador de Dispositivos.
@@ -8213,7 +8799,8 @@ Add a save folder by hand...	Añadir una carpeta de partidas...	Adicionar uma pa
 Enter a new key. If you cancel, your current key stays active.	Escribe una clave nueva. Si cancelas, la actual sigue activa.	Digite uma chave nova. Se cancelar, a atual continua ativa.
 Move section up	Subir la sección	Mover a seção para cima
 Still running here. Click the icon to open it, right-click > Quit to close it.	Sigue abierto aquí. Haz clic en el icono para abrirlo; clic derecho > Salir para cerrarlo.	Continua aberto aqui. Clique no ícone para abrir; clique direito > Sair para fechar.
-A restore point was created {1} minute(s) ago.	Se creó un punto de restauración hace {1} minuto(s).	Um ponto de restauração foi criado há {1} minuto(s).
+A restore point was created {1} minutes ago.	Se creó un punto de restauración hace {1} minutos.	Um ponto de restauração foi criado há {1} minutos.
+A restore point was created 1 minute ago.	Se creó un punto de restauración hace 1 minuto.	Um ponto de restauração foi criado há 1 minuto.
 Hype Tweaks will create a System Restore point first.	Hype Tweaks crea antes un punto de restauración.	O Hype Tweaks cria antes um ponto de restauração.
 Creating restore point (this can take a minute)...	Creando punto de restauración (puede tardar un minuto)...	Criando ponto de restauração (pode levar um minuto)...
   On Windows 11, also turn on "Global timer resolution" below so games get it too.	  En Windows 11, activa también abajo "Resolución global del temporizador" para que valga en los juegos.	  No Windows 11, ligue também abaixo a "Resolução global do timer" para valer nos jogos.
@@ -8225,7 +8812,8 @@ was {1} s on {2}	fue {1} s el {2}	foi {1} s em {2}
 no speed test yet	sin prueba de velocidad	sem teste de velocidade
 Optimized with Hype Tweaks	Optimizado con Hype Tweaks	Otimizado com Hype Tweaks
 {1} of {2} tweaks on	{1} de {2} ajustes activos	{1} de {2} ajustes ligados
-played in {1} game(s)	jugado en {1} juego(s)	jogado em {1} jogo(s)
+played in 1 game	jugado en 1 juego	jogado em 1 jogo
+played in {1} games	jugado en {1} juegos	jogado em {1} jogos
 no games tracked yet	aún sin juegos	nenhum jogo ainda
 {1} x {2} is not available on this screen	{1} x {2} no está disponible en esta pantalla	{1} x {2} não está disponível nesta tela
 Hold Ctrl, Alt or Shift with the key (or use an F key), so normal typing never sets it off.	Mantén Ctrl, Alt o Mayús con la tecla (o usa una tecla F), para que no salte al escribir.	Segure Ctrl, Alt ou Shift com a tecla (ou use uma tecla F), para não disparar ao digitar.
@@ -8262,7 +8850,6 @@ Recording keys and clicks. {1} stops it.	Grabando teclas y clics. {1} lo para.	G
 Nothing was recorded.	No se grabó nada.	Nada foi gravado.
 You have not played it with Hype Tweaks running yet.	Aún no lo has jugado con Hype Tweaks abierto.	Você ainda não jogou com o Hype Tweaks aberto.
 PC on for	PC encendido	PC ligado há
-of the tweaks are on	de los ajustes activados	dos ajustes ligados
 Open Spotify to see the song	Abre Spotify para ver la canción	Abra o Spotify para ver a música
 Your Game Hub has no games	Tu centro de juegos no tiene juegos	Sua central não tem jogos
 Live CPU, GPU, RAM and ping, your optimization score, health checks, and Optimize Now: the safe, recommended tweaks in one click. Restore points, revert everything, export and import your setup.	CPU, gráfica, RAM y ping en directo, tu puntuación, revisión de salud y Optimizar ahora: los ajustes seguros en un clic. Puntos de restauración, revertir todo, exportar e importar.	CPU, placa, RAM e ping ao vivo, sua pontuação, verificação de saúde e Otimizar agora: os ajustes seguros em um clique. Pontos de restauração, reverter tudo, exportar e importar.
@@ -8287,7 +8874,7 @@ Windows services you can safely switch off if you do not use them.	Servicios de 
 All your games and launchers in one place: play, playtime, news and updates, verify files, screenshots and clips, Auto Game Mode and stretched res per game.	Todos tus juegos y lanzadores en un sitio: jugar, tiempo, novedades, verificar archivos, capturas y clips, modo de juego y resolución estirada por juego.	Todos os seus jogos e launchers em um lugar: jogar, tempo, novidades, verificar arquivos, capturas e clipes, modo de jogo e resolução esticada por jogo.
 An FPS overlay that works in your games, a before and after test for your tweaks, and what made your last game lag.	FPS en pantalla en tus juegos, una prueba de antes y después, y qué causó lag en tu último juego.	FPS na tela nos seus jogos, um teste de antes e depois, e o que causou lag no último jogo.
 Play, pause, skip, shuffle, repeat, seek and set Spotify's volume without leaving the app.	Reproduce, pausa, salta, mezcla, repite y ajusta el volumen de Spotify sin salir de la app.	Toque, pause, pule, embaralhe, repita e ajuste o volume do Spotify sem sair do app.
-Frees disk space safely: temp files, caches and leftovers, with the size of each shown first.	Libera espacio sin riesgo: temporales, cachés y restos, con el tamaño de cada uno antes.	Libera espaço com segurança: temporários, caches e restos, com o tamanho de cada um antes.
+Frees disk space safely: temp files, caches and leftovers, with the size of each shown first. Also deletes files that are stuck because a program has them open.	Libera espacio sin riesgo: temporales, cachés y restos, con el tamaño de cada uno antes. También borra archivos bloqueados por un programa.	Libera espaço com segurança: temporários, caches e restos, com o tamanho de cada um antes. Também apaga arquivos presos por um programa.
 One-click repairs for common Windows problems (network, sound, search, Bluetooth, Windows files).	Reparaciones de un clic para problemas comunes de Windows (red, sonido, búsqueda, Bluetooth, archivos).	Reparos de um clique para problemas comuns do Windows (rede, som, busca, Bluetooth, arquivos).
 A fast task manager: see what uses CPU and RAM, end it or change its priority.	Un administrador de tareas rápido: mira qué usa CPU y RAM, ciérralo o cambia su prioridad.	Um gerenciador de tarefas rápido: veja o que usa CPU e RAM, encerre ou mude a prioridade.
 Update your programs and uninstall the ones you do not need, through winget.	Actualiza tus programas y desinstala los que no necesites, con winget.	Atualize seus programas e desinstale os que não precisa, com o winget.
@@ -8296,7 +8883,7 @@ Games you add always start with higher CPU priority.	Los juegos que añadas inic
 Remove preinstalled Windows apps you never use, in one go.	Quita de una vez las apps preinstaladas de Windows que no usas.	Remova de uma vez os apps pré-instalados do Windows que não usa.
 Benchmark before and after tweaking to see what really changed, and share a report card.	Prueba antes y después para ver qué cambió de verdad, y comparte tu tarjeta.	Teste antes e depois para ver o que mudou de verdade, e compartilhe seu cartão.
 A quick check of what keeps your PC safe, and what anti-cheat games need.	Un vistazo a lo que protege tu PC y a lo que piden los juegos con antitrampas.	Uma olhada no que protege seu PC e no que os jogos com anti-cheat pedem.
-Every change Hype Tweaks made, newest first. Undo any of them here.	Todos los cambios de Hype Tweaks, los nuevos primero. Deshaz cualquiera aquí.	Todas as mudanças do Hype Tweaks, as novas primeiro. Desfaça qualquer uma aqui.
+Every change Hype Tweaks made, newest first, with Undo for the tweaks that are still on.	Todos los cambios de Hype Tweaks, los nuevos primero, con Deshacer en los ajustes que siguen activos.	Todas as mudanças do Hype Tweaks, as novas primeiro, com Desfazer nos ajustes que continuam ligados.
 The serial numbers and IDs of every part (read-only).	Los números de serie e ID de cada pieza (solo lectura).	Os números de série e IDs de cada peça (só leitura).
 Rename your processor, graphics cards, drives, PC maker and model as Windows shows them.	Cambia el nombre de tu procesador, gráficas, discos, marca y modelo tal como los muestra Windows.	Mude o nome do processador, placas, discos, marca e modelo como o Windows mostra.
 Removes programs completely: runs their uninstaller, then finds and deletes the files and registry entries they leave behind.	Quita programas del todo: usa su desinstalador y luego borra los archivos y entradas que dejan.	Remove programas por completo: usa o desinstalador e depois apaga os arquivos e entradas que sobram.
@@ -8357,19 +8944,23 @@ mostly {1}	sobre todo {1}	principalmente {1}
 graphics card {1}	gráfica {1}	placa {1}
 CPU {1}, graphics card {2}	CPU {1}, gráfica {2}	CPU {1}, placa {2}
 Display refresh rate: {1} Hz	Frecuencia de la pantalla: {1} Hz	Taxa da tela: {1} Hz
-RAM speed: {1} MT/s ({2} stick(s))	Velocidad de la RAM: {1} MT/s ({2} módulo(s))	Velocidade da RAM: {1} MT/s ({2} pente(s))
+RAM speed: {1} MT/s ({2} sticks)	Velocidad de la RAM: {1} MT/s ({2} módulos)	Velocidade da RAM: {1} MT/s ({2} pentes)
+RAM speed: {1} MT/s (1 stick)	Velocidad de la RAM: {1} MT/s (1 módulo)	Velocidade da RAM: {1} MT/s (1 pente)
 Connection: Wi-Fi	Conexión: Wi-Fi	Conexão: Wi-Fi
 Connection: Ethernet	Conexión: Ethernet	Conexão: Ethernet
 Power plan: {1}	Plan de energía: {1}	Plano de energia: {1}
 Background recording (Game DVR)	Grabación de fondo (Game DVR)	Gravação em segundo plano (Game DVR)
 Restart pending	Reinicio pendiente	Reinício pendente
-Uptime: {1} day(s)	Encendido: {1} día(s)	Ligado: {1} dia(s)
+Uptime: {1} days	Encendido: {1} días	Ligado: {1} dias
+Uptime: 1 day	Encendido: 1 día	Ligado: 1 dia
 Startup apps: {1}	Apps de inicio: {1}	Apps de inicialização: {1}
 Windows drive: {1}	Disco de Windows: {1}	Disco do Windows: {1}
 read {1}  write {2} MB/s	lectura {1}  escritura {2} MB/s	leitura {1}  gravação {2} MB/s
-Windows Update: {1} update(s) available	Windows Update: {1} actualización(es)	Windows Update: {1} atualização(ões)
+Windows Update: {1} updates available	Windows Update: {1} actualizaciones	Windows Update: {1} atualizações
+Windows Update: 1 update available	Windows Update: 1 actualización	Windows Update: 1 atualização
 No updates waiting.	No hay actualizaciones pendientes.	Nenhuma atualização pendente.
-{1} device(s) have driver problems	{1} dispositivo(s) con problemas	{1} dispositivo(s) com problema
+{1} devices have driver problems	{1} dispositivos con problemas	{1} dispositivos com problema
+1 device has driver problems	1 dispositivo con problemas	1 dispositivo com problema
 Driver date unknown.	Fecha del controlador desconocida.	Data do driver desconhecida.
 Processor	Procesador	Processador
 Healthy.	Sano.	Saudável.
@@ -8377,7 +8968,8 @@ Healthy.	Sano.	Saudável.
 {1} cores / {2} threads	{1} núcleos / {2} hilos	{1} núcleos / {2} threads
 Computer name	Nombre del equipo	Nome do computador
 Can do {1} Hz	Llega a {1} Hz	Chega a {1} Hz
-Applied {1} optimization(s).	{1} optimización(es) aplicadas.	{1} otimização(ões) aplicadas.
+Applied {1} optimizations.	{1} optimizaciones aplicadas.	{1} otimizações aplicadas.
+Applied 1 optimization.	1 optimización aplicada.	1 otimização aplicada.
 Enabled: {1}	Activado: {1}	Ligado: {1}
 Restored original setting: {1}	Ajuste original restaurado: {1}	Opção original restaurada: {1}
 Nothing here needs fixing.	Aquí no hay nada que arreglar.	Nada aqui precisa de correção.
@@ -8416,6 +9008,705 @@ Random	Al azar	Aleatório
 Scans the C: drive for file system errors while Windows runs. It only reports; nothing is changed.	Busca errores en el disco C: mientras Windows funciona. Solo informa; no cambia nada.	Procura erros no disco C: enquanto o Windows roda. Só informa; nada é mudado.
 Resets Winsock and TCP/IP to Windows defaults. Fixes "no internet" that Renew IP does not fix, often after a VPN or proxy app. Restart the PC after.	Devuelve Winsock y TCP/IP a lo normal de Windows. Arregla el "sin internet" que Renovar IP no arregla, a menudo tras una VPN o proxy. Reinicia el PC después.	Volta Winsock e TCP/IP ao padrão do Windows. Corrige o "sem internet" que Renovar IP não corrige, muitas vezes depois de VPN ou proxy. Reinicie o PC depois.
 Turn the PC off or put it to sleep in 30, 60 or 120 minutes, keep it awake, get break reminders, a play time goal and a weekly recap, and hear when Epic, Steam or GOG gives away a game.	Apaga o suspende el PC en 30, 60 o 120 minutos, mantenlo despierto, recibe avisos de descanso, un objetivo de tiempo y un resumen semanal, y entérate cuando Epic, Steam o GOG regalan un juego.	Desligue ou suspenda o PC em 30, 60 ou 120 minutos, mantenha-o acordado, receba lembretes de pausa, uma meta de tempo e um resumo semanal, e saiba quando a Epic, a Steam ou a GOG dá um jogo.
+Tips	Consejos	Dicas
+Short tips for more FPS, less delay and an easier PC. Star the ones you want to keep.	Consejos cortos para más FPS, menos retraso y un PC más cómodo. Marca con estrella los que quieras guardar.	Dicas curtas para mais FPS, menos atraso e um PC mais fácil. Marque com estrela as que quiser guardar.
+For your PC	Para tu PC	Para o seu PC
+Search tips	Buscar consejos	Buscar dicas
+No tips found. Try another word, or pick All.	No hay consejos. Prueba otra palabra o elige Todos.	Nenhuma dica encontrada. Tente outra palavra ou escolha Todas.
+No starred tips yet. Click the star next to a tip to keep it here.	Aún no hay consejos con estrella. Haz clic en la estrella junto a un consejo para guardarlo aquí.	Ainda não há dicas com estrela. Clique na estrela ao lado de uma dica para guardá-la aqui.
+All	Todos	Todas
+Starred	Con estrella	Com estrela
+Input delay	Retraso de entrada	Atraso de entrada
+Sound	Sonido	Som
+Windows shortcuts	Atajos de Windows	Atalhos do Windows
+Upgrades	Mejoras	Upgrades
+Tip of the day	Consejo del día	Dica do dia
+TIP OF THE DAY	CONSEJO DEL DÍA	DICA DO DIA
+Next tip	Otro consejo	Outra dica
+All tips	Todos los consejos	Todas as dicas
+Hide the tip of the day	Ocultar el consejo del día	Ocultar a dica do dia
+Tip of the day hidden. Customize on the Dashboard brings it back.	Consejo del día oculto. Personalizar, en el Panel, lo trae de vuelta.	Dica do dia oculta. Personalizar, no Painel, traz de volta.
+Star this tip	Marcar con estrella	Marcar com estrela
+Remove the star	Quitar la estrella	Tirar a estrela
+Short tips on FPS, input delay, network, display, sound, Windows shortcuts and upgrades, and what stands out on your own PC.	Consejos cortos sobre FPS, retraso, red, pantalla, sonido, atajos de Windows y mejoras, y lo que llama la atención en tu propio PC.	Dicas curtas sobre FPS, atraso, rede, tela, som, atalhos do Windows e upgrades, e o que chama atenção no seu próprio PC.
+Your memory runs at {1} MT/s but is rated for {2}	Tu memoria va a {1} MT/s pero admite {2}	Sua memória roda a {1} MT/s, mas suporta {2}
+XMP or EXPO looks off. Turn it on in the BIOS to get the speed you paid for. If the PC gets unstable after that, turn it off again.	Parece que XMP o EXPO está apagado. Actívalo en la BIOS para tener la velocidad que pagaste. Si el PC se vuelve inestable, apágalo otra vez.	XMP ou EXPO parece desligado. Ligue na BIOS para ter a velocidade pela qual você pagou. Se o PC ficar instável depois disso, desligue de novo.
+Your PC has one memory stick	Tu PC tiene un solo módulo de memoria	Seu PC tem só um pente de memória
+A second, equal one lets the processor read both at once. That helps most in games where the processor is the limit, and with built-in graphics. First check that there is a free slot.	Con un segundo igual, el procesador lee los dos a la vez. Ayuda más en juegos donde limita el procesador y con gráficos integrados. Primero mira si hay una ranura libre.	Com um segundo igual, o processador lê os dois ao mesmo tempo. Ajuda mais em jogos limitados pelo processador e com vídeo integrado. Primeiro veja se há um slot livre.
+Your PC has {1} GB of memory	Tu PC tiene {1} GB de memoria	Seu PC tem {1} GB de memória
+Many new games ask for 16 GB. Until you add more, close the browser and other programs before you play.	Muchos juegos nuevos piden 16 GB. Hasta que añadas más, cierra el navegador y otros programas antes de jugar.	Muitos jogos novos pedem 16 GB. Até colocar mais, feche o navegador e outros programas antes de jogar.
+Your monitor {1} runs at {2} Hz but can do {3}	Tu monitor {1} va a {2} Hz pero puede con {3}	Seu monitor {1} roda a {2} Hz, mas aguenta {3}
+Pick the higher one in Windows under Settings > System > Display > Advanced display.	Elige la más alta en Windows, en Configuración > Sistema > Pantalla > Pantalla avanzada.	Escolha a maior no Windows, em Configurações > Sistema > Tela > Tela avançada.
+Your monitor looks plugged into the motherboard	Tu monitor parece conectado a la placa base	Seu monitor parece ligado na placa-mãe
+It gets its picture from the built-in graphics, not from your {1}. Turn the PC off and move the cable to a port on the graphics card, lower on the back.	Recibe la imagen de los gráficos integrados, no de tu {1}. Apaga el PC y pasa el cable a un puerto de la tarjeta gráfica, más abajo en la parte trasera.	A imagem vem do vídeo integrado, não da sua {1}. Desligue o PC e passe o cabo para uma porta da placa de vídeo, mais abaixo na traseira.
+You are on Wi-Fi	Estás en Wi-Fi	Você está no Wi-Fi
+No cable possible? Use the 5 GHz or 6 GHz network of your router, sit close to it, and turn on the Wi-Fi tweaks on the Network page.	¿No puedes usar cable? Usa la red de 5 GHz o 6 GHz de tu router, ponte cerca y activa los ajustes de Wi-Fi en la página Red.	Não dá para usar cabo? Use a rede de 5 GHz ou 6 GHz do roteador, fique perto dele e ligue os ajustes de Wi-Fi na página Rede.
+Your network cable only runs at {1} Mbps	Tu cable de red solo va a {1} Mbps	Seu cabo de rede só roda a {1} Mbps
+Most PCs and routers can do 1,000. An old or damaged cable is the usual reason, sometimes the adapter or router port. Try another cable first.	Casi todos los PC y routers llegan a 1.000. Lo normal es un cable viejo o dañado, a veces el adaptador o el puerto del router. Prueba primero otro cable.	A maioria dos PCs e roteadores chega a 1.000. O motivo comum é um cabo velho ou danificado, às vezes o adaptador ou a porta do roteador. Tente outro cabo primeiro.
+Your laptop runs without the charger	Tu portátil está sin el cargador	Seu notebook está sem o carregador
+Laptops slow down on battery. If you cannot plug in, cap the FPS at 60 or lower and dim the screen to play longer.	Los portátiles van más lentos con batería. Si no puedes enchufarlo, limita los FPS a 60 o menos y baja el brillo para jugar más tiempo.	Notebooks ficam mais lentos na bateria. Se não puder ligar na tomada, limite o FPS a 60 ou menos e diminua o brilho para jogar mais tempo.
+Drive {1} has only {2} GB free	Al disco {1} le quedan solo {2} GB libres	O disco {1} tem só {2} GB livres
+Game updates need room to unpack and can fail on a full drive. Clear junk, or move a game to another drive.	Las actualizaciones de juegos necesitan espacio para descomprimir y pueden fallar con el disco lleno. Borra basura o mueve un juego a otro disco.	Atualizações de jogos precisam de espaço para descompactar e podem falhar com o disco cheio. Limpe o lixo ou mova um jogo para outro disco.
+Turn shadows down first	Baja primero las sombras	Diminua as sombras primeiro
+Shadows, fog and reflections usually cost the most FPS. Lower those before you touch the rest: you often hardly see the difference.	Las sombras, la niebla y los reflejos suelen costar más FPS. Bájalos antes que el resto: a menudo casi no se nota.	Sombras, névoa e reflexos costumam custar mais FPS. Diminua isso antes do resto: muitas vezes quase não se nota.
+Textures need video memory, not speed	Las texturas piden memoria de vídeo, no velocidad	Texturas pedem memória de vídeo, não velocidade
+Texture quality barely changes your FPS until the memory of the graphics card is full. Then the game stutters. If that happens, go one step lower.	La calidad de texturas casi no cambia los FPS hasta que se llena la memoria de la tarjeta gráfica. Entonces el juego da tirones. Si pasa, baja un nivel.	A qualidade das texturas quase não muda o FPS até a memória da placa de vídeo encher. Aí o jogo trava. Se acontecer, desça um nível.
+Find out what holds you back	Descubre qué te limita	Descubra o que está limitando
+Lower the resolution in a game. If the FPS go up a lot, the graphics card was the limit. If they hardly move, it is the processor or the game itself.	Baja la resolución en un juego. Si los FPS suben mucho, el límite era la tarjeta gráfica. Si casi no cambian, es el procesador o el propio juego.	Diminua a resolução em um jogo. Se o FPS subir muito, o limite era a placa de vídeo. Se quase não mudar, é o processador ou o próprio jogo.
+Use upscaling before a lower resolution	Usa el escalado antes que una resolución menor	Use upscaling antes de baixar a resolução
+DLSS, FSR and XeSS draw fewer pixels and rebuild the picture. Start with Quality. It usually looks better than playing at a lower resolution. It helps little when the processor is the limit.	DLSS, FSR y XeSS dibujan menos píxeles y reconstruyen la imagen. Empieza con Calidad. Suele verse mejor que jugar a menor resolución. Ayuda poco si el límite es el procesador.	DLSS, FSR e XeSS desenham menos pixels e reconstroem a imagem. Comece com Qualidade. Costuma ficar melhor do que jogar em resolução menor. Ajuda pouco se o limite for o processador.
+Frame generation is for story games	La generación de fotogramas es para juegos de historia	Geração de quadros é para jogos de história
+It makes motion look smoother, but your clicks do not get faster. It works best when you already have about 60 FPS. Leave it off in competitive shooters.	Hace que el movimiento se vea más fluido, pero tus clics no van más rápido. Funciona mejor si ya tienes unos 60 FPS. Déjala apagada en shooters competitivos.	Deixa o movimento mais suave, mas seus cliques não ficam mais rápidos. Funciona melhor quando você já tem uns 60 FPS. Deixe desligada em shooters competitivos.
+Look at the 1% lows, not only the average	Mira el 1% más bajo, no solo la media	Olhe o 1% mais baixo, não só a média
+The 1% low is how the game runs in its worst moments. That is what you feel as stutter, even when the average looks great.	El 1% más bajo muestra cómo va el juego en sus peores momentos. Eso es lo que notas como tirones, aunque la media sea muy buena.	O 1% mais baixo mostra como o jogo roda nos piores momentos. É isso que você sente como travadas, mesmo com uma média ótima.
+Let the game build its shaders	Deja que el juego prepare sus shaders	Deixe o jogo preparar os shaders
+After an update or a new graphics driver, many games prepare their shaders again. Wait in the menu until that is done, or the first matches will stutter.	Tras una actualización o un driver gráfico nuevo, muchos juegos preparan sus shaders otra vez. Espera en el menú hasta que acabe o las primeras partidas irán a tirones.	Depois de uma atualização ou um driver de vídeo novo, muitos jogos preparam os shaders de novo. Espere no menu até terminar, ou as primeiras partidas vão travar.
+Hot parts slow down	El calor frena tu PC	Peças quentes ficam lentas
+When a processor or graphics card reaches its heat limit, it lowers its own speed. If the FPS drop after a while of playing, check the temperatures.	Cuando un procesador o una tarjeta gráfica llega a su límite de calor, baja su velocidad. Si los FPS caen tras un rato jugando, mira las temperaturas.	Quando o processador ou a placa de vídeo chega ao limite de calor, reduz a própria velocidade. Se o FPS cair depois de um tempo jogando, veja as temperaturas.
+Close videos and streams you do not watch	Cierra los vídeos y directos que no ves	Feche vídeos e lives que você não vê
+Browser tabs that play video use the graphics card and memory while you play. Task Manager shows which programs use the most.	Las pestañas del navegador con vídeo usan la tarjeta gráfica y memoria mientras juegas. El administrador de tareas muestra qué programas usan más.	Abas do navegador com vídeo usam a placa de vídeo e memória enquanto você joga. O gerenciador de tarefas mostra quais programas usam mais.
+Turn on NVIDIA Reflex in the game	Activa NVIDIA Reflex en el juego	Ligue o NVIDIA Reflex no jogo
+Games with Reflex have it in their video settings. It stops frames from waiting in line for the graphics card. It helps most when the graphics card is working at its limit.	Los juegos con Reflex lo tienen en los ajustes de vídeo. Evita que los fotogramas hagan cola para la tarjeta gráfica. Ayuda más cuando la tarjeta está al límite.	Jogos com Reflex têm a opção nas configurações de vídeo. Ele evita que os quadros fiquem na fila da placa de vídeo. Ajuda mais quando a placa está no limite.
+Cap your FPS just below the refresh rate	Limita los FPS justo bajo la tasa de refresco	Limite o FPS logo abaixo da taxa de atualização
+With G-SYNC or FreeSync on, set the FPS limit about 3 below your refresh rate, like 141 on a 144 Hz monitor. You get hardly any tearing and avoid the delay of normal V-Sync.	Con G-SYNC o FreeSync activado, pon el límite de FPS unos 3 por debajo de tu tasa de refresco, por ejemplo 141 en un monitor de 144 Hz. Casi sin cortes en la imagen y sin el retraso del V-Sync normal.	Com G-SYNC ou FreeSync ligado, coloque o limite de FPS uns 3 abaixo da taxa de atualização, como 141 em um monitor de 144 Hz. Quase sem cortes na imagem e sem o atraso do V-Sync comum.
+A steady FPS cap can feel faster	Un límite de FPS estable puede sentirse más rápido	Um limite de FPS estável pode parecer mais rápido
+In a game without Reflex or Anti-Lag, a graphics card at 100% makes frames wait in line. A cap your PC always reaches can feel better than a higher FPS that jumps around.	En un juego sin Reflex ni Anti-Lag, una tarjeta gráfica al 100% hace que los fotogramas hagan cola. Un límite que tu PC siempre alcanza puede sentirse mejor que más FPS que suben y bajan.	Em um jogo sem Reflex ou Anti-Lag, uma placa de vídeo em 100% faz os quadros esperarem na fila. Um limite que o PC sempre alcança pode ser melhor do que um FPS maior que fica variando.
+1000 Hz is enough for most mice	1000 Hz bastan para casi todos los ratones	1000 Hz bastam para quase todo mouse
+At 1000 Hz the mouse reports every millisecond, at 125 Hz only every 8. Rates like 4000 or 8000 Hz use more processor time. Go back to 1000 if a game stutters when you move the mouse.	A 1000 Hz el ratón informa cada milisegundo, a 125 Hz solo cada 8. Tasas como 4000 u 8000 Hz usan más procesador. Vuelve a 1000 si un juego da tirones al mover el ratón.	Em 1000 Hz o mouse informa a cada milissegundo, em 125 Hz só a cada 8. Taxas como 4000 ou 8000 Hz usam mais processador. Volte para 1000 se um jogo travar ao mover o mouse.
+Put the wireless receiver close to the mouse	Pon el receptor inalámbrico cerca del ratón	Deixe o receptor sem fio perto do mouse
+USB 3 ports and drives can disturb the 2.4 GHz signal of a mouse or headset. If yours skips, use the extension cable from the box to bring the receiver closer.	Los puertos y discos USB 3 pueden interferir con la señal de 2,4 GHz de un ratón o auricular. Si el tuyo falla, usa el cable alargador de la caja para acercar el receptor.	Portas e discos USB 3 podem atrapalhar o sinal de 2,4 GHz de um mouse ou headset. Se o seu falhar, use o cabo extensor da caixa para aproximar o receptor.
+Turn off mouse acceleration	Apaga la aceleración del ratón	Desligue a aceleração do mouse
+Windows calls it Enhance pointer precision. With it off, the same hand movement always moves the same distance. Many shooters read the mouse directly and ignore it anyway.	Windows la llama Mejorar la precisión del puntero. Sin ella, el mismo movimiento de la mano siempre recorre la misma distancia. Muchos shooters leen el ratón directamente y la ignoran.	O Windows chama de Aumentar a precisão do ponteiro. Sem ela, o mesmo movimento da mão sempre anda a mesma distância. Muitos shooters leem o mouse direto e a ignoram.
+Playing on a TV? Turn on its game mode	¿Juegas en una TV? Activa su modo juego	Joga na TV? Ligue o modo jogo dela
+Outside game mode, most TVs work on the picture first, and that adds delay you can feel. Game mode skips most of it.	Fuera del modo juego, casi todas las TV procesan primero la imagen y eso añade un retraso que se nota. El modo juego se salta la mayor parte.	Fora do modo jogo, a maioria das TVs processa a imagem antes, e isso cria um atraso que se sente. O modo jogo pula a maior parte.
+A cable beats Wi-Fi	Un cable gana al Wi-Fi	Um cabo ganha do Wi-Fi
+Wi-Fi shares the air with your neighbors and every other device, so your ping jumps. If you play online a lot, a network cable is the best fix.	El Wi-Fi comparte el aire con tus vecinos y con los demás aparatos, y por eso el ping salta. Si juegas mucho en línea, un cable de red es la mejor solución.	O Wi-Fi divide o ar com os vizinhos e os outros aparelhos, por isso o ping pula. Se você joga muito online, um cabo de rede é a melhor solução.
+Use the 5 GHz or 6 GHz Wi-Fi	Usa el Wi-Fi de 5 GHz o 6 GHz	Use o Wi-Fi de 5 GHz ou 6 GHz
+It is faster and less crowded than 2.4 GHz, but it does not reach as far. In the same room as the router it is almost always the better choice.	Es más rápido y está menos saturado que el de 2,4 GHz, pero llega menos lejos. En la misma habitación que el router casi siempre es la mejor opción.	É mais rápido e menos congestionado que o de 2,4 GHz, mas alcança menos. No mesmo cômodo do roteador, quase sempre é a melhor escolha.
+Ping jumps when someone downloads?	¿El ping sube cuando alguien descarga?	O ping sobe quando alguém baixa algo?
+Your line is full and game data waits in the queue. Look for QoS or SQM (Smart Queue) in your router and set its limit to about 90% of your real speed.	Tu línea está llena y los datos del juego hacen cola. Busca QoS o SQM (Smart Queue) en tu router y pon su límite en un 90% de tu velocidad real.	Sua conexão está cheia e os dados do jogo esperam na fila. Procure QoS ou SQM (Smart Queue) no roteador e coloque o limite em uns 90% da sua velocidade real.
+A new DNS does not lower your ping in a match	Un DNS nuevo no baja tu ping en la partida	Um DNS novo não diminui seu ping na partida
+DNS only looks up addresses. A faster one can make websites and logins start quicker, but once you are connected to a game server it does nothing.	El DNS solo busca direcciones. Uno más rápido puede acelerar webs e inicios de sesión, pero cuando ya estás conectado al servidor del juego no hace nada.	O DNS só procura endereços. Um mais rápido pode acelerar sites e logins, mas depois de conectado ao servidor do jogo ele não faz nada.
+Pick the closest server region	Elige la región de servidor más cercana	Escolha a região de servidor mais próxima
+Distance is the part of your ping that no setting can remove. Check the region in the game, some choose a far one when you play with friends.	La distancia es la parte del ping que ningún ajuste puede quitar. Mira la región en el juego: algunos eligen una lejana cuando juegas con amigos.	A distância é a parte do ping que nenhum ajuste remove. Veja a região no jogo: alguns escolhem uma distante quando você joga com amigos.
+Jumping back is often lost data	Volver atrás suele ser pérdida de datos	Voltar para trás costuma ser perda de dados
+When your character snaps back but the ping looks fine, some data does not arrive. Test with a cable first. If it stays, your provider or the game server may be the reason.	Si tu personaje vuelve atrás de golpe pero el ping se ve bien, hay datos que no llegan. Prueba primero con cable. Si sigue, puede ser tu proveedor o el servidor del juego.	Quando o personagem volta de repente mas o ping parece bom, alguns dados não chegam. Teste primeiro com cabo. Se continuar, pode ser o provedor ou o servidor do jogo.
+A faster plan does not mean lower ping	Más megas no significa menos ping	Um plano mais rápido não significa menos ping
+Online games send very little data. More speed helps with downloads and when several people share the line, but not with the ping itself.	Los juegos en línea envían muy pocos datos. Más velocidad ayuda en descargas y cuando varias personas comparten la línea, pero no con el ping en sí.	Jogos online enviam muito poucos dados. Mais velocidade ajuda em downloads e quando várias pessoas dividem a conexão, mas não no ping em si.
+Check the refresh rate after every change	Mira la tasa de refresco tras cada cambio	Confira a taxa de atualização após cada mudança
+Windows can go back to 60 Hz with a new monitor, cable or driver. Look under Settings > System > Display > Advanced display.	Windows puede volver a 60 Hz con un monitor, cable o driver nuevo. Míralo en Configuración > Sistema > Pantalla > Pantalla avanzada.	O Windows pode voltar para 60 Hz com um monitor, cabo ou driver novo. Veja em Configurações > Sistema > Tela > Tela avançada.
+High refresh rate missing? Check the cable	¿Falta la tasa de refresco alta? Mira el cable	Falta a taxa alta? Confira o cabo
+Old HDMI ports and cables cannot carry a high resolution and a high refresh rate together. Try DisplayPort, or the cable that came with the monitor.	Los puertos y cables HDMI viejos no pueden con una resolución alta y una tasa alta a la vez. Prueba DisplayPort o el cable que venía con el monitor.	Portas e cabos HDMI antigos não aguentam resolução alta e taxa alta juntas. Tente DisplayPort ou o cabo que veio com o monitor.
+Plug the monitor into the graphics card	Conecta el monitor a la tarjeta gráfica	Ligue o monitor na placa de vídeo
+On a desktop, use the ports lower on the back that belong to the graphics card, not the ones next to the USB ports. Otherwise games can run slower or on the wrong chip.	En un PC de mesa usa los puertos de más abajo, los de la tarjeta gráfica, no los que están junto a los USB. Si no, los juegos pueden ir más lentos o en el chip equivocado.	No PC de mesa, use as portas mais abaixo, as da placa de vídeo, não as que ficam ao lado das USB. Senão os jogos podem rodar mais lentos ou no chip errado.
+Turn on FreeSync or G-SYNC in two places	Activa FreeSync o G-SYNC en dos sitios	Ligue FreeSync ou G-SYNC em dois lugares
+Many monitors need it on in their own menu first, and then in the NVIDIA or AMD program too. It makes a changing FPS look smooth, without tearing.	Muchos monitores lo necesitan activado primero en su propio menú y luego también en el programa de NVIDIA o AMD. Así unos FPS que cambian se ven fluidos y sin cortes.	Muitos monitores precisam dele ligado primeiro no próprio menu e depois também no programa da NVIDIA ou AMD. Assim um FPS que varia fica suave e sem cortes.
+The fastest monitor setting is not the best	El ajuste más rápido del monitor no es el mejor	O ajuste mais rápido do monitor não é o melhor
+Overdrive or Response time on its highest level often leaves bright trails behind moving things. The middle level is usually the cleanest. Compare them with the motion test.	Overdrive o Tiempo de respuesta al máximo suele dejar estelas claras tras lo que se mueve. El nivel medio suele ser el más limpio. Compáralos con la prueba de movimiento.	Overdrive ou Tempo de resposta no máximo costuma deixar rastros claros atrás do que se move. O nível médio costuma ser o mais limpo. Compare com o teste de movimento.
+Borderless can be as quick as fullscreen	Sin bordes puede ir tan rápido como pantalla completa	Sem bordas pode ser tão rápido quanto tela cheia
+Windows 11 has Optimizations for windowed games. It lowers the delay of DirectX 10 and 11 games in a window or borderless. DirectX 12 games do not need it.	Windows 11 tiene Optimizaciones para juegos en ventana. Baja el retraso de los juegos DirectX 10 y 11 en ventana o sin bordes. Los de DirectX 12 no lo necesitan.	O Windows 11 tem Otimizações para jogos em janela. Diminui o atraso de jogos DirectX 10 e 11 em janela ou sem bordas. Jogos DirectX 12 não precisam.
+HDR looks washed out? Calibrate it	¿El HDR se ve apagado? Calíbralo	HDR lavado? Calibre
+On Windows 11, get the free Windows HDR Calibration app from the Microsoft Store. It teaches Windows how dark and how bright your screen can go.	En Windows 11, consigue gratis la app Windows HDR Calibration en Microsoft Store. Le enseña a Windows lo oscura y lo brillante que puede ser tu pantalla.	No Windows 11, pegue o app gratuito Windows HDR Calibration na Microsoft Store. Ele ensina ao Windows o quão escura e clara sua tela pode ficar.
+Use only one surround effect	Usa solo un efecto envolvente	Use só um efeito surround
+Pick the 3D sound of the game or the virtual surround of your headset, not both. Two at once blur where steps come from.	Elige el sonido 3D del juego o el envolvente virtual de tus auriculares, no los dos. Juntos confunden de dónde vienen los pasos.	Escolha o som 3D do jogo ou o surround virtual do headset, não os dois. Juntos eles confundem de onde vêm os passos.
+Bluetooth headset sounds bad in calls?	¿Tus auriculares Bluetooth suenan mal en llamadas?	Headset Bluetooth fica ruim em chamadas?
+Many switch to a low quality mode as soon as their microphone is used. Pick another microphone in Discord and in the game, and the good sound comes back.	Muchos pasan a un modo de baja calidad en cuanto se usa su micrófono. Elige otro micrófono en Discord y en el juego y vuelve el buen sonido.	Muitos mudam para um modo de baixa qualidade assim que o microfone é usado. Escolha outro microfone no Discord e no jogo, e o som bom volta.
+Bluetooth sound comes late	El sonido Bluetooth llega tarde	O som Bluetooth chega atrasado
+Most Bluetooth headphones add a delay you can hear in shooters. A cable, or a headset with its own USB receiver, is much quicker.	Casi todos los auriculares Bluetooth añaden un retraso que se nota en shooters. Un cable, o unos con su propio receptor USB, es mucho más rápido.	A maioria dos fones Bluetooth tem um atraso que se percebe em shooters. Um cabo, ou um headset com receptor USB próprio, é bem mais rápido.
+Game gets quiet when a call starts?	¿El juego baja de volumen con una llamada?	O jogo fica baixo quando começa uma chamada?
+Windows turns other sounds down during calls. You can switch that off on the Audio page.	Windows baja los demás sonidos durante las llamadas. Puedes apagarlo en la página Audio.	O Windows abaixa os outros sons durante chamadas. Você pode desligar isso na página Áudio.
+Music and game each at their own volume	Música y juego, cada uno con su volumen	Música e jogo, cada um com seu volume
+Every program has its own volume. Turn the music down and leave the game loud, on the Audio page or with Win+Ctrl+V on Windows 11.	Cada programa tiene su propio volumen. Baja la música y deja alto el juego, en la página Audio o con Win+Ctrl+V en Windows 11.	Cada programa tem seu próprio volume. Abaixe a música e deixe o jogo alto, na página Áudio ou com Win+Ctrl+V no Windows 11.
+Black screen: Win+Ctrl+Shift+B	Pantalla negra: Win+Ctrl+Shift+B	Tela preta: Win+Ctrl+Shift+B
+This wakes the screen and restarts the graphics driver without closing your programs. Try it before you hold the power button.	Despierta la pantalla y reinicia el driver gráfico sin cerrar tus programas. Pruébalo antes de mantener pulsado el botón de encendido.	Isso acorda a tela e reinicia o driver de vídeo sem fechar seus programas. Tente antes de segurar o botão de ligar.
+Picture of a part of the screen: Win+Shift+S	Captura de una parte: Win+Shift+S	Captura de uma parte da tela: Win+Shift+S
+Drag over what you want, then paste it into Discord with Ctrl+V.	Arrastra sobre lo que quieras y pégalo en Discord con Ctrl+V.	Arraste sobre o que quiser e cole no Discord com Ctrl+V.
+Paste something older: Win+V	Pega algo anterior: Win+V	Cole algo mais antigo: Win+V
+Windows can remember more than your last copy. The first time you press Win+V it asks to turn the history on.	Windows puede recordar más que tu última copia. La primera vez que pulsas Win+V te pide activar el historial.	O Windows pode lembrar mais do que a última cópia. Na primeira vez que você aperta Win+V, ele pede para ligar o histórico.
+Frozen game: Ctrl+Shift+Esc	Juego congelado: Ctrl+Shift+Esc	Jogo travado: Ctrl+Shift+Esc
+Opens the Windows Task Manager directly. Pick the game and press Delete to end it. You lose what was not saved.	Abre directamente el Administrador de tareas de Windows. Elige el juego y pulsa Supr para cerrarlo. Pierdes lo que no esté guardado.	Abre direto o Gerenciador de Tarefas do Windows. Escolha o jogo e aperte Delete para encerrar. Você perde o que não foi salvo.
+Move a window to the other screen: Win+Shift+Left	Mueve una ventana a la otra pantalla: Win+Shift+Izquierda	Mova uma janela para a outra tela: Win+Shift+Esquerda
+Win+Shift with the left or right arrow moves the open window to the next monitor. Good for windows that opened where you cannot see them.	Win+Shift con la flecha izquierda o derecha mueve la ventana abierta al monitor de al lado. Útil para ventanas que se abrieron donde no las ves.	Win+Shift com a seta esquerda ou direita move a janela aberta para o monitor ao lado. Útil para janelas que abriram onde você não vê.
+HDR on and off: Win+Alt+B	HDR sí o no: Win+Alt+B	Ligar e desligar HDR: Win+Alt+B
+Turn HDR on for a game and off again for the desktop, without opening Settings. Needs Xbox Game Bar.	Activa el HDR para un juego y apágalo para el escritorio, sin abrir Configuración. Necesita Xbox Game Bar.	Ligue o HDR para um jogo e desligue para a área de trabalho, sem abrir as Configurações. Precisa do Xbox Game Bar.
+Window or fullscreen: Alt+Enter	Ventana o pantalla completa: Alt+Enter	Janela ou tela cheia: Alt+Enter
+Works in many games, also when the picture is stuck or in the wrong place.	Funciona en muchos juegos, también cuando la imagen se queda atascada o en mal sitio.	Funciona em muitos jogos, também quando a imagem trava ou fica no lugar errado.
+An SSD shortens loading, not FPS	Un SSD acorta las cargas, no sube los FPS	Um SSD encurta o carregamento, não aumenta o FPS
+Games start and load much faster from an SSD than from a hard disk, and big open worlds stutter less. The average FPS stays about the same.	Los juegos arrancan y cargan mucho más rápido desde un SSD que desde un disco duro, y los mundos abiertos dan menos tirones. Los FPS medios quedan casi igual.	Jogos abrem e carregam bem mais rápido em um SSD do que em um disco rígido, e mundos abertos travam menos. O FPS médio fica quase igual.
+Do not fill a drive to the top	No llenes un disco hasta arriba	Não encha um disco até o fim
+Windows and game updates need room to unpack, and an SSD that is almost full writes slower. Try to keep 10 to 15% free.	Windows y las actualizaciones de juegos necesitan espacio para descomprimir, y un SSD casi lleno escribe más lento. Intenta dejar libre un 10 o 15%.	O Windows e as atualizações de jogos precisam de espaço para descompactar, e um SSD quase cheio grava mais devagar. Tente deixar de 10 a 15% livre.
+Your SSD needs no defrag program	Tu SSD no necesita un programa para desfragmentar	Seu SSD não precisa de programa de desfragmentação
+Windows looks after an SSD by itself, with something called TRIM. Extra defrag tools only write a lot to it for nothing.	Windows cuida solo de tu SSD, con algo llamado TRIM. Las herramientas extra para desfragmentar solo escriben mucho en él para nada.	O Windows cuida do SSD sozinho, com algo chamado TRIM. Ferramentas extras de desfragmentação só gravam muito nele à toa.
+Move a game without downloading it again	Mueve un juego sin volver a descargarlo	Mova um jogo sem baixar de novo
+Put the games you play now on your fastest drive and the rest on a bigger one. The Game Hub can move them for you.	Pon los juegos que juegas ahora en tu disco más rápido y el resto en uno más grande. El centro de juegos puede moverlos por ti.	Deixe os jogos que você joga agora no disco mais rápido e o resto em um maior. A central de jogos pode movê-los para você.
+Back up saves on a second drive	Copia tus partidas en otro disco	Faça backup dos saves em outro disco
+Not every game keeps saves in the cloud. A copy on another drive survives when the first one breaks.	No todos los juegos guardan las partidas en la nube. Una copia en otro disco sobrevive si el primero se rompe.	Nem todo jogo guarda os saves na nuvem. Uma cópia em outro disco sobrevive se o primeiro quebrar.
+Turn on XMP or EXPO for your memory	Activa XMP o EXPO para tu memoria	Ligue XMP ou EXPO para a memória
+Fast memory often runs at a slower standard speed until you switch its profile on in the BIOS. It costs nothing. If the PC gets unstable, turn it off again.	La memoria rápida suele ir a una velocidad estándar más lenta hasta que activas su perfil en la BIOS. No cuesta nada. Si el PC se vuelve inestable, apágalo.	Memória rápida costuma rodar em uma velocidade padrão menor até você ligar o perfil na BIOS. Não custa nada. Se o PC ficar instável, desligue de novo.
+Two memory sticks beat one	Dos módulos de memoria mejor que uno	Dois pentes de memória são melhores que um
+With two equal sticks the processor reads both at once. On a board with four slots, they usually go in the second and fourth slot from the processor. The manual shows it.	Con dos módulos iguales el procesador lee los dos a la vez. En una placa con cuatro ranuras suelen ir en la segunda y la cuarta desde el procesador. El manual lo muestra.	Com dois pentes iguais, o processador lê os dois ao mesmo tempo. Em uma placa com quatro slots, eles costumam ir no segundo e no quarto a partir do processador. O manual mostra.
+Four DDR5 sticks can be slower than two	Cuatro módulos DDR5 pueden ir más lentos que dos	Quatro pentes DDR5 podem ser mais lentos que dois
+Most desktop processors support a lower memory speed with four DDR5 sticks. Want more memory? Two bigger sticks are the better buy.	Casi todos los procesadores de mesa admiten menos velocidad con cuatro módulos DDR5. ¿Quieres más memoria? Es mejor comprar dos más grandes.	A maioria dos processadores de mesa aceita menos velocidade com quatro pentes DDR5. Quer mais memória? Melhor comprar dois maiores.
+Buy the part that is the limit	Compra la pieza que te limita	Compre a peça que está limitando
+For very high FPS at 1080p the processor often matters most. At 1440p and 4K it is mostly the graphics card. Test before you spend money.	Para muchos FPS a 1080p suele importar más el procesador. A 1440p y 4K, sobre todo la tarjeta gráfica. Haz una prueba antes de gastar dinero.	Para FPS muito alto em 1080p, o processador costuma importar mais. Em 1440p e 4K, é principalmente a placa de vídeo. Teste antes de gastar dinheiro.
+Measure before you buy a graphics card	Mide antes de comprar una tarjeta gráfica	Meça antes de comprar uma placa de vídeo
+Check three things: the length that fits in your case, the watts of your power supply, and the power plugs the card needs.	Comprueba tres cosas: el largo que cabe en tu caja, los vatios de tu fuente y los conectores de corriente que necesita la tarjeta.	Confira três coisas: o comprimento que cabe no gabinete, os watts da fonte e os conectores de energia que a placa precisa.
+Clean out the dust	Limpia el polvo	Limpe a poeira
+Dust blocks air, so parts get hotter and fans louder. Turn the PC off, unplug it, hold the fans still and blow the dust out a few times a year.	El polvo tapa el aire: las piezas se calientan más y los ventiladores hacen más ruido. Apaga el PC, desenchúfalo, sujeta los ventiladores y sopla el polvo unas veces al año.	A poeira bloqueia o ar: as peças esquentam mais e as ventoinhas fazem mais barulho. Desligue o PC, tire da tomada, segure as ventoinhas e sopre a poeira algumas vezes por ano.
+Find any tweak with Ctrl+F	Encuentra cualquier ajuste con Ctrl+F	Encontre qualquer ajuste com Ctrl+F
+The search looks through every tweak and page. Try words like ping, stutter or mouse.	La búsqueda mira en todos los ajustes y páginas. Prueba palabras como ping, tirones o ratón.	A busca olha todos os ajustes e páginas. Tente palavras como ping, travando ou mouse.
+Pin the pages you use most	Fija las páginas que más usas	Fixe as páginas que você mais usa
+Right-click a page in the menu to pin it to the top, rename it, hide it or open the app on it.	Haz clic derecho en una página del menú para fijarla arriba, cambiarle el nombre, ocultarla o abrir la app en ella.	Clique com o botão direito em uma página do menu para fixar no topo, renomear, esconder ou abrir o app nela.
+You can undo every tweak	Puedes deshacer todos los ajustes	Você pode desfazer qualquer ajuste
+Each tweak has its own Undo button, and History lists what was changed and when. So try things, and put back what you do not like.	Cada ajuste tiene su botón Deshacer, y el Historial muestra qué cambió y cuándo. Prueba cosas y deshaz lo que no te guste.	Cada ajuste tem seu botão Desfazer, e o Histórico mostra o que mudou e quando. Experimente, e desfaça o que não gostar.
+Measure before and after	Mide antes y después	Meça antes e depois
+Run the before and after test in the same place of the same game. A few percent up or down is normal, so test more than once.	Haz la prueba de antes y después en el mismo sitio del mismo juego. Unos pocos puntos arriba o abajo son normales, así que prueba más de una vez.	Faça o teste de antes e depois no mesmo lugar do mesmo jogo. Alguns por cento para cima ou para baixo é normal, então teste mais de uma vez.
+Hotkeys work inside your games	Los atajos funcionan dentro de tus juegos	Os atalhos funcionam dentro dos jogos
+Like Ctrl+Alt+O for the FPS overlay and Ctrl+Alt+X for the crosshair. Change or turn them off in Settings.	Por ejemplo Ctrl+Alt+O para el contador de FPS y Ctrl+Alt+X para la mira. Cámbialos o apágalos en Ajustes.	Por exemplo Ctrl+Alt+O para o contador de FPS e Ctrl+Alt+X para a mira. Mude ou desligue nas Configurações.
+Achievements	Logros	Conquistas
+Earned by really using the app and your PC. Everything is counted and kept on this PC only.	Se ganan usando de verdad la app y tu PC. Todo se cuenta y se guarda solo en este PC.	Ganhas usando de verdade o app e o seu PC. Tudo é contado e guardado só neste PC.
+Copies a picture of your rank and saves it to your desktop	Copia una imagen de tu rango y la guarda en el escritorio	Copia uma imagem do seu nível e salva na área de trabalho
+Show a popup when I earn one	Avisarme cuando gane uno	Avisar quando eu ganhar uma
+Never while a game runs. What you earn during a game shows up after it.	Nunca durante un juego. Lo que ganes jugando aparece al terminar.	Nunca durante um jogo. O que você ganhar jogando aparece depois.
+PC card	Tarjeta del PC	Cartão do PC
+A picture of your PC, your optimization score and your rank for Discord. Serial numbers, your user name and your PC name are not on it.	Una imagen de tu PC, tu optimización y tu rango para Discord. No incluye números de serie, tu nombre de usuario ni el nombre del PC.	Uma imagem do seu PC, da sua otimização e do seu nível para o Discord. Números de série, seu nome de usuário e o nome do PC não aparecem.
+Copies the picture and saves it to your desktop	Copia la imagen y la guarda en el escritorio	Copia a imagem e salva na área de trabalho
+Clean and safe	Limpio y seguro	Limpo e seguro
+Benchmark and aim	Rendimiento y puntería	Desempenho e mira
+Your style	Tu estilo	Seu estilo
+First step	Primer paso	Primeiro passo
+Turn on your first tweak.	Activa tu primer ajuste.	Ative seu primeiro ajuste.
+Getting serious	Esto va en serio	Ficando sério
+Have 25 tweaks on.	Ten 25 ajustes activados.	Tenha 25 ajustes ativos.
+Half a hundred	Medio centenar	Meia centena
+Have 50 tweaks on.	Ten 50 ajustes activados.	Tenha 50 ajustes ativos.
+Full send	A tope	Com tudo
+Have 100 tweaks on.	Ten 100 ajustes activados.	Tenha 100 ajustes ativos.
+Changed my mind	Cambié de idea	Mudei de ideia
+Undo a change. That is what the backups are for.	Deshaz un cambio. Para eso están las copias.	Desfaça uma mudança. É para isso que servem os backups.
+One click	Un clic	Um clique
+Switch to one of the game profiles.	Cambia a uno de los perfiles de juego.	Mude para um dos perfis de jogo.
+Spring cleaning	Limpieza general	Faxina
+Free 1 GB with the Cleaner.	Libera 1 GB con el Limpiador.	Libere 1 GB com o Limpador.
+Deep clean	Limpieza a fondo	Limpeza profunda
+Free 10 GB with the Cleaner.	Libera 10 GB con el Limpiador.	Libere 10 GB com o Limpador.
+Spotless	Impecable	Impecável
+Free 100 GB with the Cleaner.	Libera 100 GB con el Limpiador.	Libere 100 GB com o Limpador.
+Clean bill of health	Salud de hierro	Saúde de ferro
+Open Storage and find every drive healthy.	Abre Almacenamiento y que todos los discos estén sanos.	Abra Armazenamento com todos os discos saudáveis.
+Safety net	Red de seguridad	Rede de segurança
+Back up the saves of a game.	Haz una copia de las partidas de un juego.	Faça backup dos saves de um jogo.
+On the grid	En la parrilla	No grid
+Run your first benchmark.	Haz tu primera prueba de rendimiento.	Faça seu primeiro teste de desempenho.
+Personal best	Récord personal	Recorde pessoal
+Beat your first benchmark by 3% or more.	Supera tu primera prueba en un 3% o más.	Supere seu primeiro teste em 3% ou mais.
+S tier	Nivel S	Nível S
+Reach 950 points in the benchmark, grade S.	Llega a 950 puntos en la prueba, nota S.	Chegue a 950 pontos no teste, nota S.
+Proof, not promises	Pruebas, no promesas	Provas, não promessas
+Test the FPS of a game before and after tweaking.	Mide los FPS de un juego antes y después de los ajustes.	Meça o FPS de um jogo antes e depois dos ajustes.
+Fast hands	Manos rápidas	Mãos rápidas
+Average under 200 ms in the reaction test.	Baja de 200 ms de media en la prueba de reacción.	Fique abaixo de 200 ms de média no teste de reação.
+Warmed up	Calentamiento hecho	Aquecido
+Finish 10 reaction or aim tests.	Termina 10 pruebas de reacción o puntería.	Termine 10 testes de reação ou mira.
+Sharpshooter	Tirador de élite	Atirador de elite
+Finish an aim test without a missed click.	Termina una prueba de puntería sin fallar un clic.	Termine um teste de mira sem errar um clique.
+Player one	Jugador uno	Jogador um
+Play for 10 hours.	Juega 10 horas.	Jogue por 10 horas.
+Regular	Habitual	Frequentador
+Play for 100 hours.	Juega 100 horas.	Jogue por 100 horas.
+Living legend	Leyenda viva	Lenda viva
+Play for 500 hours.	Juega 500 horas.	Jogue por 500 horas.
+Something for every mood	Uno para cada momento	Um para cada humor
+Play 5 different games for 10 minutes or more.	Juega a 5 juegos distintos durante 10 minutos o más.	Jogue 5 jogos diferentes por 10 minutos ou mais.
+Made to measure	A medida	Sob medida
+Give a game its own setup in the Game Hub.	Dale a un juego su propia configuración en la lista de juegos.	Dê a um jogo sua própria configuração na lista de jogos.
+Change the look of Hype Tweaks.	Cambia el aspecto de Hype Tweaks.	Mude o visual do Hype Tweaks.
+Always in view	Siempre a la vista	Sempre à vista
+Turn on the desktop widget.	Activa el widget de escritorio.	Ative o widget da área de trabalho.
+On autopilot	En piloto automático	No piloto automático
+Record a macro.	Graba una macro.	Grave uma macro.
+Dead center	Justo en el centro	Bem no centro
+Turn on the crosshair.	Activa la mira.	Ative a mira.
+Seven in a row	Siete seguidos	Sete seguidos
+Have Hype Tweaks open 7 days in a row.	Ten Hype Tweaks abierto 7 días seguidos.	Tenha o Hype Tweaks aberto 7 dias seguidos.
+Completionist	Completista	Complecionista
+Earn everything that is not hidden.	Gana todo lo que no está oculto.	Ganhe tudo o que não está oculto.
+Jumped the gun	Salida en falso	Queimou a largada
+Click too early in the reaction test.	Haz clic demasiado pronto en la prueba de reacción.	Clique cedo demais no teste de reação.
+There is no spoon	No hay cuchara	Não existe colher
+Let the Matrix rain fall behind your pages.	Deja caer la lluvia de Matrix detrás de tus páginas.	Deixe a chuva da Matrix cair atrás das páginas.
+Trust me, it is real	Es de verdad, créeme	Confia, é de verdade
+Rename a part in LARP Specs.	Cambia el nombre de una pieza en LARP Specs.	Renomeie uma peça em LARP Specs.
+Night owl	Ave nocturna	Coruja
+Use Hype Tweaks between 3 and 5 in the morning.	Usa Hype Tweaks entre las 3 y las 5 de la madrugada.	Use o Hype Tweaks entre 3 e 5 da manhã.
+Touch grass	Sal a la calle	Vá tomar um ar
+Turn on the break reminder.	Activa el aviso de descanso.	Ative o lembrete de pausa.
+Keep exploring the app to find it.	Sigue explorando la app para encontrarlo.	Continue explorando o app para descobrir.
+Unlocked {1}	Conseguido el {1}	Conquistada em {1}
+Level {1}  ·  {2} of {3} unlocked  ·  {4} XP	Nivel {1}  ·  {2} de {3} conseguidos  ·  {4} XP	Nível {1}  ·  {2} de {3} conquistadas  ·  {4} XP
+{1} XP to level {2}, {3}	{1} XP para el nivel {2}, {3}	{1} XP para o nível {2}, {3}
+Highest level reached	Nivel máximo alcanzado	Nível máximo alcançado
+Rookie	Novato	Novato
+Tinkerer	Manitas	Curioso
+Tuner	Preparador	Preparador
+Optimizer	Optimizador	Otimizador
+Enthusiast	Entusiasta	Entusiasta
+Veteran	Veterano	Veterano
+Master	Maestro	Mestre
+Hype Legend	Leyenda Hype	Lenda Hype
+You already earned {1} achievements	Ya tienes {1} logros	Você já tem {1} conquistas
+You are level {1}, {2}. You can turn these popups off on the Achievements page.	Eres nivel {1}, {2}. Puedes desactivar estos avisos en la página Logros.	Você é nível {1}, {2}. Você pode desativar estes avisos na página Conquistas.
+Achievement unlocked: {1}	Logro conseguido: {1}	Conquista desbloqueada: {1}
+{1} achievements unlocked	{1} logros conseguidos	{1} conquistas desbloqueadas
+You get {1} XP.	Ganas {1} XP.	Você ganha {1} XP.
+You reached level {1}, {2}.	Has llegado al nivel {1}, {2}.	Você chegou ao nível {1}, {2}.
+Alerts are off in Settings, so no popups show up until you turn them on there.	Los avisos están desactivados en Ajustes: no aparecerá ninguno hasta que los actives allí.	Os avisos estão desativados em Configurações: nenhum aparece até você ativar lá.
+Your achievements could not be saved: {1}	No se pudieron guardar tus logros: {1}	Não foi possível salvar suas conquistas: {1}
+Could not read your parts for the PC card: {1}	No se pudieron leer tus componentes para la tarjeta del PC: {1}	Não foi possível ler suas peças para o cartão do PC: {1}
+Desktop widget	Widget de escritorio	Widget da área de trabalho
+Show live numbers on my desktop	Mostrar datos en vivo en mi escritorio	Mostrar dados ao vivo na área de trabalho
+A small window on your desktop, behind your other windows. It works while Hype Tweaks is open (the tray is fine) and hides while a game runs in fullscreen.	Una ventana pequeña en tu escritorio, detrás de las demás. Funciona con Hype Tweaks abierto (vale en la bandeja) y se oculta con un juego en pantalla completa.	Uma janela pequena na área de trabalho, atrás das outras. Funciona com o Hype Tweaks aberto (pode ser na bandeja) e some quando um jogo roda em tela cheia.
+See-through	Transparencia	Transparência
+Lock its position	Bloquear su posición	Travar a posição
+Unlocked, drag it with the mouse to where you want it. Locked, clicks go through it to the desktop icons below.	Desbloqueado, arrástralo con el ratón a donde quieras. Bloqueado, los clics llegan a los iconos de debajo.	Destravado, arraste com o mouse para onde quiser. Travado, os cliques passam para os ícones abaixo.
+The widget needs at least one row.	El widget necesita al menos una fila.	O widget precisa de pelo menos uma linha.
+The widget is on your desktop, behind your open windows. Drag it to where you want it.	El widget está en tu escritorio, detrás de las ventanas abiertas. Arrástralo a donde quieras.	O widget está na área de trabalho, atrás das janelas abertas. Arraste para onde quiser.
+Desktop widget off.	Widget de escritorio desactivado.	Widget da área de trabalho desativado.
+Achievements, levels and a rank for how you use the app and your PC, and pictures of your rank and your PC to share.	Logros, niveles y un rango por cómo usas la app y tu PC, e imágenes de tu rango y tu PC para compartir.	Conquistas, níveis e um posto por como você usa o app e o PC, e imagens do seu posto e do seu PC para compartilhar.
+SIZE	TAMAÑO	TAMANHO
+AI off in Notepad and Paint	IA desactivada en Bloc de notas y Paint	IA desligada no Bloco de Notas e no Paint
+Removes the Copilot writing tools in Notepad and Cocreator, generative fill and Image Creator in Paint. The rest of both apps works as before.	Quita las herramientas de escritura de Copilot en Bloc de notas, y Cocreator, relleno generativo y Creador de imágenes en Paint. Lo demás sigue igual.	Remove as ferramentas de escrita do Copilot no Bloco de Notas e o Cocreator, o preenchimento generativo e o Criador de Imagens do Paint. O resto continua igual.
+Disable Click to Do	Desactivar Click to Do	Desativar o Click to Do
+Stops Windows analyzing what is on your screen when you hold the Windows key and click. Only Copilot+ PCs have it.	Windows deja de analizar lo que hay en pantalla cuando mantienes la tecla Windows y haces clic. Solo existe en PC Copilot+.	O Windows para de analisar o que está na tela quando você segura a tecla Windows e clica. Só existe em PCs Copilot+.
+No search highlights	Sin destacados en la búsqueda	Sem destaques na pesquisa
+Removes the daily pictures, holidays and trending topics from the search box and the search window.	Quita las imágenes del día, fiestas y tendencias del cuadro y la ventana de búsqueda.	Remove as imagens do dia, datas e assuntos em alta da caixa e da janela de pesquisa.
+Hide your language list from websites	Ocultar tu lista de idiomas a las webs	Esconder sua lista de idiomas dos sites
+Websites can no longer read which languages are set up in Windows. Some sites may open in another language.	Las webs ya no pueden leer qué idiomas tienes en Windows. Alguna web puede abrirse en otro idioma.	Os sites não podem mais ler quais idiomas você tem no Windows. Alguns sites podem abrir em outro idioma.
+No OneDrive ads in File Explorer	Sin anuncios de OneDrive en el Explorador	Sem anúncios do OneDrive no Explorador
+Turns off sync provider notifications, which File Explorer also uses to advertise OneDrive. OneDrive sync warnings inside File Explorer are hidden too.	Desactiva los avisos del proveedor de sincronización, que el Explorador también usa para anunciar OneDrive. También oculta ahí los avisos de sincronización.	Desliga os avisos do provedor de sincronização, que o Explorador também usa para anunciar o OneDrive. Também esconde ali os avisos de sincronização.
+No welcome page after updates	Sin página de bienvenida tras actualizar	Sem página de boas-vindas após atualizar
+Stops the full-screen page that shows what is new and what Microsoft suggests after some updates and sign-ins.	Evita la página a pantalla completa con novedades y sugerencias de Microsoft tras algunas actualizaciones e inicios de sesión.	Evita a página em tela cheia com novidades e sugestões da Microsoft após algumas atualizações e logins.
+No notifications on the lock screen	Sin notificaciones en la pantalla de bloqueo	Sem notificações na tela de bloqueio
+People who walk past cannot read your messages. Alarms and calls no longer show there either.	Quien pase por delante no puede leer tus mensajes. Las alarmas y llamadas tampoco aparecen ahí.	Quem passa não consegue ler suas mensagens. Alarmes e chamadas também não aparecem ali.
+Hide the Microsoft Edge sidebar	Ocultar la barra lateral de Microsoft Edge	Esconder a barra lateral do Microsoft Edge
+Removes the bar with apps on the right side of Edge. Edge then says it is managed by your organization.	Quita la barra con apps de la derecha de Edge. Edge dirá que lo administra tu organización.	Remove a barra com apps do lado direito do Edge. O Edge passa a dizer que é gerenciado pela sua organização.
+Stop Google Chrome running in the background	Evitar que Google Chrome siga en segundo plano	Impedir o Google Chrome de rodar em segundo plano
+Chrome closes fully when you close its last window, so it frees its RAM. Chrome apps and extensions stop working while it is closed, and Chrome says it is managed by your organization.	Chrome se cierra del todo con su última ventana y libera su RAM. Sus apps y extensiones no funcionan mientras está cerrado, y Chrome dirá que lo administra tu organización.	O Chrome fecha por completo com a última janela e libera a RAM. Os apps e extensões dele não funcionam enquanto está fechado, e o Chrome diz que é gerenciado pela sua organização.
+Remote Assistance off	Asistencia remota desactivada	Assistência Remota desligada
+Nobody can be invited to see or control this PC with the old Windows Remote Assistance. Quick Assist, Discord and AnyDesk are not affected.	Nadie puede ser invitado a ver o controlar este PC con la antigua Asistencia remota de Windows. No afecta a Asistencia rápida, Discord ni AnyDesk.	Ninguém pode ser convidado a ver ou controlar este PC com a antiga Assistência Remota do Windows. Não afeta a Assistência Rápida, o Discord nem o AnyDesk.
+Clipboard history (Win+V)	Historial del portapapeles (Win+V)	Histórico da área de transferência (Win+V)
+Win+V shows the last things you copied, so you can paste an older one. It also keeps copied passwords until you restart or clear it.	Win+V muestra lo último que copiaste para pegar algo anterior. También guarda contraseñas copiadas hasta que reinicies o lo borres.	Win+V mostra o que você copiou por último, para colar algo mais antigo. Também guarda senhas copiadas até reiniciar ou limpar.
+Always show copy speed and details	Mostrar siempre velocidad y detalles al copiar	Sempre mostrar velocidade e detalhes ao copiar
+The copy window opens with the speed graph, time left and items left, handy when you move games between drives.	La ventana de copia se abre con el gráfico de velocidad, el tiempo y los elementos que faltan. Útil al mover juegos entre discos.	A janela de cópia abre com o gráfico de velocidade, o tempo e os itens que faltam. Útil ao mover jogos entre discos.
+Compact view in File Explorer	Vista compacta en el Explorador	Exibição compacta no Explorador
+Removes the extra space between files, so more of them fit on screen, like in Windows 10. Harder to hit on a touch screen.	Quita el espacio extra entre archivos y caben más en pantalla, como en Windows 10. En pantalla táctil es más difícil acertar.	Remove o espaço extra entre arquivos e cabem mais na tela, como no Windows 10. Em tela de toque é mais difícil acertar.
+Allow long file paths	Permitir rutas de archivo largas	Permitir caminhos de arquivo longos
+Programs that support it can use paths longer than 260 characters, which fixes some mod and modpack installs. File Explorer itself keeps the old limit.	Los programas compatibles pueden usar rutas de más de 260 caracteres, lo que arregla algunos mods y modpacks. El Explorador mantiene el límite antiguo.	Programas compatíveis podem usar caminhos com mais de 260 caracteres, o que corrige alguns mods e modpacks. O Explorador mantém o limite antigo.
+Alt+Tab shows windows only	Alt+Tab solo muestra ventanas	Alt+Tab mostra só janelas
+Browser tabs no longer fill the Alt+Tab list, so you get back to your game faster.	Las pestañas del navegador ya no llenan la lista de Alt+Tab, así vuelves antes al juego.	As abas do navegador não enchem mais a lista do Alt+Tab, e você volta mais rápido ao jogo.
+No window suggestions when snapping	Sin sugerencias al acoplar ventanas	Sem sugestões ao encaixar janelas
+When you snap a window to one side, Windows no longer asks what to put next to it.	Al acoplar una ventana a un lado, Windows ya no pregunta qué poner al otro.	Ao encaixar uma janela de um lado, o Windows não pergunta mais o que colocar no outro.
+Show details on blue screens	Mostrar detalles en los pantallazos azules	Mostrar detalhes nas telas azuis
+Shows the error's technical codes on a blue screen, so you can look the crash up. It does not prevent crashes.	Muestra los códigos técnicos del error en el pantallazo azul, para poder buscarlo. No evita los fallos.	Mostra os códigos técnicos do erro na tela azul, para você poder pesquisar. Não evita as falhas.
+Never sleep while plugged in	No suspender nunca con corriente	Nunca suspender na tomada
+The PC stays awake so downloads and lobbies are not cut off while you are away. Uses more power if you leave it on.	El PC sigue despierto y no corta descargas ni salas mientras no estás. Gasta más luz si lo dejas encendido.	O PC fica acordado e não corta downloads nem lobbies enquanto você está fora. Gasta mais energia se ficar ligado.
+Hard disks never spin down	Los discos duros nunca se paran	Discos rígidos nunca param
+Stops the pause of a few seconds when a game loads from a hard disk that went to sleep. A little more power and noise; no use without a hard disk (applies when plugged in).	Evita la pausa de unos segundos cuando un juego carga desde un disco duro dormido. Algo más de consumo y ruido; no sirve si no tienes disco duro (con corriente).	Evita a pausa de alguns segundos quando um jogo carrega de um disco rígido parado. Um pouco mais de energia e ruído; não serve sem disco rígido (na tomada).
+Variable refresh rate for more games	Frecuencia variable en más juegos	Taxa variável em mais jogos
+Turns on the Windows switch that gives G-Sync, FreeSync and other VRR screens a variable refresh rate in fullscreen DirectX 11 games without their own support. Does nothing without a VRR screen; turn it off if a game flickers.	Activa la opción de Windows que da frecuencia variable a pantallas G-Sync, FreeSync y otras VRR en juegos DirectX 11 a pantalla completa sin soporte propio. Sin pantalla VRR no hace nada; quítalo si un juego parpadea.	Liga a opção do Windows que dá taxa variável a telas G-Sync, FreeSync e outras VRR em jogos DirectX 11 em tela cheia sem suporte próprio. Sem tela VRR não faz nada; desligue se um jogo piscar.
+CPU favors speed over saving power	El CPU prefiere velocidad a ahorro	CPU prefere velocidade a economia
+Tells the processor's own speed control to favor performance (energy performance preference 0), so it speeds up sooner. More heat and power; the Ultimate Performance plan already does this (applies when plugged in).	Indica al control de velocidad del procesador que prefiera el rendimiento (preferencia de energía 0), así acelera antes. Más calor y consumo; el plan Ultimate ya lo hace (con corriente).	Diz ao controle de velocidade do processador para preferir desempenho (preferência de energia 0), e ele acelera antes. Mais calor e consumo; o plano Ultimate já faz isso (na tomada).
+Print Screen does not open the Snipping Tool	Impr Pant no abre Recortes	Print Screen não abre a Captura
+Frees the Print Screen key for ShareX, Lightshot, Steam or a game. Win+Shift+S still opens the Snipping Tool.	Libera la tecla Impr Pant para ShareX, Lightshot, Steam o un juego. Win+Shift+S sigue abriendo Recortes.	Libera a tecla Print Screen para ShareX, Lightshot, Steam ou um jogo. Win+Shift+S continua abrindo a Captura.
+Disable the Narrator shortcut	Desactivar el atajo del Narrador	Desativar o atalho do Narrador
+Win+Ctrl+Enter no longer starts the voice that reads your screen aloud. Leave this off if you use Narrator.	Win+Ctrl+Enter ya no inicia la voz que lee la pantalla. No lo actives si usas el Narrador.	Win+Ctrl+Enter não inicia mais a voz que lê a tela. Não ative se você usa o Narrador.
+Disable the high contrast shortcut	Desactivar el atajo de contraste alto	Desativar o atalho de alto contraste
+Left Alt + Left Shift + Print Screen no longer pops up a question or changes all your colors mid-game. High contrast still works from Settings.	Alt izq. + Shift izq. + Impr Pant ya no muestra una pregunta ni cambia los colores en mitad del juego. El contraste alto sigue en Configuración.	Alt esq. + Shift esq. + Print Screen não mostra mais uma pergunta nem muda as cores no meio do jogo. O alto contraste continua em Configurações.
+Pointer stops at the real screen edge	El puntero se para en el borde real	O ponteiro para na borda real da tela
+With several screens, the pointer no longer jumps across corners that do not line up. It can get stuck where one screen is taller, as in Windows 10.	Con varias pantallas, el puntero ya no salta por esquinas que no coinciden. Puede trabarse donde una pantalla es más alta, como en Windows 10.	Com várias telas, o ponteiro não pula mais por cantos que não se alinham. Pode travar onde uma tela é mais alta, como no Windows 10.
+Display mode	Modo de pantalla	Modo de tela
+Fullscreen has the lowest input delay.	Pantalla completa tiene el menor retraso.	Tela cheia tem o menor atraso.
+V-Sync	V-Sync	V-Sync
+Adds input delay. Leave it off unless tearing bothers you.	Añade retraso. Déjalo apagado salvo que te moleste el tearing.	Adiciona atraso. Deixe desligado, a menos que o tearing incomode.
+NVIDIA Reflex	NVIDIA Reflex	NVIDIA Reflex
+Lowers input delay on NVIDIA cards.	Reduce el retraso en tarjetas NVIDIA.	Reduz o atraso em placas NVIDIA.
+Anti-aliasing	Suavizado de bordes	Suavização de bordas
+Smooths edges. CMAA2 is cheap; 8x costs the most.	Suaviza los bordes. CMAA2 cuesta poco; 8x es lo que más cuesta.	Suaviza as bordas. CMAA2 custa pouco; 8x é o que mais custa.
+Smooths edges. Off is sharpest and fastest.	Suaviza los bordes. Apagado es lo más nítido y rápido.	Suaviza as bordas. Desligado é o mais nítido e rápido.
+Shadows	Sombras	Sombras
+Low is fastest. Higher shows the shadows of players more clearly.	Bajo es lo más rápido. Más alto muestra mejor las sombras de los jugadores.	Baixo é o mais rápido. Mais alto mostra melhor as sombras dos jogadores.
+Dynamic shadows	Sombras dinámicas	Sombras dinâmicas
+All also draws shadows of players in places without sunlight.	Todas también dibuja sombras de jugadores donde no llega el sol.	Todas também desenha sombras de jogadores onde não há sol.
+Models and textures	Modelos y texturas	Modelos e texturas
+Costs video memory more than FPS.	Cuesta más memoria de vídeo que FPS.	Custa mais memória de vídeo do que FPS.
+Texture filtering	Filtrado de texturas	Filtragem de texturas
+Sharper floors and walls at an angle. Nearly free.	Suelos y paredes en ángulo más nítidos. Casi gratis.	Pisos e paredes em ângulo mais nítidos. Quase de graça.
+Shaders	Sombreadores	Shaders
+Detail of surfaces and light.	Detalle de superficies y luz.	Detalhe de superfícies e luz.
+Particles	Partículas	Partículas
+Smoke, fire and sparks.	Humo, fuego y chispas.	Fumaça, fogo e faíscas.
+Ambient occlusion	Oclusión ambiental	Oclusão de ambiente
+Soft shadows in corners. Off is faster and clearer.	Sombras suaves en las esquinas. Apagado es más rápido y claro.	Sombras suaves nos cantos. Desligado é mais rápido e claro.
+HDR quality	Calidad HDR	Qualidade HDR
+Performance is faster, with slightly rougher colors.	Rendimiento es más rápido, con colores algo más toscos.	Desempenho é mais rápido, com cores um pouco mais grosseiras.
+Black bars	Barras negras	Barras pretas
+Black bars instead of a stretched picture.	Barras negras en vez de imagen estirada.	Barras pretas em vez de imagem esticada.
+Before you start	Antes de empezar	Antes de começar
+Close the game first. The original file is backed up, and Restore puts it back.	Cierra el juego primero. Se guarda una copia del archivo original y Restaurar la devuelve.	Feche o jogo primeiro. O arquivo original é salvo, e Restaurar o coloca de volta.
+Model detail	Detalle de modelos	Detalhe dos modelos
+How far away objects and players keep their full detail.	Hasta qué distancia conservan todo su detalle los objetos y jugadores.	Até que distância objetos e jogadores mantêm todo o detalhe.
+Sun shadow coverage	Alcance de sombras del sol	Alcance das sombras do sol
+How far away the sun still makes shadows.	Hasta qué distancia el sol hace sombras.	Até que distância o sol faz sombras.
+Volumetric lighting	Luz volumétrica	Luz volumétrica
+Visible sun rays. Off is faster and clearer.	Rayos de sol visibles. Apagado es más rápido y claro.	Raios de sol visíveis. Desligado é mais rápido e claro.
+Impact marks	Marcas de impacto	Marcas de impacto
+Bullet holes in walls.	Agujeros de bala en las paredes.	Buracos de bala nas paredes.
+Motion blur	Desenfoque de movimiento	Desfoque de movimento
+Blurs the picture when you turn. Off makes the ball easier to follow.	Difumina la imagen al girar. Apagado, es más fácil seguir el balón.	Borra a imagem ao virar. Desligado, é mais fácil seguir a bola.
+Depth of field	Profundidad de campo	Profundidade de campo
+Blurs what is far away. Off is clearer.	Difumina lo que está lejos. Apagado es más claro.	Borra o que está longe. Desligado é mais claro.
+Shadows of cars and the ball. The ball shadow helps to judge its height.	Sombras de los coches y el balón. La del balón ayuda a calcular su altura.	Sombras dos carros e da bola. A da bola ajuda a calcular a altura.
+Bloom	Resplandor	Brilho (bloom)
+Glow around bright things.	Brillo alrededor de lo que ilumina.	Brilho em volta de coisas claras.
+Lens flares	Destellos de lente	Reflexos de lente
+Flares around lights. Off is clearer.	Destellos alrededor de las luces. Apagado es más claro.	Reflexos em volta das luzes. Desligado é mais claro.
+FPS limit	Límite de FPS	Limite de FPS
+A limit your PC always reaches feels smoother than an FPS that jumps around.	Un límite que tu PC siempre alcanza se siente más fluido que unos FPS que saltan.	Um limite que seu PC sempre alcança parece mais fluido do que um FPS que oscila.
+Lower FPS when idle	Bajar FPS en reposo	Baixar FPS quando parado
+Away also lowers FPS when you do not touch anything for a while. Minimized only does it when the window is hidden.	Ausente también baja los FPS si no tocas nada un rato. Minimizado solo lo hace con la ventana oculta.	Ausente também baixa o FPS se você não tocar em nada por um tempo. Minimizado só faz isso com a janela escondida.
+Fullscreen	Pantalla completa	Tela cheia
+Starts Minecraft in fullscreen.	Inicia Minecraft a pantalla completa.	Inicia o Minecraft em tela cheia.
+World	Mundo	Mundo
+Render distance	Distancia de renderizado	Distância de renderização
+In chunks. The biggest FPS cost there is.	En chunks. Es lo que más FPS cuesta.	Em chunks. É o que mais custa FPS.
+Simulation distance	Distancia de simulación	Distância de simulação
+How far away mobs move and crops grow. Lower helps a slow processor.	Hasta dónde se mueven los mobs y crecen los cultivos. Menos ayuda a un procesador lento.	Até onde os mobs se movem e as plantações crescem. Menos ajuda um processador lento.
+Entity distance	Distancia de entidades	Distância de entidades
+How far away mobs and items are drawn.	Hasta dónde se dibujan mobs y objetos.	Até onde mobs e itens são desenhados.
+Chunk building	Construcción de chunks	Construção de chunks
+In the background is smoothest. At once avoids short holes when you place blocks, but can stutter.	En segundo plano es lo más fluido. Al momento evita huecos breves al poner bloques, pero puede dar tirones.	Em segundo plano é o mais fluido. Na hora evita buracos rápidos ao colocar blocos, mas pode travar.
+Clouds	Nubes	Nuvens
+Fast draws flat clouds.	Rápidas dibuja nubes planas.	Rápidas desenha nuvens planas.
+Smoke, sparks and splashes.	Humo, chispas y salpicaduras.	Fumaça, faíscas e respingos.
+Shadows under mobs	Sombras bajo los mobs	Sombras sob os mobs
+Small round shadows on the ground.	Pequeñas sombras redondas en el suelo.	Pequenas sombras redondas no chão.
+See-through leaves	Hojas transparentes	Folhas transparentes
+Off draws leaves as solid blocks, which is faster.	Apagado dibuja las hojas como bloques sólidos, más rápido.	Desligado desenha as folhas como blocos sólidos, mais rápido.
+Improved transparency	Transparencia mejorada	Transparência melhorada
+Better looking water, glass and clouds behind each other. Heavy.	Agua, cristal y nubes se ven mejor unos tras otros. Pesado.	Água, vidro e nuvens ficam melhores uns atrás dos outros. Pesado.
+Biome blend	Mezcla de biomas	Mistura de biomas
+Smooths the grass color between biomes.	Suaviza el color de la hierba entre biomas.	Suaviza a cor da grama entre biomas.
+Mipmap levels	Niveles de mipmap	Níveis de mipmap
+Smooths blocks far away. Nearly free.	Suaviza los bloques lejanos. Casi gratis.	Suaviza blocos distantes. Quase de graça.
+View and controls	Vista y controles	Visão e controles
+Field of view	Campo de visión	Campo de visão
+70 is normal. Higher shows more around you.	70 es lo normal. Más alto muestra más a tu alrededor.	70 é o normal. Mais alto mostra mais ao seu redor.
+0 is moody, 0.5 is normal, 1 is bright.	0 es oscuro, 0.5 normal y 1 claro.	0 é escuro, 0.5 normal e 1 claro.
+Mouse sensitivity	Sensibilidad del ratón	Sensibilidade do mouse
+0 to 1. 0.5 is 100% in the game.	De 0 a 1. 0.5 es 100% en el juego.	De 0 a 1. 0.5 é 100% no jogo.
+Menu size	Tamaño del menú	Tamanho do menu
+Automatic picks the biggest size that fits.	Automático elige el mayor tamaño que cabe.	Automático escolhe o maior tamanho que cabe.
+View bobbing	Balanceo de la vista	Balanço da visão
+The picture moves up and down as you walk.	La imagen sube y baja al caminar.	A imagem sobe e desce ao andar.
+Auto-jump	Salto automático	Pulo automático
+Jumps up a block by itself when you walk into it.	Sube solo un bloque cuando caminas contra él.	Sobe um bloco sozinho quando você anda contra ele.
+Subtitles	Subtítulos	Legendas
+Shows sounds as text, with the direction they come from.	Muestra los sonidos como texto, con la dirección de la que vienen.	Mostra os sons como texto, com a direção de onde vêm.
+Fullscreen windowed	Ventana a pantalla completa	Janela em tela cheia
+Sun only	Solo sol	Só sol
+Triple buffered	Triple búfer	Buffer triplo
+Away	Ausente	Ausente
+Minimized	Minimizado	Minimizado
+In the background	En segundo plano	Em segundo plano
+Partly at once	En parte al momento	Em parte na hora
+At once	Al momento	Na hora
+Fewer	Menos	Menos
+Fewest	Mínimas	Mínimas
+Fancy	Detalladas	Detalhadas
+Bilinear	Bilineal	Bilinear
+Trilinear	Trilineal	Trilinear
+Borderless	Sin bordes	Sem bordas
+Windowed	Ventana	Janela
+Windowed fullscreen	Pantalla completa en ventana	Tela cheia em janela
+File Tools	Archivos	Arquivos
+Toolbox	Caja de herramientas	Caixa de ferramentas
+Find duplicate files and empty folders, check a download, and make pictures smaller.	Encuentra archivos duplicados y carpetas vacías, comprueba una descarga y haz fotos más pequeñas.	Encontre arquivos duplicados e pastas vazias, confira um download e deixe fotos menores.
+Duplicate files and empty folders	Archivos duplicados y carpetas vacías	Arquivos duplicados e pastas vazias
+Looks inside your files, so only exact copies count, whatever their name is. Nothing is ticked or deleted by itself. What you delete goes to the Recycle Bin, and one copy always stays. Not for game folders: games need their own copies.	Mira dentro de tus archivos, así que solo cuentan las copias exactas, sin importar el nombre. Nada se marca ni se borra solo. Lo que borras va a la papelera, y siempre queda una copia. No es para carpetas de juegos: los juegos necesitan sus propias copias.	Olha dentro dos seus arquivos, então só cópias exatas contam, seja qual for o nome. Nada é marcado ou apagado sozinho. O que você apaga vai para a Lixeira, e uma cópia sempre fica. Não use em pastas de jogos: os jogos precisam das próprias cópias.
+Find duplicates	Buscar duplicados	Procurar duplicados
+Find empty folders	Buscar carpetas vacías	Procurar pastas vazias
+Move to the Recycle Bin	Mover a la papelera	Mover para a Lixeira
+Move {1} to the Recycle Bin	Mover {1} a la papelera	Mover {1} para a Lixeira
+Move {1} to the Recycle Bin ({2})	Mover {1} a la papelera ({2})	Mover {1} para a Lixeira ({2})
+Tick every extra copy	Marcar todas las copias de más	Marcar todas as cópias a mais
+Tick all	Marcar todo	Marcar tudo
+Untick all	Desmarcar todo	Desmarcar tudo
+Another folder...	Otra carpeta...	Outra pasta...
+Documents	Documentos	Documentos
+Pictures	Imágenes	Imagens
+Videos	Vídeos	Vídeos
+Show	Mostrar	Mostrar
+Check a download	Comprobar una descarga	Conferir um download
+Many sites show a checksum (SHA-256) next to a download. If yours is the same, the file arrived whole and is the one the site means.	Muchos sitios muestran una suma de verificación (SHA-256) junto a la descarga. Si la tuya es igual, el archivo llegó entero y es el que indica el sitio.	Muitos sites mostram uma soma de verificação (SHA-256) ao lado do download. Se a sua for igual, o arquivo chegou inteiro e é o que o site indica.
+Pick a file...	Elegir un archivo...	Escolher um arquivo...
+Copy SHA-256	Copiar SHA-256	Copiar SHA-256
+Paste the checksum from the website here	Pega aquí la suma de verificación del sitio web	Cole aqui a soma de verificação do site
+Paste the checksum from the website to compare.	Pega la suma de verificación del sitio web para comparar.	Cole a soma de verificação do site para comparar.
+No match. The file is damaged, another version, or not the real one. Do not open it; download it again.	No coincide. El archivo está dañado, es otra versión o no es el verdadero. No lo abras; descárgalo de nuevo.	Não bate. O arquivo está danificado, é outra versão ou não é o verdadeiro. Não abra; baixe de novo.
+That is not one SHA-256, SHA-1 or MD5 checksum. Copy only the long code.	Eso no es una suma SHA-256, SHA-1 o MD5. Copia solo el código largo.	Isso não é uma soma SHA-256, SHA-1 ou MD5. Copie só o código longo.
+Match ({1}). This is the file the website means.	Coincide ({1}). Este es el archivo que indica el sitio web.	Bate ({1}). Este é o arquivo que o site indica.
+The file could not be read: {1}	No se pudo leer el archivo: {1}	Não foi possível ler o arquivo: {1}
+Make pictures smaller	Hacer fotos más pequeñas	Deixar fotos menores
+Good for upload limits. Makes new files next to your pictures and leaves the originals alone. The new files do not carry the place and camera details a phone saves.	Útil para límites de subida. Crea archivos nuevos junto a tus fotos y no toca los originales. Los nuevos no llevan el lugar ni los datos de cámara que guarda un móvil.	Útil para limites de envio. Cria arquivos novos ao lado das suas fotos e não mexe nos originais. Os novos não levam o local nem os dados da câmera que o celular salva.
+Save as	Guardar como	Salvar como
+Longest side in pixels	Lado más largo en píxeles	Lado maior em pixels
+Same size	Mismo tamaño	Mesmo tamanho
+Quality: {1}%	Calidad: {1}%	Qualidade: {1}%
+Pick pictures...	Elegir fotos...	Escolher fotos...
+This folder is not scanned: {1}.	Esta carpeta no se analiza: {1}.	Esta pasta não é verificada: {1}.
+Windows and programs keep their files there. Pick a folder of yours in it	Windows y los programas guardan ahí sus archivos. Elige una carpeta tuya dentro	O Windows e os programas guardam arquivos aí. Escolha uma pasta sua dentro dela
+Windows, programs or games keep their files there	Windows, programas o juegos guardan ahí sus archivos	O Windows, programas ou jogos guardam arquivos aí
+Pick another folder.	Elige otra carpeta.	Escolha outra pasta.
+{1} files	{1} archivos	{1} arquivos
+{1} files, compared {2} of {3}	{1} archivos, comparados {2} de {3}	{1} arquivos, comparados {2} de {3}
+{1} empty folders. Some programs expect their empty folders, so tick only what you know.	{1} carpetas vacías. Algunos programas esperan sus carpetas vacías, así que marca solo lo que conozcas.	{1} pastas vazias. Alguns programas esperam suas pastas vazias, então marque só o que você conhece.
+No empty folders in here.	Aquí no hay carpetas vacías.	Não há pastas vazias aqui.
+The first 300 are shown.	Se muestran las primeras 300.	As primeiras 300 são mostradas.
+{1} files exist more than once. The extra copies take {2}.	{1} archivos existen más de una vez. Las copias de más ocupan {2}.	{1} arquivos existem mais de uma vez. As cópias a mais ocupam {2}.
+No duplicates in here.	Aquí no hay duplicados.	Não há duplicados aqui.
+The {1} biggest are shown.	Se muestran los {1} más grandes.	Os {1} maiores são mostrados.
+{1} copies, {2} each	{1} copias, {2} cada una	{1} cópias, {2} cada
+{1} files or folders could not be read.	{1} archivos o carpetas no se pudieron leer.	{1} arquivos ou pastas não puderam ser lidos.
+{1} (shares its space with another file, stays)	{1} (comparte su espacio con otro archivo, se queda)	{1} (divide o espaço com outro arquivo, fica)
+One copy has to stay, so this one is not ticked.	Tiene que quedar una copia, así que esta no se marca.	Uma cópia precisa ficar, então esta não é marcada.
+Scan finished.	Análisis terminado.	Verificação concluída.
+Checking and moving {1} of {2}...	Comprobando y moviendo {1} de {2}...	Conferindo e movendo {1} de {2}...
+Moved {1} to the Recycle Bin.	Se movieron {1} a la papelera.	{1} movidos para a Lixeira.
+Moved {1} to the Recycle Bin, {2}. Empty the bin to get the space back.	Se movieron {1} a la papelera, {2}. Vacía la papelera para recuperar el espacio.	{1} movidos para a Lixeira, {2}. Esvazie a Lixeira para recuperar o espaço.
+{1} not deleted:	{1} sin borrar:	{1} não apagados:
+Move to the Recycle Bin?	¿Mover a la papelera?	Mover para a Lixeira?
+Each one is checked again first. You can restore them from the Recycle Bin.	Cada uno se comprueba otra vez antes. Puedes restaurarlos desde la papelera.	Cada um é conferido de novo antes. Você pode restaurá-los pela Lixeira.
+This folder is in OneDrive, so they also go away on your other devices.	Esta carpeta está en OneDrive, así que también desaparecen en tus otros dispositivos.	Esta pasta está no OneDrive, então eles também somem nos seus outros aparelhos.
+{1}: it changed after the scan	{1}: cambió después del análisis	{1}: mudou depois da verificação
+{1}: it is the last copy	{1}: es la última copia	{1}: é a última cópia
+{1}: it is no longer there	{1}: ya no está ahí	{1}: não está mais lá
+{1}: no other copy with the same content is left	{1}: no queda otra copia con el mismo contenido	{1}: não sobrou outra cópia com o mesmo conteúdo
+{1}: the Recycle Bin of this drive cannot take it	{1}: la papelera de esta unidad no lo admite	{1}: a Lixeira desta unidade não aceita
+{1}: something is in it now	{1}: ahora tiene algo dentro	{1}: agora tem algo dentro
+New pictures: {1}. {2} became {3}.	Fotos nuevas: {1}. {2} pasaron a {3}.	Fotos novas: {1}. {2} viraram {3}.
+No new pictures were made.	No se creó ninguna foto nueva.	Nenhuma foto nova foi criada.
+{1} could not be made:	{1} no se pudieron crear:	{1} não puderam ser criadas:
+A screen color picker, tricks for your windows, and Windows tools most people never find.	Un selector de color de pantalla, trucos para tus ventanas y herramientas de Windows que casi nadie encuentra.	Um seletor de cor da tela, truques para suas janelas e ferramentas do Windows que quase ninguém encontra.
+Screen color picker	Selector de color de pantalla	Seletor de cor da tela
+Hype Tweaks steps aside and freezes the screen. Click any spot to copy its color code. Esc or a right click cancels.	Hype Tweaks se aparta y congela la pantalla. Haz clic en cualquier punto para copiar su código de color. Esc o clic derecho cancela.	O Hype Tweaks sai da frente e congela a tela. Clique em qualquer ponto para copiar o código da cor. Esc ou clique direito cancela.
+Pick from the screen	Elegir en la pantalla	Escolher na tela
+Another program is using the clipboard. Try again.	Otro programa está usando el portapapeles. Inténtalo de nuevo.	Outro programa está usando a área de transferência. Tente de novo.
+The screen could not be read: {1}	No se pudo leer la pantalla: {1}	Não foi possível ler a tela: {1}
+Window tricks	Trucos de ventanas	Truques de janelas
+Put all back	Devolver todo	Voltar tudo
+Keep a window on top, look through it, or let a windowed game fill the screen without a border. All of it goes back to normal when you close Hype Tweaks.	Mantén una ventana encima, mira a través de ella o haz que un juego en ventana llene la pantalla sin borde. Todo vuelve a la normalidad al cerrar Hype Tweaks.	Mantenha uma janela por cima, veja através dela ou faça um jogo em janela ocupar a tela sem borda. Tudo volta ao normal quando você fecha o Hype Tweaks.
+Some games and anti-cheats do not like it when another program changes their window. If the game has its own borderless setting, use that. Games known to have strict anti-cheat (Valorant, Fortnite, Call of Duty and others) are left out.	A algunos juegos y anti-cheats no les gusta que otro programa cambie su ventana. Si el juego tiene su propia opción sin bordes, usa esa. Los juegos con anti-cheat estricto (Valorant, Fortnite, Call of Duty y otros) no aparecen.	Alguns jogos e anti-cheats não gostam que outro programa mude a janela deles. Se o jogo tem a própria opção sem bordas, use essa. Jogos com anti-cheat rígido (Valorant, Fortnite, Call of Duty e outros) ficam de fora.
+On top	Encima	Por cima
+See-through {1}%	Transparente {1}%	Transparente {1}%
+Put back	Devolver	Voltar
+Click again for more: 85%, 70%, 50%, normal	Haz clic otra vez para más: 85%, 70%, 50%, normal	Clique de novo para mais: 85%, 70%, 50%, normal
+No windows are open. Open a program, then click Refresh.	No hay ventanas abiertas. Abre un programa y haz clic en Actualizar.	Não há janelas abertas. Abra um programa e clique em Atualizar.
+That window is closed or does not answer right now.	Esa ventana está cerrada o no responde ahora.	Essa janela está fechada ou não responde agora.
+That window does not allow it, or does not answer right now.	Esa ventana no lo permite o no responde ahora.	Essa janela não permite ou não responde agora.
+Your windows are back to normal.	Tus ventanas vuelven a la normalidad.	Suas janelas voltaram ao normal.
+Hidden Windows tools	Herramientas ocultas de Windows	Ferramentas escondidas do Windows
+God Mode	Modo Dios	Modo Deus
+Every Control Panel setting in one long, searchable list.	Todos los ajustes del Panel de control en una sola lista con búsqueda.	Todas as opções do Painel de Controle em uma só lista com busca.
+Reliability Monitor	Monitor de confiabilidad	Monitor de Confiabilidade
+A day by day chart of crashes, failed updates and new programs. Good for finding out when trouble began.	Un gráfico día a día de cierres, actualizaciones fallidas y programas nuevos. Útil para saber cuándo empezó el problema.	Um gráfico dia a dia de travamentos, atualizações com falha e programas novos. Bom para descobrir quando o problema começou.
+Battery report	Informe de batería	Relatório da bateria
+How much your laptop battery can still hold compared to when it was new.	Cuánta carga admite aún la batería de tu portátil frente a cuando era nueva.	Quanto a bateria do seu notebook ainda segura em comparação com quando era nova.
+Resource Monitor	Monitor de recursos	Monitor de Recursos
+Which program is using your drive, network, CPU or memory right now, in detail.	Qué programa usa ahora tu disco, red, CPU o memoria, con detalle.	Qual programa está usando seu disco, rede, CPU ou memória agora, em detalhes.
+Every app in one folder	Todas las apps en una carpeta	Todos os apps em uma pasta
+All installed apps, Store apps too. Drag one to the desktop to make a shortcut.	Todas las apps instaladas, también las de la Store. Arrastra una al escritorio para crear un acceso directo.	Todos os apps instalados, também os da Store. Arraste um para a área de trabalho para criar um atalho.
+Shortcuts you put in here start with Windows.	Los accesos directos que pongas aquí se abren con Windows.	Os atalhos que você colocar aqui abrem com o Windows.
+ClearType tuner	Ajuste de ClearType	Ajuste do ClearType
+Makes text sharper: pick what looks best on your screen.	Hace el texto más nítido: elige lo que se ve mejor en tu pantalla.	Deixa o texto mais nítido: escolha o que fica melhor na sua tela.
+Screen calibration	Calibración de pantalla	Calibração da tela
+A guided check of gamma, brightness, contrast and color.	Una revisión guiada de gamma, brillo, contraste y color.	Uma verificação guiada de gama, brilho, contraste e cor.
+Memory test	Prueba de memoria	Teste de memória
+Restarts the PC and checks your RAM for errors. It asks before it restarts.	Reinicia el PC y busca errores en la RAM. Pregunta antes de reiniciar.	Reinicia o PC e procura erros na RAM. Pergunta antes de reiniciar.
+DirectX check	Diagnóstico de DirectX	Diagnóstico do DirectX
+Graphics, sound and driver details. Support often asks for this file.	Detalles de gráficos, sonido y controladores. El soporte suele pedir este archivo.	Detalhes de vídeo, som e drivers. O suporte costuma pedir esse arquivo.
+System Information	Información del sistema	Informações do Sistema
+Everything Windows knows about your hardware, drivers and BIOS.	Todo lo que Windows sabe de tu hardware, controladores y BIOS.	Tudo o que o Windows sabe sobre seu hardware, drivers e BIOS.
+Steps Recorder	Grabación de acciones	Gravador de Passos
+Takes a picture of every click, to show someone what goes wrong. Microsoft is going to remove it.	Hace una captura en cada clic, para mostrar a alguien qué falla. Microsoft lo va a eliminar.	Tira uma foto da tela a cada clique, para mostrar a alguém o que dá errado. A Microsoft vai removê-lo.
+Making the battery report...	Creando el informe de batería...	Criando o relatório da bateria...
+The battery report opens in your browser.	El informe de batería se abre en tu navegador.	O relatório da bateria abre no seu navegador.
+Windows could not make a battery report.	Windows no pudo crear el informe de batería.	O Windows não conseguiu criar o relatório da bateria.
+Finds files you have twice and empty folders, checks a download against its checksum, and makes pictures smaller.	Encuentra archivos repetidos y carpetas vacías, compara una descarga con su suma de verificación y hace fotos más pequeñas.	Encontra arquivos repetidos e pastas vazias, compara um download com sua soma de verificação e deixa fotos menores.
+Pick any color on the screen, keep a window on top, make it see-through or borderless, and open Windows tools most people never find.	Toma cualquier color de la pantalla, deja una ventana encima, hazla transparente o sin bordes y abre herramientas de Windows que casi nadie encuentra.	Pegue qualquer cor da tela, deixe uma janela por cima, transparente ou sem bordas, e abra ferramentas do Windows que quase ninguém encontra.
+Scan progress	Progreso del análisis	Progresso da verificação
+Check progress	Progreso de la comprobación	Progresso da conferência
+Picture progress	Progreso de las fotos	Progresso das fotos
+Checksum from the website	Suma de verificación del sitio web	Soma de verificação do site
+Checksums of the file	Sumas de verificación del archivo	Somas de verificação do arquivo
+Picture quality	Calidad de la foto	Qualidade da foto
+Click to copy	Haz clic para copiar	Clique para copiar
+Done.	Hecho.	Pronto.
+Frame rate and input delay	FPS y retraso de entrada	FPS e atraso de entrada
+Rendering mode	Modo de renderizado	Modo de renderização
+Performance gives by far the most FPS. DirectX 12 is needed for Nanite and Lumen.	Rendimiento da con diferencia más FPS. DirectX 12 hace falta para Nanite y Lumen.	Desempenho dá de longe mais FPS. O DirectX 12 é necessário para Nanite e Lumen.
+FPS limit in the lobby	Límite de FPS en la sala	Limite de FPS no lobby
+A low limit keeps your PC cool and quiet between matches.	Un límite bajo mantiene el PC fresco y silencioso entre partidas.	Um limite baixo mantém o PC frio e silencioso entre partidas.
+On + Boost	Activado + Boost	Ligado + Boost
+Show FPS	Mostrar FPS	Mostrar FPS
+The game's own FPS counter.	El contador de FPS del propio juego.	O contador de FPS do próprio jogo.
+Picture sharpness	Nitidez de la imagen	Nitidez da imagem
+3D resolution	Resolución 3D	Resolução 3D
+Lower is blurrier but much faster when your graphics card is the limit.	Más baja se ve más borrosa, pero va mucho más rápido si tu tarjeta gráfica es el límite.	Mais baixa fica mais borrada, mas muito mais rápida quando a placa de vídeo é o limite.
+Dynamic resolution	Resolución dinámica	Resolução dinâmica
+Lowers the resolution by itself in busy fights. Off keeps the picture steady.	Baja la resolución sola en combates intensos. Apagado mantiene la imagen estable.	Baixa a resolução sozinha em lutas intensas. Desligado mantém a imagem estável.
+Smooths edges. Off is sharpest and fastest; DLSS needs an RTX card.	Suaviza los bordes. Apagado es lo más nítido y rápido; DLSS necesita una tarjeta RTX.	Suaviza as bordas. Desligado é o mais nítido e rápido; o DLSS precisa de uma placa RTX.
+Blurs the picture when you turn. Off makes players easier to see.	Desenfoca la imagen al girar. Apagado hace más fácil ver a los jugadores.	Desfoca a imagem quando você vira. Desligado deixa os jogadores mais fáceis de ver.
+Graphics quality	Calidad gráfica	Qualidade gráfica
+View distance	Distancia de visión	Distância de visão
+How far buildings and items are drawn.	Hasta dónde se dibujan edificios y objetos.	Até onde construções e itens são desenhados.
+Near	Cerca	Perto
+Far	Lejos	Longe
+The biggest FPS cost. Off also makes dark spots easier to see into.	Lo que más FPS cuesta. Apagado también deja ver mejor en las zonas oscuras.	O que mais custa FPS. Desligado também deixa ver melhor nos cantos escuros.
+Global illumination	Iluminación global	Iluminação global
+How light bounces. The two highest levels are Lumen, which is very heavy.	Cómo rebota la luz. Los dos niveles más altos son Lumen, que es muy pesado.	Como a luz reflete no ambiente. Os dois níveis mais altos são Lumen, que é muito pesado.
+Reflections	Reflejos	Reflexos
+Water and shiny surfaces.	Agua y superficies brillantes.	Água e superfícies brilhantes.
+Textures	Texturas	Texturas
+Effects	Efectos	Efeitos
+Explosions, smoke and water. Low keeps FPS steady in fights.	Explosiones, humo y agua. Bajo mantiene los FPS estables en combate.	Explosões, fumaça e água. Baixo mantém o FPS estável nas lutas.
+Post processing	Posprocesado	Pós-processamento
+Bloom, contrast and glow.	Resplandor, contraste y brillos.	Bloom, contraste e brilhos.
+Foliage	Vegetación	Vegetação
+Bushes and trees.	Arbustos y árboles.	Arbustos e árvores.
+Shading	Sombreado	Sombreamento
+Detail of surfaces and materials.	Detalle de superficies y materiales.	Detalhe de superfícies e materiais.
+Landscape	Paisaje	Paisagem
+Detail of the ground.	Detalle del terreno.	Detalhe do terreno.
+Decorative grass only.	Solo la hierba decorativa.	Só a grama decorativa.
+Nanite	Nanite	Nanite
+Very detailed buildings and objects. Heavy, and only works with DirectX 12.	Edificios y objetos muy detallados. Pesado, y solo funciona con DirectX 12.	Construções e objetos muito detalhados. Pesado, e só funciona com DirectX 12.
+Ray tracing	Trazado de rayos (ray tracing)	Ray tracing
+The heaviest setting there is.	El ajuste más pesado que hay.	A opção mais pesada que existe.
+Mouse, sound and screen	Ratón, sonido y pantalla	Mouse, som e tela
+On = the same hand movement always turns you the same amount.	Activado = el mismo movimiento de la mano siempre te gira lo mismo.	Ligado = o mesmo movimento da mão sempre vira você o mesmo tanto.
+3D headphones	Auriculares 3D	Fones 3D
+Makes it easier to hear where steps come from. Only with headphones.	Ayuda a oír de dónde vienen los pasos. Solo con auriculares.	Ajuda a ouvir de onde vêm os passos. Só com fones de ouvido.
+Sound quality	Calidad del sonido	Qualidade do som
+Low saves a little processor time.	Bajo ahorra un poco de procesador.	Baixo poupa um pouco do processador.
+The game's gamma. 2.2 is normal; higher is brighter.	La gamma del juego. 2.2 es lo normal; más alto es más brillante.	A gama do jogo. 2.2 é o normal; mais alto é mais claro.
+HDR	HDR	HDR
+Only for HDR screens.	Solo para pantallas HDR.	Só para telas HDR.
+Half rate	A la mitad	Metade da taxa
+View	Vista	Visão
+60 to 90. Higher shows more around you, but everything looks smaller.	De 60 a 90. Más alto muestra más a tu alrededor, pero todo se ve más pequeño.	De 60 a 90. Mais alto mostra mais ao seu redor, mas tudo parece menor.
+Aspect ratio	Relación de aspecto	Proporção da tela
+4:3 and similar stretch the picture, so enemies look wider.	4:3 y similares estiran la imagen, así los enemigos se ven más anchos.	4:3 e parecidos esticam a imagem, então os inimigos parecem mais largos.
+Automatic	Automático	Automático
+0 to 100. 50 is normal.	De 0 a 100. 50 es lo normal.	De 0 a 100. 50 é o normal.
+Render scale	Escala de renderizado	Escala de renderização
+Sharpness	Nitidez	Nitidez
+Makes the smoothed picture crisper.	Hace más nítida la imagen suavizada.	Deixa mais nítida a imagem suavizada.
+Very high	Muy alta	Muito alta
+Level of detail	Nivel de detalle	Nível de detalhe
+Detail of objects far away.	Detalle de los objetos lejanos.	Detalhe dos objetos distantes.
+Detail of light and surfaces.	Detalle de la luz y las superficies.	Detalhe da luz e das superfícies.
+Medium or higher also shows the shadows of players.	Medio o más también muestra las sombras de los jugadores.	Médio ou mais também mostra as sombras dos jogadores.
+Shiny floors and glass.	Suelos brillantes y cristales.	Pisos brilhantes e vidros.
+Smoke, dust and debris.	Humo, polvo y escombros.	Fumaça, poeira e destroços.
+Lens effects	Efectos de lente	Efeitos de lente
+Glow and flares around lights. Off is clearer.	Resplandor y destellos alrededor de las luces. Apagado se ve más claro.	Brilho e reflexos em volta das luzes. Desligado fica mais claro.
+Bloom + flares	Resplandor + destellos	Bloom + reflexos
+Blur when aiming	Desenfoque al apuntar	Desfoque ao mirar
+Blurs the edges while you aim. Off is clearer.	Desenfoca los bordes mientras apuntas. Apagado se ve más claro.	Desfoca as bordas enquanto você mira. Desligado fica mais claro.
+Horizontal sensitivity	Sensibilidad horizontal	Sensibilidade horizontal
+1 to 100.	De 1 a 100.	De 1 a 100.
+Vertical sensitivity	Sensibilidad vertical	Sensibilidade vertical
+1 to 100. The same as horizontal is best for most players.	De 1 a 100. Igual que la horizontal es lo mejor para casi todos.	De 1 a 100. Igual à horizontal é o melhor para quase todos.
+Aiming sensitivity	Sensibilidad al apuntar	Sensibilidade ao mirar
+1 to 100, the same for every sight. Turns off separate values per sight.	De 1 a 100, igual para todas las miras. Desactiva los valores por mira.	De 1 a 100, igual para todas as miras. Desliga os valores separados por mira.
+Raw input	Entrada directa (raw input)	Entrada direta (raw input)
+Reads the mouse directly, without Windows settings in between.	Lee el ratón directamente, sin los ajustes de Windows de por medio.	Lê o mouse diretamente, sem as opções do Windows no meio.
+Frame rate and picture	FPS e imagen	FPS e imagem
+Roblox stops at 60 unless you raise this.	Roblox se queda en 60 si no subes esto.	O Roblox para em 60 se você não aumentar isto.
+Graphics level	Nivel gráfico	Nível gráfico
+Lower means more FPS and a shorter view.	Más bajo da más FPS y se ve menos lejos.	Mais baixo dá mais FPS e menos distância de visão.
+Starts Roblox in fullscreen.	Inicia Roblox a pantalla completa.	Inicia o Roblox em tela cheia.
+Performance stats	Estadísticas de rendimiento	Estatísticas de desempenho
+Shows memory, processor and ping at the top of the game.	Muestra memoria, procesador y ping arriba en el juego.	Mostra memória, processador e ping no topo do jogo.
+Reduce motion	Reducir movimiento	Reduzir movimento
+Fewer menu animations.	Menos animaciones en los menús.	Menos animações nos menus.
+Controls and sound	Controles y sonido	Controles e som
+0.1 to 10. 1 is normal.	De 0.1 a 10. 1 es lo normal.	De 0.1 a 10. 1 é o normal.
+Shift lock	Bloqueo con Shift (Shift Lock)	Trava com Shift (Shift Lock)
+Lets you press Shift to lock the camera behind you, in games that allow it.	Permite pulsar Shift para fijar la cámara detrás de ti, en juegos que lo admiten.	Permite apertar Shift para travar a câmera atrás de você, em jogos que aceitam isso.
+Invert camera	Invertir cámara	Inverter câmera
+Turns up and down around.	Cambia arriba por abajo.	Troca cima por baixo.
+Volume	Volumen	Volume
+The main volume inside Roblox.	El volumen general dentro de Roblox.	O volume geral dentro do Roblox.
+Screen	Pantalla	Tela
+Chat window	Ventana de chat	Janela de chat
+Open or closed when a game starts.	Abierta o cerrada al empezar un juego.	Aberta ou fechada quando um jogo começa.
+Player list	Lista de jugadores	Lista de jogadores
+The list at the top right.	La lista de arriba a la derecha.	A lista no canto superior direito.
+Player names	Nombres de jugadores	Nomes dos jogadores
+Names above the heads of players.	Nombres sobre la cabeza de los jugadores.	Nomes acima da cabeça dos jogadores.
+Size of the text in Roblox menus.	Tamaño del texto en los menús de Roblox.	Tamanho do texto nos menus do Roblox.
+Larger	Más grande	Maior
+Largest	El más grande	O maior
+Fast flags	Fast flags	Fast flags
+Low textures save video memory and look plain.	Las texturas bajas ahorran memoria de vídeo y se ven simples.	Texturas baixas poupam memória de vídeo e parecem simples.
+Lowest	Mínimo	Mínimo
+Edge smoothing (MSAA)	Suavizado de bordes (MSAA)	Suavização de bordas (MSAA)
+Off is fastest, 4x is smoothest.	Apagado es lo más rápido, 4x lo más suave.	Desligado é o mais rápido, 4x o mais suave.
+Graphics engine	Motor gráfico	Motor gráfico
+Try another one if Roblox stutters or crashes.	Prueba otro si Roblox da tirones o se cierra.	Tente outro se o Roblox travar ou fechar.
+Off removes the moving grass on terrain.	Apagado quita la hierba que se mueve en el terreno.	Desligado tira a grama que se mexe no terreno.
+Light updates	Actualización de la luz	Atualização da luz
+Paused saves processor time, but light and shadows of moving things can look wrong.	En pausa ahorra procesador, pero la luz y las sombras de lo que se mueve pueden verse mal.	Pausada poupa processador, mas a luz e as sombras do que se move podem ficar erradas.
+Paused	En pausa	Pausada
+A plain gray sky.	Un cielo gris liso.	Um céu cinza liso.
+Objects far away	Objetos lejanos	Objetos distantes
+Low draws simple shapes sooner.	Bajo dibuja antes formas simples.	Baixo desenha formas simples mais cedo.
+Low detail	Poco detalle	Pouco detalhe
+Windows display scaling	Escalado de pantalla de Windows	Escala de tela do Windows
+Off draws every pixel of a high resolution screen: sharper, but slower.	Apagado dibuja cada píxel de una pantalla de alta resolución: más nítido, pero más lento.	Desligado desenha cada pixel de uma tela de alta resolução: mais nítido, mas mais lento.
+Alt+Enter fullscreen	Pantalla completa con Alt+Enter	Tela cheia com Alt+Enter
+Lets Alt+Enter switch to real fullscreen, with less input delay.	Alt+Enter cambia a pantalla completa real, con menos retraso de entrada.	Alt+Enter muda para tela cheia real, com menos atraso de entrada.
+Quality	Calidad	Qualidade
+Fast	Rápido	Rápido
+Its own settings, and the Windows tweaks that suit it. One click changes one thing.	Sus propios ajustes y los de Windows que le van bien. Cada clic cambia una cosa.	As opções do próprio jogo e os ajustes do Windows que combinam com ele. Cada clique muda uma coisa.
+Quick setup	Configuración rápida	Configuração rápida
+Sets the graphics below in one go; sensitivity and resolution stay yours.	Pone los gráficos de abajo de una vez; la sensibilidad y la resolución siguen siendo las tuyas.	Define os gráficos abaixo de uma vez; a sensibilidade e a resolução continuam as suas.
+Changes go to all {1} accounts on this PC.	Los cambios van a las {1} cuentas de este PC.	As mudanças vão para as {1} contas deste PC.
+{1} has no settings file yet	{1} aún no tiene archivo de ajustes	{1} ainda não tem arquivo de opções
+Install the game, start it once and change any setting in it. Then its settings show up here.	Instala el juego, ábrelo una vez y cambia cualquier ajuste. Después sus ajustes salen aquí.	Instale o jogo, abra uma vez e mude qualquer opção. Depois as opções dele aparecem aqui.
+Resolution, priority, colors and Game Mode	Resolución, prioridad, colores y modo juego	Resolução, prioridade, cores e Modo Jogo
+What Hype Tweaks switches while this game runs, and puts back when you close it.	Lo que Hype Tweaks cambia mientras juegas y devuelve al cerrar el juego.	O que o Hype Tweaks muda enquanto o jogo roda e devolve quando você fecha.
+The marked choice is what the game uses now.	La opción marcada es la que usa el juego ahora.	A opção marcada é a que o jogo usa agora.
+Only flags that Roblox itself allows. Roblox can take one off its list at any time; it then does nothing. Hype Tweaks puts them back after a Roblox update.	Solo flags que el propio Roblox permite. Roblox puede quitar una de su lista cuando quiera; entonces no hace nada. Hype Tweaks las vuelve a poner tras una actualización de Roblox.	Só flags que o próprio Roblox permite. O Roblox pode tirar uma da lista quando quiser; aí ela não faz nada. O Hype Tweaks as coloca de volta depois de uma atualização do Roblox.
+{1} more setting(s) are not in your settings file, so they are not shown.	{1} ajuste(s) más no están en tu archivo de ajustes, así que no se muestran.	Mais {1} opção(ões) não estão no seu arquivo de opções, por isso não aparecem.
+Picked for this kind of game (the {1} profile). They work for every game.	Elegidos para este tipo de juego (el perfil {1}). Sirven para todos los juegos.	Escolhidos para este tipo de jogo (o perfil {1}). Servem para todos os jogos.
+Everything this profile turns on. Switch single tweaks on or off as you like.	Todo lo que activa este perfil. Enciende o apaga cada ajuste como quieras.	Tudo que este perfil liga. Ligue ou desligue cada ajuste como quiser.
+Turn all on also undoes tweaks that only belong to another profile.	Activar todo también deshace los ajustes que solo son de otro perfil.	Ativar tudo também desfaz os ajustes que são só de outro perfil.
+{1} of {2} are on	{1} de {2} activados	{1} de {2} ligados
+Not for this PC	No es para este PC	Não é para este PC
+Not for this PC: turn it off	No es para este PC: apágalo	Não é para este PC: desligue
+Not set up on this PC	Sin configurar en este PC	Não configurado neste PC
+{1} settings	Ajustes: {1}	Opções: {1}
+{1}: enter a number from {2} to {3}.	{1}: escribe un número de {2} a {3}.	{1}: digite um número de {2} a {3}.
+{1}: saved. Start the game to use it.	{1}: guardado. Inicia el juego para usarlo.	{1}: salvo. Inicie o jogo para usar.
+{1} already uses this.	{1} ya usa esto.	{1} já usa isto.
+Roblox: saved. Restart Roblox to use it.	Roblox: guardado. Reinicia Roblox para usarlo.	Roblox: salvo. Reinicie o Roblox para usar.
+{1} is not in your Game Hub yet. Press Scan for games there.	{1} aún no está en Juegos. Pulsa allí Buscar juegos.	{1} ainda não está em Jogos. Aperte Procurar jogos lá.
+Selected	Seleccionado	Selecionado
+Not reported	No informado	Não informado
+RAM + page file	RAM + paginación	RAM + paginação
+Long code of letters and numbers	Código largo de letras y números	Código longo de letras e números
 '@
 $Langs = [ordered]@{ '' = 'English'; es = "Espa$([char]0xF1)ol"; pt = "Portugu$([char]0xEA)s" }
 function Read-Lang([string]$To) {   # English -> translation
@@ -8436,14 +9727,18 @@ $AxNames = @{ BtnMin = 'Minimize'; BtnFull = 'Fullscreen'; BtnBell = 'Notificati
     SlPtr = 'Pointer speed'; SlCps = 'Clicks per second'; SlFkDelay = 'Delay before repeat'; SlFkRate = 'Repeat every'; SlVib = 'Digital vibrance'; SlBright = 'Brightness'; SlContrast = 'Contrast'; SlGamma = 'Gamma'; SlTemp = 'Color temperature'
     SlBoost = 'Volume booster'; SlOcPl = 'Graphics card power limit'; SlDz = 'Deadzone check'; SlRumble = 'Vibration strength'; SlCurve = 'Stick curve'; SlAntiDz = 'Anti-deadzone'; SlOuterDz = 'Outer deadzone'; SlTrigDz = 'Trigger deadzone'; SlTrigCurve = 'Trigger curve' }
 $AxNames.TxtRgbHex = 'Lighting color as a hex code'; $AxNames.SlRgbBright = 'Lighting brightness'; $AxNames.SlRgbSpeed = 'Lighting effect speed'; $AxNames.RgbBusy = 'Search progress'
-$AxNames.MicBar = 'Microphone level'; $AxNames.BigBusy = 'Scan progress'
+$AxNames.TxtTipFind = 'Search tips'; $AxNames.BtnTipHide = 'Hide the tip of the day'
+$AxNames.MicBar = 'Microphone level'; $AxNames.StuckBusy = 'Delete progress'; $AxNames.BigBusy = 'Scan progress'
 $AxNames.SwCross = 'Show the crosshair'; $AxNames.SwCrossGame = 'Show the crosshair only while a game runs'; $AxNames.TxtCrossHex = 'Crosshair color as a hex code'; $AxNames.AimPad = 'Test area'
+$AxNames.SwAchPop = 'Show a popup when I earn one'; $AxNames.BarAch = 'Progress to the next level'; $AxNames.SwDesk = 'Show live numbers on my desktop'; $AxNames.SwDeskLock = 'Lock its position'; $AxNames.SlDeskSee = 'See-through'
 $AxNames.SwAwake = 'Keep the PC awake'; $AxNames.SwRecap = 'Weekly recap'; $AxNames.SwFree = 'Free games alert'; $AxNames.SwMicMute = 'Mute the microphone everywhere'; $AxNames.SwDim = 'Dim the other screens while you play'; $AxNames.SlDim = 'Darkness'
 $AxNames.BtnLookBase = 'Pick the back color'; $AxNames.BtnLookInk = 'Pick the text color'; $AxNames.BtnLookBaseNo = 'Normal back color'; $AxNames.BtnLookInkNo = 'Normal text color'
+$AxNames.FindBusy = 'Scan progress'; $AxNames.SumBusy = 'Check progress'; $AxNames.PicBusy = 'Picture progress'; $AxNames.TxtSumWant = 'Checksum from the website'; $AxNames.TxtSums = 'Checksums of the file'; $AxNames.SlPicQ = 'Picture quality'
 $AxNames.BtnModeSimple = 'Simple mode'; $AxNames.BtnModeFull = 'All pages mode'; $AxNames.SlBgDim = 'How much the background picture is darkened'
+try { [Windows.Automation.AutomationProperties]::SetLiveSetting($ui.TxtStatus, 'Polite') } catch { }   # .NET 4.7.1 and newer
 foreach ($k in $AxNames.Keys) { [Windows.Automation.AutomationProperties]::SetName($ui[$k], [HT.Live]::Of($AxNames[$k])) }
 
-$TagColors = @{ Recommended = '#2A2A2F', '#F2F2F4'; Active = '#C81E3A', '#FFFFFF'; Advanced = '#3A2A12', '#FFB648'; Restart = '#232327', '#D6D6DC'; 'Sign out' = '#232327', '#D6D6DC'; 'Best for this PC' = '#123326', '#3DDC97'; Default = '#1E1E22', '#A0A0A8' }
+$TagColors = @{ Recommended = '#2A2A2F', '#F2F2F4'; Active = '#C81E3A', '#FFFFFF'; Advanced = '#3A2A12', '#FFB648'; Restart = '#232327', '#D6D6DC'; 'Sign out' = '#232327', '#D6D6DC'; 'Best for this PC' = '#123326', '#3DDC97'; 'Not for this PC: turn it off' = '#3A2A12', '#FFB648'; Default = '#1E1E22', '#A0A0A8' }
 # drops control characters XML forbids: some installers leave a hidden NUL at the end of their name (Roblox does)
 function ConvertTo-XmlText($s) { [Security.SecurityElement]::Escape(("$s" -replace '[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]').Trim()) }
 
@@ -8486,7 +9781,8 @@ function New-Switch($Tag, [bool]$On, [scriptblock]$OnClick) {
 }
 function Set-Status([string]$Msg, [bool]$IsError = $false) {
     $ui.TxtStatus.Text = "$(Get-Date -Format 'HH:mm:ss')   $Msg"
-    $ui.TxtStatus.Foreground = if ($IsError) { '#FF7A8F' } else { '#9A9AA2' }
+    $ui.TxtStatus.Foreground = if ($IsError) { '#FF7A8F' } else { '#9A9AA2' }; $ui.TxtStatus.FontWeight = if ($IsError) { 'SemiBold' } else { 'Normal' }; $ui.TxtStatus.ToolTip = $Msg
+    try { $peer = [Windows.Automation.Peers.UIElementAutomationPeer]::FromElement($ui.TxtStatus); if ($peer) { $peer.RaiseAutomationEvent('LiveRegionChanged') } } catch { }   # read out by screen readers (needs .NET 4.7.1)
 }
 function Set-Busy([bool]$On, [string]$Msg) {
     foreach ($b in 'BtnOptimize', 'BtnRestore', 'BtnPing', 'BtnDnsBench') { $ui[$b].IsEnabled = -not $On }
@@ -8512,12 +9808,12 @@ function Invoke-Bg([scriptblock]$Work, $Arg, [scriptblock]$Done) {
 
 # ---------------------------------------------------------------- tweak cards
 $Cards = New-Object System.Collections.ArrayList
-# switch = state, Undo button = restore the backed-up original (shown only when a backup exists), red strip = active
+# switch = state, Undo button = restore the backed-up original (shown only while the tweak is on and a backup exists; the right-click menu always has it), red strip = active
 function Update-Card($C, $Backup) {
     $on = Test-Tweak $C.T
     $C.Sw.IsChecked = $on
     $C.Strip.Visibility = if ($on) { 'Visible' } else { 'Hidden' }
-    $C.Undo.Visibility = if ($Backup.ContainsKey($C.T.Id)) { 'Visible' } else { 'Collapsed' }
+    $C.Undo.Visibility = if ($on -and $Backup.ContainsKey($C.T.Id)) { 'Visible' } else { 'Collapsed' }
 }
 function Invoke-CardAction($C, [bool]$Apply) {
     $t = $C.T
@@ -8584,7 +9880,8 @@ function Update-Search([string]$Q) {
         }
         $ui.SearchList.Children.Insert(0, $wp)
     }
-    $ui.TxtSearchCount.Text = "$hits tweak(s)$(if ($pg) { " and $($pg.Count) page(s)" }) match `"$Q`""
+    if (-not $hits -and -not $pg) { [void]$ui.SearchList.Children.Add((New-Card 'Nothing found' 'Try a shorter word, like "fps", "mouse" or "wifi".' @() $null)) }
+    $ui.TxtSearchCount.Text = "Found $hits tweak$(if ($hits -ne 1) { 's' })$(if ($pg) { " and $($pg.Count) page$(if ($pg.Count -ne 1) { 's' })" }) for `"$Q`""
     $ui.PageSearch.Visibility = 'Visible'; if ($script:Simple) { $ui.BtnHome.Visibility = 'Visible' }
 }
 
@@ -8724,16 +10021,13 @@ function Show-Bench($Runs, [switch]$Animate) {
         }
         $w = [math]::Round(100 * [math]::Min($pts, 1500) / 1500)
         $ui.BenchTiles.Children.Add([HT.Theme]::Parse(@"
-<Grid Margin="6" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
-  <Border CornerRadius="10" Background="#2A2A2F" Margin="5,5,-5,-5"/>
-  <Border CornerRadius="10" Background="#151517" BorderBrush="#3A3A40" BorderThickness="2.5" Padding="14,12"><StackPanel>
-    <TextBlock Text="$(ConvertTo-XmlText $p.L.ToUpper())" Foreground="#9A9AA2" FontSize="11" FontWeight="Bold"/>
-    <TextBlock FontFamily="Segoe UI Black" FontSize="22" Foreground="White"><Run Text="$v"/><Run Text=" $($p.U)" FontSize="12" Foreground="#9A9AA2"/></TextBlock>
-    <Grid Height="10" Margin="0,8,0,4"><Grid.ColumnDefinitions><ColumnDefinition Width="$w*"/><ColumnDefinition Width="$(100 - $w)*"/></Grid.ColumnDefinitions>
-      <Border Grid.ColumnSpan="2" CornerRadius="5" Background="#232327"/><Border CornerRadius="5" Background="#FF2E4A"/></Grid>
+<Border Margin="5,0,5,10" CornerRadius="10" Background="#111113" BorderBrush="#1F1F23" BorderThickness="1" Padding="14,12" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"><StackPanel>
+    <TextBlock Text="$(ConvertTo-XmlText $p.L.ToUpper())" Foreground="#8E8E96" FontSize="11" FontWeight="SemiBold"/>
+    <TextBlock FontWeight="Bold" FontSize="22" Foreground="White"><Run Text="$v"/><Run Text=" $($p.U)" FontSize="12" Foreground="#9A9AA2"/></TextBlock>
+    <Grid Height="6" Margin="0,8,0,6"><Grid.ColumnDefinitions><ColumnDefinition Width="$w*"/><ColumnDefinition Width="$(100 - $w)*"/></Grid.ColumnDefinitions>
+      <Border Grid.ColumnSpan="2" CornerRadius="3" Background="#232327"/><Border CornerRadius="3" Background="#FF2E4A"/></Grid>
     <TextBlock Foreground="#C9C9CF" FontSize="11.5"><Run Text="$pts pts" FontWeight="Bold"/><Run Text="$(if ($chg) { "  $([char]0xB7)  " })"/><Run Text="$chg" Foreground="$chgColor"/></TextBlock>
-  </StackPanel></Border>
-</Grid>
+</StackPanel></Border>
 "@)) | Out-Null
     }
     if ($Animate) {
@@ -8748,7 +10042,7 @@ function Set-BenchStage([int]$N) {
     if ($N -eq $script:BenchShown) { return }; $script:BenchShown = $N
     for ($i = 0; $i -lt 6; $i++) {
         $c = $ui["BStage$i"]
-        $look = if ($N -lt 0) { '#151517', '#3A3A40', '#8E8E96' } elseif ($i -lt $N) { '#FF2E4A', '#FFFFFF', '#FFFFFF' } elseif ($i -eq $N) { '#26262A', '#FF2E4A', '#FF4A62' } else { '#151517', '#3A3A40', '#8E8E96' }
+        $look = if ($N -lt 0 -or $i -gt $N) { '#151517', '#232327', '#8E8E96' } elseif ($i -lt $N) { '#C81E3A', '#C81E3A', '#FFFFFF' } else { '#26262A', '#FF2E4A', '#FF4A62' }
         $c.Background = $look[0]; $c.BorderBrush = $look[1]; $c.Child.Foreground = $look[2]
     }
     $x = if ($N -lt 0) { 0 } else { [math]::Max(0, $ui.BenchTrack.ActualWidth - 200) * $N / 6 }
@@ -8771,12 +10065,14 @@ $BenchTimer = New-Object Windows.Threading.DispatcherTimer; $BenchTimer.Interval
 $BenchTimer.Add_Tick({ Set-BenchStage $script:BenchProg.Stage })
 
 function Get-PlanName { $m = [regex]::Match((powercfg /getactivescheme | Out-String), '\((.+)\)'); if ($m.Success) { $m.Groups[1].Value } else { 'Unknown' } }
+function Get-Score {   # 100% = every recommended tweak that fits this PC is on; the others you turn on count too
+    $on = @($Cards | Where-Object { $_.Sw.IsChecked }).Count; $left = @($Cards | Where-Object { $_.T.Rec -and -not $_.Sw.IsChecked -and (Test-Applicable $_.T) }).Count
+    @{ On = $on; Left = $left; Pct = [math]::Floor(100 * $on / [math]::Max(1, $on + $left)) }
+}
 function Update-Score {
-    $on = @($Cards | Where-Object { $_.Sw.IsChecked }).Count
-    $pct = [math]::Round(100 * $on / [math]::Max(1, $Cards.Count))
-    $ui.TxtScore.Text = "$pct%"
-    $ui.TxtScoreSub.Text = "$on of $($Cards.Count) optimizations active"
-    Set-Ring $pct; Save-TweaksOn
+    $s = Get-Score; $ui.TxtScore.Text = "$($s.Pct)%"
+    $ui.TxtScoreSub.Text = if ($s.Left) { "$($s.On) tweaks on, $($s.Left) recommended left" } else { "$($s.On) tweaks on, all recommended ones done" }
+    Set-Ring $s.Pct; Save-TweaksOn
 }
 # tweaks something else switched off: "on" is remembered until you undo a tweak here (that removes its backup)
 function Save-TweaksOn {
@@ -8824,7 +10120,7 @@ function Invoke-TweakSet($Set) {
         try { Invoke-Tweak $t; $ok++; if ($t.Restart) { $restart = $true } } catch { $fail += "$($t.Title): $($_.Exception.Message)" }
     }
     Update-AllSwitches
-    $msg = "Applied $ok optimization(s)."
+    $msg = "Applied $ok optimization$(if ($ok -ne 1) { 's' })."
     if ($restart) { $msg += ' Restart your PC to finish applying them.' }
     if ($fail) {
         Set-Status "$msg $($fail.Count) failed." $true
@@ -8864,6 +10160,7 @@ $ProfileFile = Join-Path $DataDir 'profile.txt'
 function Test-Applicable($t) {   # skip what this PC has no hardware for, instead of reporting it as a failure
     if ($t.Nic) { return [bool]@(Get-NicMatches $t).Count }
     if ($t.Nv) { return $NvOk }
+    if ($t.Min -and $WinBuild -lt $t.Min) { return $false }
     if ($DualX3d -and $t.Id -in 'powerplan', 'coreparking') { return $false }
     $true
 }
@@ -8946,7 +10243,7 @@ function Show-SystemInfo {
     if ($mem) {
         $spd = ($mem | Measure-Object ConfiguredClockSpeed -Minimum).Minimum; $type = $mem[0].SMBIOSMemoryType
         $slow = ($type -eq 26 -and $spd -le 2666) -or ($type -eq 34 -and $spd -le 4800)
-        Add-HealthRow (-not $slow) "RAM speed: $spd MT/s ($($mem.Count) stick(s))" $(if ($slow) { 'On a desktop, XMP/EXPO is probably off. Turn it on in the BIOS for free FPS.' } else { 'Good.' })
+        Add-HealthRow (-not $slow) "RAM speed: $spd MT/s ($($mem.Count) stick$(if ($mem.Count -ne 1) { 's' }))" $(if ($slow) { 'On a desktop, XMP/EXPO is probably off. Turn it on in the BIOS for free FPS.' } else { 'Good.' })
     }
     $up1 = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object Status -eq 'Up')
     if ($up1) {
@@ -8971,7 +10268,7 @@ function Show-SystemInfo {
     if ($WinBuild -lt 22000) { Add-HealthRow $false 'Windows 10' 'Windows 10 no longer gets free security updates. Windows 11 also schedules games better on new CPUs.' }
     $reboot = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
     if ($reboot) { Add-HealthRow $false 'Restart pending' 'Updates are waiting for a restart. Restart before gaming so they do not install mid-game.' }
-    Add-HealthRow ($up.TotalDays -lt 7) "Uptime: $([int]$up.TotalDays) day(s)" $(if ($up.TotalDays -lt 7) { 'Good.' } else { 'Restart once a week: it clears memory leaks and stutter.' })
+    Add-HealthRow ($up.TotalDays -lt 7) "Uptime: $([int]$up.TotalDays) day$(if ([int]$up.TotalDays -ne 1) { 's' })" $(if ($up.TotalDays -lt 7) { 'Good.' } else { 'Restart once a week: it clears memory leaks and stutter.' })
     $starts = @(Get-StartupItems | Where-Object Enabled).Count
     Add-HealthRow ($starts -le 8) "Startup apps: $starts" $(if ($starts -le 8) { 'Good.' } else { 'Many apps start with Windows and run in the background. Turn off the ones you do not need (Startup Apps).' })
     if ($IsLaptop) {
@@ -9051,11 +10348,11 @@ function Update-MonExtra {
         $sec = ($now - $script:NetLast[0]) / [Diagnostics.Stopwatch]::Frequency
         $down = [math]::Max(0.0, ($rx - $script:NetLast[1]) * 8 / $sec); $upl = [math]::Max(0.0, ($tx - $script:NetLast[2]) * 8 / $sec)
         $script:NetPeak = [math]::Max($script:NetPeak * 0.995, [math]::Max($down, $upl))   # graph scales to the recent peak
-        Push-Mon 'Net' (100 * $down / $script:NetPeak) ('{0:N1} Mbps' -f ($down / 1e6)) ("down  $([char]0xB7)  up {0:N1} Mbps" -f ($upl / 1e6))
+        Push-Mon 'Net' (100 * $down / $script:NetPeak) ('{0:N1} Mbps' -f ($down / 1e6)) ('Download above, upload {0:N1} Mbps' -f ($upl / 1e6))
     }
     $script:NetLast = @($now, $rx, $tx)
     if ($PingHist.Count) { $last = $PingHist[$PingHist.Count - 1]; Push-Mon 'PingG' ([math]::Min(100, $last / 1.5)) "$last ms" ('avg {0:N0} ms over the last {1} pings' -f ($PingHist | Measure-Object -Average).Average, $PingHist.Count) }
-    if ($PcCommit) { $c = $PcCommit.NextValue(); Push-Mon 'Commit' $c ('{0:N0}%' -f $c) 'RAM + page file promised to apps' } else { Push-Mon 'Commit' $null 'n/a' '' }
+    if ($PcCommit) { $c = $PcCommit.NextValue(); Push-Mon 'Commit' $c ('{0:N0}%' -f $c) 'RAM + page file' } else { Push-Mon 'Commit' $null 'n/a' '' }
     if ($ui.PageMon.Visibility -eq 'Visible') {
         $ps = [Diagnostics.Process]::GetProcesses(); $th = 0; foreach ($x in $ps) { $th += $x.Threads.Count; $x.Dispose() }
         Push-Mon 'Procs' ([math]::Min(100, $ps.Count / 4)) "$($ps.Count)" "$th threads"
@@ -9086,14 +10383,14 @@ function Update-Sensors([double]$Cpu, [double]$RamPct, [string]$RamText) {
     Push-Mon 'Gpu' $g $(if ($null -ne $g) { '{0:N0}%' -f $g } else { 'n/a' }) "$GpuName"
     Push-Mon 'Ram' $RamPct ('{0:N0}%' -f $RamPct) $RamText
     if ($null -ne $ct) { Push-Mon 'CpuTemp' $ct ("{0:N0}$Deg" -f $ct) 'ACPI thermal zone' }
-    else { Push-Mon 'CpuTemp' $null 'n/a' 'Windows exposes no CPU sensor here' }
+    else { Push-Mon 'CpuTemp' $null 'n/a' 'Not reported' }
     if ($null -ne $gt) { Push-Mon 'GpuTemp' $gt ("{0:N0}$Deg" -f $gt) 'NVIDIA sensor' }
     else { Push-Mon 'GpuTemp' $null 'n/a' 'Available on NVIDIA GPUs' }
     if ($vr) {
         $pct = if ($VramTotal) { 100 * $vr / $VramTotal } else { $null }
         Push-Mon 'Vram' $pct ('{0:N1} GB' -f ($vr / 1GB)) $(if ($VramTotal) { 'of {0:N0} GB dedicated' -f ($VramTotal / 1GB) } else { 'dedicated in use' })
     } else { Push-Mon 'Vram' $null 'n/a' '' }
-    $ui.TxtFanCpuT.Text = if ($null -ne $ct) { "{0:N0}$Deg" -f $ct } else { 'n/a' }; $ui.TxtFanGpuT.Text = if ($null -ne $gt) { "{0:N0}$Deg" -f $gt } else { 'n/a' }
+    $ui.TxtFanCpuT.Text = if ($null -ne $ct) { "{0:N0}$Deg" -f $ct } else { 'n/a' }; $ui.TxtFanCpuSub.Text = if ($null -ne $ct) { 'ACPI thermal zone (approximate)' } else { 'This PC does not report it to Windows' }; $ui.TxtFanGpuT.Text = if ($null -ne $gt) { "{0:N0}$Deg" -f $gt } else { 'n/a' }
     $ui.TxtFanGpu.Text = if ($null -ne $Sensors.GpuFan) { "$($Sensors.GpuFan)%" } else { 'n/a' }
     $ui.TxtFanGpuSub.Text = if ($null -eq $Sensors.GpuFan) { 'shown for NVIDIA GPUs' } elseif ($Sensors.GpuFan -eq 0) { 'stopped: the GPU is cool enough' } else { 'speed set by the GPU driver' }
 }
@@ -9113,14 +10410,14 @@ function Start-UpdateCheck {
             Add-HealthRow $ok "$($g.Name): driver $($g.Version)" $(if ($null -eq $g.Age) { 'Driver date unknown.' } elseif ($ok) { "Released $($g.Age) days ago. Fine." } else { "Released $($g.Age) days ago. Update it for game fixes and performance (button below)." }) $L
         }
         if ($r.PendingError) { Add-HealthRow $false 'Windows Update: could not check' $r.PendingError $L }
-        elseif (@($r.Pending).Count) { Add-HealthRow $false "Windows Update: $(@($r.Pending).Count) update(s) available" ((@($r.Pending) | Select-Object -First 4) -join ';  ') $L }
+        elseif (@($r.Pending).Count) { Add-HealthRow $false "Windows Update: $(@($r.Pending).Count) update$(if (@($r.Pending).Count -ne 1) { 's' }) available" ((@($r.Pending) | Select-Object -First 4) -join ';  ') $L }
         else { Add-HealthRow $true 'Windows Update: up to date' 'No updates waiting.' $L }
         if ($r.RebootPending) { Add-HealthRow $false 'Restart pending' 'Updates are waiting for a restart to finish installing.' $L }
         if ($null -ne $r.LastUpdateDays) {
-            Add-HealthRow ($r.LastUpdateDays -le 60) "Last update installed $($r.LastUpdateDays) day(s) ago" $(if ($r.LastUpdateDays -le 60) { 'Good.' } else { 'Windows has not installed updates in a while.' }) $L
+            Add-HealthRow ($r.LastUpdateDays -le 60) "Last update installed $($r.LastUpdateDays) day$(if ($r.LastUpdateDays -ne 1) { 's' }) ago" $(if ($r.LastUpdateDays -le 60) { 'Good.' } else { 'Windows has not installed updates in a while.' }) $L
         }
         $bad = @($r.BadDevices | Where-Object { $_ })
-        Add-HealthRow (-not $bad) $(if ($bad) { "$($bad.Count) device(s) have driver problems" } else { 'All devices are working' }) $(if ($bad) { ($bad | Select-Object -First 5) -join ';  ' } else { 'No missing or broken drivers in Device Manager.' }) $L
+        Add-HealthRow (-not $bad) $(if ($bad) { "$($bad.Count) $(if ($bad.Count -eq 1) { 'device has' } else { 'devices have' }) driver problems" } else { 'All devices are working' }) $(if ($bad) { ($bad | Select-Object -First 5) -join ';  ' } else { 'No missing or broken drivers in Device Manager.' }) $L
     }
 }
 function Show-RestoreResult([string]$Out) {
@@ -9247,7 +10544,7 @@ function Show-Debloat {
     if (-not $script:BloatFound) { [void]$ui.DebloatList.Children.Add((New-Card 'All clean' 'None of the known bloat apps are installed.' @() $null)) }
     foreach ($g in $BloatGroups.Keys) {
         $apps = @($script:BloatFound | Where-Object { $BloatGroups[$g].Contains($_.Name) }); if (-not $apps) { continue }
-        $h = New-Object Windows.Controls.TextBlock; $h.Text = "$($g.ToUpper())  $([char]0xB7)  $($apps.Count)"; $h.Style = $Window.FindResource('Label'); $h.Margin = '2,10,0,4'
+        $h = New-Object Windows.Controls.TextBlock; $h.Text = "$($g.ToUpper())  $([char]0xB7)  $($apps.Count)"; $h.Style = $Window.FindResource('Label'); $h.Margin = '0,10,0,4'
         [void]$ui.DebloatList.Children.Add($h)
         $grid = New-Object Windows.Controls.Primitives.UniformGrid; $grid.Columns = 3; $grid.Margin = '-5,0,-5,4'
         foreach ($a in $apps) {
@@ -9255,10 +10552,10 @@ function Show-Debloat {
             $cb = [HT.Theme]::Parse(@"
 <CheckBox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"><StackPanel Margin="0,0,24,0">
   <TextBlock Text="$(ConvertTo-XmlText $a.Friendly)" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-  <TextBlock Text="$(ConvertTo-XmlText $(if ($why) { "Careful: $why" } else { $a.Name }))" FontSize="11" Foreground="$(if ($why) { '#FFB648' } else { '#8E8E96' })" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+  <TextBlock Text="$(ConvertTo-XmlText $(if ($why) { "Careful: $why" } else { $a.Name }))" FontSize="11" Foreground="$(if ($why) { '#FFB648' } else { '#8E8E96' })" $(if ($why) { 'TextWrapping="Wrap"' } else { 'TextTrimming="CharacterEllipsis"' }) Margin="0,2,0,0"/>
 </StackPanel></CheckBox>
 "@)
-            $cb.Style = $Window.FindResource('Tile'); $cb.Padding = 0; $cb.Tag = $a; $cb.ToolTip = $a.Name
+            $cb.Style = $Window.FindResource('Tile'); $cb.Padding = 0; $cb.Tag = $a; $cb.ToolTip = if ($why) { "$($a.Name)`nCareful: $why" } else { $a.Name }
             $cb.Add_Checked({ Update-BloatButton }); $cb.Add_Unchecked({ Update-BloatButton })
             $script:BloatBoxes += $cb; [void]$grid.Children.Add($cb)
         }
@@ -9327,7 +10624,7 @@ function Show-Timer {
     $ui.TxtTimerRes.Text = '{0:0.###} ms' -f ($r[2] / 10000)
     foreach ($b in 'BtnTimer05', 'BtnTimer1', 'BtnTimerOff') { $ui[$b].Style = $Window.FindResource($(if ([int]$ui[$b].Tag -eq [int]$script:TimerHeld) { 'Picked' } else { 'Ghost' })) }
     $ui.TxtTimerSub.Text = if ($script:TimerHeld) { "Held at $($script:TimerHeld / 10000) ms while $AppName is open (minimized is fine). Finest your PC supports: $($r[1] / 10000) ms." }
-        else { "Lower = Windows wakes games and input threads more precisely, for smoother frame pacing and less input delay. Finest your PC supports: $($r[1] / 10000) ms." }
+        else { "Lower = Windows wakes games and input threads more precisely, for smoother frame pacing and less input delay. Finest your PC supports: $($r[1] / 10000) ms.$(if ($r[2] -lt 0.9 * $r[0]) { " Another program or Windows is holding it at $($ui.TxtTimerRes.Text) right now." })" }
 }
 function Get-ActiveIfIndex { @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' }).InterfaceIndex }
 function Get-CurrentDns { @((Get-DnsClientServerAddress -AddressFamily IPv4 -InterfaceIndex (Get-ActiveIfIndex) -ErrorAction SilentlyContinue).ServerAddresses | Select-Object -Unique) }
@@ -9840,10 +11137,11 @@ function New-DlButton($Name, $Id, $Src = 'winget') {
 }
 $script:DlButtons = @()
 foreach ($t in $ToolLinks) {
-    $web = New-Object Windows.Controls.Button; $web.Content = 'Website'; $web.Style = $Window.FindResource('Ghost'); $web.Margin = New-Object Windows.Thickness 0, 0, 8, 0; $web.Tag = $t[2]; $web.ToolTip = $t[2]
+    $web = New-Object Windows.Controls.Button; $web.Content = 'Website'; $web.Style = $Window.FindResource('Ghost'); $web.Margin = '8,0,0,0'; $web.Tag = $t[2]; $web.ToolTip = $t[2]
     $web.Add_Click({ Start-Process explorer.exe $this.Tag })   # via Explorer so the browser opens as you, not as administrator
-    $row = New-Object Windows.Controls.StackPanel; $row.Orientation = 'Horizontal'; [void]$row.Children.Add($web); [void]$row.Children.Add((New-DlButton $t[0] $t[3]))
-    $card = New-Card $t[0] $t[1] @() $row; $card.Margin = New-Object Windows.Thickness 5, 0, 5, 10
+    $row = New-Object Windows.Controls.StackPanel; $row.Orientation = 'Horizontal'; $row.Margin = '0,12,0,0'; [void]$row.Children.Add((New-DlButton $t[0] $t[3])); [void]$row.Children.Add($web)
+    $card = New-Card $t[0] $t[1] @() $null; $txt = $card.Child.Children[1]; $txt.VerticalAlignment = 'Top'; [void]$txt.Children.Add($row)   # under the text: two columns are narrow in a small window
+    $card.Margin = New-Object Windows.Thickness 5, 0, 5, 10
     [void]$ui.ToolGrid.Children.Add($card)
 }
 $Downloads = [ordered]@{   # category -> name, winget id, logo color, logo letters[, source]
@@ -10107,14 +11405,15 @@ $KeyXaml = @'
     <TextBlock Text="&#xE8D7;" FontFamily="{DynamicResource Icons}" Foreground="#8E8E96" FontSize="15" Margin="15,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
     <TextBlock x:Name="TxtKeyHint" Text="hypetweaks-000000-000000-000000-000000" FontFamily="Cascadia Mono, Consolas" FontSize="12.5" Foreground="#8E8E96" Margin="42,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
    </Grid>
-   <UniformGrid Columns="5" Margin="-5,16,-5,0">{TIERS}</UniformGrid>
+   <TextBlock Text="KEY TYPES" FontSize="11" FontWeight="SemiBold" Foreground="#8E8E96" Margin="0,16,0,0"/>
+   <UniformGrid Columns="5" Margin="-5,8,-5,0">{TIERS}</UniformGrid>
    <Border CornerRadius="10" Padding="14,11" Margin="0,16,0,0" Background="#0E0E10" BorderBrush="#1F1F23" BorderThickness="1">
     <DockPanel><TextBlock x:Name="StateIcon" FontFamily="{DynamicResource Icons}" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0"/>
      <TextBlock x:Name="TxtState" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel>
    </Border>
    <Grid x:Name="TrialRow" Margin="0,14,0,0">
     <StackPanel Margin="0,0,170,0" VerticalAlignment="Center"><TextBlock Text="No key yet?" FontWeight="SemiBold" Foreground="White"/>
-     <TextBlock Text="Use everything free for 1 day. One time per PC, no payment details." FontSize="12.5" Foreground="#9A9AA2" TextWrapping="Wrap"/></StackPanel>
+     <TextBlock Text="Use everything free for 1 day. One time per PC, no payment details." FontSize="12.5" Foreground="#9A9AA2" TextWrapping="Wrap" Margin="0,2,0,0"/></StackPanel>
     <Button x:Name="BtnTrial" Content="Start free trial" Style="{DynamicResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/>
    </Grid>
    <Grid Margin="0,14,0,0">
@@ -10184,7 +11483,7 @@ function Update-KeyWindow {
     foreach ($t in $Tiers.Keys) {
         $tile = $KeyUi["Tier$t"]; $on = $l -and $l.Type -eq $t; $c = $Tiers[$t][0]
         $tile.Opacity     = if ($l -and -not $on) { 0.35 } else { 1 }
-        $tile.BorderBrush = if ($on) { $c } else { '#26262A' }
+        $tile.BorderBrush = if ($on) { $c } else { 'Transparent' }
         $tile.Background  = if ($on) { '#2E' + $c.Substring(1) } else { '#121214' }
     }
     $ok = $l -and $l.Expires -gt [DateTime]::UtcNow
@@ -10293,7 +11592,7 @@ function Stop-Tasks([string]$Name, $Id) {   # $Id = one process, $null = every p
     $ids = @(if ($null -ne $Id) { $Id } else { Get-Process -Name $Name -ErrorAction SilentlyContinue | ForEach-Object Id }) | Where-Object { $_ -ne $PID }
     if (-not $ids) { Set-Status $(if ($Id -eq $PID) { 'That is Hype Tweaks itself. Close it with the X instead.' } else { "$Name has already closed." }); $Tasks.Refresh(); return }
     $q = if ($null -ne $Id) { "End $Name (PID $($ids[0]))?" } else { "End all $($ids.Count) processes named ${Name}?" }
-    if ((Show-Dialog $AppName "$q`n`nAnything unsaved in it is lost." @('Yes', 'No') 'warn') -ne 'Yes') { return }
+    if ((Show-Dialog $AppName "$q`n`nAnything unsaved in it is lost." @('End', 'Cancel') 'warn') -ne 'End') { return }
     $fail = 0; foreach ($i in $ids) { try { Stop-Process -Id $i -Force -ErrorAction Stop } catch { $fail++ } }
     Start-Sleep -Milliseconds 300; $Tasks.Refresh(); Update-TaskStats
     if ($fail) { Set-Status "Ended $($ids.Count - $fail) of $($ids.Count). Windows protects the rest (often antivirus or anti-cheat)." $true }
@@ -10500,7 +11799,7 @@ function Show-SysDetail {
         Set-Status 'System details loaded.'
     }
 }
-$ui.CardSys.Add_MouseLeftButtonUp({ Show-SysDetail })
+$ui.CardSys.Add_MouseLeftButtonUp({ Show-SysDetail }); $ui.BtnSysMore.Add_Click({ Show-SysDetail })
 $ui.BtnSysBack.Add_Click({ $ui.PageSys.Visibility = 'Collapsed'; $ui.PageDash.Visibility = 'Visible' })
 $ui.NavDash.Add_Click({ if ($ui.PageSys.IsVisible) { $ui.PageSys.Visibility = 'Collapsed'; $ui.PageDash.Visibility = 'Visible' } })
 $ui.BtnSysCopy.Add_Click({ if ($script:SysText) { [Windows.Clipboard]::SetText($script:SysText); Set-Status 'System details copied. Paste them anywhere (Discord, a support ticket...).' } })
@@ -10732,7 +12031,7 @@ function Show-Rec {
     $nics = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object Status -eq 'Up'); $wired = [bool]($nics | Where-Object { $_.PhysicalMediaType -eq '802.3' })
     Add-InfoRow $ui.RecHw 'Type' $(if ($IsLaptop) { 'Laptop: tweaks that only add heat are left out' } else { 'Desktop' }) 110
     Add-InfoRow $ui.RecHw 'Processor' $ui.TxtCpuName.Text 110
-    Add-InfoRow $ui.RecHw 'Graphics' "$GpuName$(if ($vram) { "  ($vram GB)" })$(if ($gpu) { "  $([char]0xB7)  class $([math]::Round($gpu))" })" 110
+    Add-InfoRow $ui.RecHw 'Graphics' "$GpuName$(if ($vram) { "  ($vram GB)" })" 110
     Add-InfoRow $ui.RecHw 'Memory' ('{0:N0} GB' -f ($CompInfo.TotalPhysicalMemory / 1GB)) 110
     if ($hz) { Add-InfoRow $ui.RecHw 'Monitor' "$hz Hz" 110 }
     Add-InfoRow $ui.RecHw 'Connection' $(if (-not $nics) { 'offline' } elseif ($wired) { 'Ethernet' } else { 'Wi-Fi' }) 110
@@ -10740,7 +12039,7 @@ function Show-Rec {
     $ui.RecList.Children.Clear()
     $todo = @($Cards | Where-Object { $_.T.Rec -and -not $_.Sw.IsChecked -and (Test-Applicable $_.T) })
     $ui.TxtRecCount.Text = if ($todo) { "$($todo.Count) to go" } else { '' }
-    $ui.TxtRecAll.Text = if ($todo) { "Set up my PC ($($todo.Count))" } else { 'All applied' }; $ui.BtnRecAll.IsEnabled = [bool]$todo
+    $ui.TxtRecAll.Text = if ($todo) { "Optimize Now ($($todo.Count))" } else { 'All applied' }; $ui.BtnRecAll.IsEnabled = [bool]$todo
     if (-not $todo) { [void]$ui.RecList.Children.Add((New-Card 'Everything recommended is on' 'Your PC already has every recommended Windows setting. Nice.' @() $null)) }
     foreach ($c in ($todo | Sort-Object { $_.T.Cat })) {
         $b = New-Object Windows.Controls.Button; $b.Content = 'Apply'; $b.Style = $Window.FindResource('Ghost'); $b.Margin = 0; $b.Tag = $c.T
@@ -10759,12 +12058,12 @@ function Show-Rec {
     $preset = if ($s -ge 70) { 'High to Ultra, at 1440p or 4K' } elseif ($s -ge 40) { 'High, at 1440p (Ultra at 1080p)' } elseif ($s -ge 22) { 'Medium to High, at 1080p' } elseif ($s -ge 12) { 'Low to Medium, at 1080p' } else { 'Low, at 1080p or lower with upscaling' }
     $rtx = "$GpuName" -match 'RTX'; $nv = "$GpuName" -match 'NVIDIA'; $amd = "$GpuName" -match 'AMD|Radeon'
     $tips = @(
-        @('Graphics preset', "$preset. Shadows, volumetric fog and reflections cost the most FPS; turn those down first.")
-        @('Upscaling', $(if ($rtx) { 'DLSS Quality (Balanced at 4K). It looks close to native and adds 30-60% FPS.' } else { 'FSR or XeSS on Quality where the game has it, for 30-50% more FPS.' }))
-        @('Frame cap', $(if ($hz -gt 60) { "Cap FPS at $($hz - 3) (3 below your $hz Hz) with G-SYNC / FreeSync on: smooth, tear-free and low latency." } else { 'Raise your monitor to its highest refresh rate first (Display page), then cap FPS 3 below it.' }))
-        @('Latency', $(if ($nv) { 'NVIDIA Reflex: On + Boost in every game that has it.' } elseif ($amd) { 'AMD Anti-Lag 2 in games that have it, or Anti-Lag in Adrenalin.' } else { 'Use the game''s low-latency or "reduced buffering" option if it has one.' }))
-        @('V-Sync', 'Off in game. With G-SYNC, turn V-Sync on in the NVIDIA Control Panel instead and keep the frame cap above.')
-        @('Textures', $(if (-not $vram) { 'Match texture quality to your video memory: 6 GB = Medium, 8 GB = High, 12 GB+ = Ultra.' } elseif ($vram -le 6) { "$vram GB of video memory: Medium textures. Higher ones cause stutter." } elseif ($vram -le 8) { "$vram GB of video memory: High textures; skip Ultra in the newest games." } else { "$vram GB of video memory: Ultra textures are fine." }))
+        @('Graphics preset', "$preset. Shadows, volumetric fog and reflections cost the most FPS; turn those down first."),
+        @('Upscaling', $(if ($rtx) { 'DLSS Quality (Balanced at 4K). It looks close to native and adds 30-60% FPS.' } else { 'FSR or XeSS on Quality where the game has it, for 30-50% more FPS.' })),
+        @('Frame cap', $(if ($hz -gt 60) { "Cap FPS at $($hz - 3) (3 below your $hz Hz) with G-SYNC / FreeSync on: smooth, tear-free and low latency." } else { 'Raise your monitor to its highest refresh rate first (Display page), then cap FPS 3 below it.' })),
+        @('Latency', $(if ($nv) { 'NVIDIA Reflex: On + Boost in every game that has it.' } elseif ($amd) { 'AMD Anti-Lag 2 in games that have it, or Anti-Lag in Adrenalin.' } else { 'Use the game''s low-latency or "reduced buffering" option if it has one.' })),
+        @('V-Sync', 'Off in game. With G-SYNC, turn V-Sync on in the NVIDIA Control Panel instead and keep the frame cap above.'),
+        @('Textures', $(if (-not $vram) { 'Match texture quality to your video memory: 6 GB = Medium, 8 GB = High, 12 GB+ = Ultra.' } elseif ($vram -le 6) { "$vram GB of video memory: Medium textures. Higher ones cause stutter." } elseif ($vram -le 8) { "$vram GB of video memory: High textures; skip Ultra in the newest games." } else { "$vram GB of video memory: Ultra textures are fine." })),
         @('Display mode', 'Fullscreen (exclusive) or borderless with Windows'' "Optimizations for windowed games" on (Display page) for the lowest latency.'))
     if ("$GpuName" -match 'RTX (40|50)|RX (7|9)\d{3}') { $tips += , @('Frame generation', 'Great in single-player games once you already have 60+ FPS. Leave it off in shooters: it adds input delay.') }
     foreach ($t in $tips) { Add-HealthRow $true $t[0] $t[1] $ui.RecGame }
@@ -10772,7 +12071,7 @@ function Show-Rec {
 $ui.BtnRecAll.Add_Click({ $ui.BtnOptimize.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) })
 
 # ---------------------------------------------------------------- dashboard layout (tiles the user hid are saved in settings)
-$DashTiles = [ordered]@{ DashHero = 'Score & quick actions'; DashCpu = 'CPU'; DashGpu = 'GPU'; DashRam = 'Memory'; DashPing = 'Ping'; CardSys = 'System'; DashHealth = 'Health check' }
+$DashTiles = [ordered]@{ DashHero = 'Score & quick actions'; DashCpu = 'CPU'; DashGpu = 'GPU'; DashRam = 'Memory'; DashPing = 'Ping'; CardSys = 'System'; DashHealth = 'Health check'; DashTip = 'Tip of the day' }
 function Set-DashLayout {
     $hide = @($AppSettings.DashHidden)
     foreach ($k in $DashTiles.Keys) { $ui[$k].Visibility = if ($hide -contains $k) { 'Collapsed' } else { 'Visible' } }
@@ -10993,8 +12292,9 @@ function Show-StorageResult([string]$Out) {
         if ($d.Letters) { $bits += $d.Letters }
         $ok = [bool]($d.Health -eq 'Healthy' -and $d.Wear -lt 80)
         $why = if ($d.Health -ne 'Healthy') { "Windows reports this drive as $($d.Health). Back up your files now." } elseif (-not $ok) { 'This SSD is near the end of its rated life. Back up and plan a replacement.' } elseif ($d.Media -eq 'HDD') { 'A hard disk: fine for storage, but install games on an SSD for faster loading.' } else { 'Healthy.' }
-        Add-HealthRow $ok "$($d.Name)" "$($bits -join '  ·  ')  ·  $why" $ui.DiskList
+        Add-HealthRow $ok "$($d.Name)" "$($bits -join '  ·  ')  ·  $why" $ui.DiskList; if (-not $ok) { $bad = $true }
     }
+    if ($r.Disks -and -not $bad) { $script:DrivesOk = $true; Test-Ach }
     foreach ($v in @($r.Vols | Where-Object { $_ })) {
         $pct = [math]::Round(100 * $v.Free / $v.Size)
         Add-HealthRow ($pct -ge 10) "Drive $($v.L):$(if ($v.Label) { " ($($v.Label))" })  $(Format-Size $v.Free) free of $(Format-Size $v.Size)" $(if ($pct -ge 10) { "$pct% free." } else { "Only $pct% free. Windows and games slow down on a full drive: use the Cleaner." }) $ui.DiskList
@@ -11383,6 +12683,7 @@ function Show-Exclusions {
         $b = New-Object Windows.Controls.Button; $b.Content = "+ $p"; $b.Tag = $p; $b.Style = $Window.FindResource('Ghost'); $b.Margin = '0,0,8,8'; $b.Padding = '10,5'
         $b.Add_Click({ Add-GameExclusion $this.Tag }); [void]$ui.ExclSuggest.Children.Add($b)
     }
+    foreach ($x in $ui.ExclList, $ui.ExclSuggest) { $x.Visibility = if ($x.Children.Count) { 'Visible' } else { 'Collapsed' } }
 }
 $ui.BtnExclAdd.Add_Click({
     Add-Type -AssemblyName System.Windows.Forms
@@ -11432,6 +12733,7 @@ function Show-GpuResult([string]$Line) {
         foreach ($k in 'Power', 'Core', 'Mem', 'Fan', 'Pcie') { Set-GpuTile $k 'n/a' '' }
         $ui.TxtGpuNote.Text = 'Clocks, power and fan speed can only be read on NVIDIA cards without extra software. On AMD, press Alt+R in Adrenalin and open Performance; on Intel, use Intel Graphics Software.'
     }
+    $ui.TxtGpuNote.Visibility = if ($ui.TxtGpuNote.Text) { 'Visible' } else { 'Collapsed' }
 }
 $GpuTimer = New-Object Windows.Threading.DispatcherTimer; $GpuTimer.Interval = [TimeSpan]::FromSeconds(2)
 $GpuTimer.Add_Tick({
@@ -11635,8 +12937,9 @@ function Set-FsoOff([string]$Exe, [bool]$On) {   # keeps any other compatibility
 }
 function New-Pill([string]$Text, [bool]$On, $Tag, [scriptblock]$Click) {
     $b = New-Object Windows.Controls.Button; $b.Content = $Text; $b.Tag = $Tag; $b.Margin = '0,0,6,0'; $b.Padding = '10,5'; $b.FontSize = 12
-    $b.Style = $Window.FindResource($(if ($On) { 'Picked' } else { 'Ghost' })); $b.Add_Click($Click); $b
+    Set-PillOn $b $On; $b.Add_Click($Click); $b
 }
+function Set-PillOn($B, [bool]$On) { $B.Style = $Window.FindResource($(if ($On) { 'Picked' } else { 'Ghost' })); [Windows.Automation.AutomationProperties]::SetHelpText($B, $(if ($On) { [HT.Live]::Of('Selected') } else { '' })) }   # the color alone says nothing to a screen reader
 function Start-Game($G) {
     if ($G.Exe -and -not $script:GameNow -and ((Test-GmFor $G.Name) -or (Test-GameSet $G.Name))) { Start-GameSession $G.Name -Pending }
     # via Explorer so the game runs as you, not as administrator (launchers and anti-cheat expect that)
@@ -11763,7 +13066,7 @@ function Show-Lib {
     $ui.BtnLibHidden.Content = "Show $hid hidden"; $ui.BtnLibHidden.Visibility = if ($hid) { 'Visible' } else { 'Collapsed' }
     $ui.LibList.Children.Clear(); $ui.LibHub.Children.Clear(); Show-Launchers
     $list = @(@($script:LibGames) + @(Get-CustomGames) | Where-Object { $_ })
-    $ui.TxtLib.Text = if ($list.Count) { "$($list.Count) game(s) found. Click the gear on a game to set its resolution, colors, volume, power plan and more." } else { 'No games found yet. Press "Scan for games" to search all your drives.' }
+    $ui.TxtLib.Text = if ($list.Count) { "$($list.Count) game$(if ($list.Count -ne 1) { 's' }) found." } else { 'No games found yet. Press "Scan for games" to search all your drives.' }
     $boosted = @{}; foreach ($b in @(Get-Boosted)) { $boosted[$b.Exe.ToLower()] = 1 }
     foreach ($g in @($list | Sort-Object { if ($Play[$_.Name]) { [datetime]$Play[$_.Name].Last } else { [datetime]::MinValue } } -Descending)) { [void]$ui.LibHub.Children.Add((New-GameTile $g)) }
     if (-not $list) { [void]$ui.LibList.Children.Add((New-Card 'No games yet' 'Click "+ Add a game" above, or install one and press "Scan for games".' @() $null)) }
@@ -11997,7 +13300,7 @@ function Show-GameCfgs {
 function Get-Levels([string]$Names) { $c = [ordered]@{}; $i = 0; foreach ($n in $Names -split ',') { $c[$n] = "$i"; $i++ }; $c }
 $OnOff = [ordered]@{ Off = 'False'; On = 'True' }; $OnOff01 = [ordered]@{ Off = '0'; On = '1' }; $OnOffLow = [ordered]@{ Off = 'false'; On = 'true' }
 $Epic4 = Get-Levels 'Low,Medium,High,Epic'; $FpsCaps = [ordered]@{ 'No limit' = '0'; '60' = '60'; '120' = '120'; '144' = '144'; '165' = '165'; '240' = '240'; '360' = '360' }
-$R6Custom = @{ 'QUALITY/OverallQualityLevelName' = 'Custom' }
+$R6Custom = @{ 'QUALITY/OverallQualityLevelName' = 'Custom' }; $McCustom = @{ graphicsPreset = '"custom"' }
 function Get-R6Low([string]$K, [string]$T, [string]$D, [string]$Names) { @{ T = $T; D = $D; K = "CUSTOM_QUALITY/$K"; C = (Get-Levels $Names); Also = $R6Custom } }
 $GameTune = [ordered]@{
     'Fortnite' = @{ Match = '^Fortnite'; Profile = 'BattleRoyale'; Color = '#1B3A6B'
@@ -12129,6 +13432,118 @@ $GameTune = [ordered]@{
             'Balanced' = [ordered]@{ FramerateCap = '240'; SavedQualityLevel = '5'; GraphicsQualityLevel = '11' }
             'Best looking' = [ordered]@{ FramerateCap = '240'; SavedQualityLevel = '10'; GraphicsQualityLevel = '21' }
         } }
+    'Counter-Strike 2' = @{ Match = '^Counter-Strike'; Profile = 'Competitive'; Color = '#6B4A16'
+        Groups = [ordered]@{
+            'Frame rate and input delay' = @(
+                @{ T = 'Display mode'; D = 'Fullscreen has the lowest input delay.'; K = 'setting.fullscreen'; C = [ordered]@{ 'Fullscreen' = [ordered]@{ 'setting.fullscreen' = '1'; 'setting.coop_fullscreen' = '0' }; 'Fullscreen windowed' = [ordered]@{ 'setting.fullscreen' = '0'; 'setting.coop_fullscreen' = '1'; 'setting.nowindowborder' = '1' }; 'Windowed' = [ordered]@{ 'setting.fullscreen' = '0'; 'setting.coop_fullscreen' = '0'; 'setting.nowindowborder' = '0' } } }
+                @{ T = 'V-Sync'; D = 'Adds input delay. Leave it off unless tearing bothers you.'; K = 'setting.mat_vsync'; C = $OnOff01 }
+                @{ T = 'NVIDIA Reflex'; D = 'Lowers input delay on NVIDIA cards.'; K = 'setting.r_low_latency'; C = [ordered]@{ 'Off' = '0'; 'On' = '1'; 'On + Boost' = '2' } }
+            )
+            'Graphics quality' = @(
+                @{ T = 'Anti-aliasing'; D = 'Smooths edges. CMAA2 is cheap; 8x costs the most.'; K = 'setting.msaa_samples'; C = [ordered]@{ 'Off' = [ordered]@{ 'setting.msaa_samples' = '0'; 'setting.r_csgo_cmaa_enable' = '0' }; 'CMAA2' = [ordered]@{ 'setting.msaa_samples' = '0'; 'setting.r_csgo_cmaa_enable' = '1' }; '2x' = [ordered]@{ 'setting.msaa_samples' = '2'; 'setting.r_csgo_cmaa_enable' = '0' }; '4x' = [ordered]@{ 'setting.msaa_samples' = '4'; 'setting.r_csgo_cmaa_enable' = '0' }; '8x' = [ordered]@{ 'setting.msaa_samples' = '8'; 'setting.r_csgo_cmaa_enable' = '0' } } }
+                @{ T = 'Shadows'; D = 'Low is fastest. Higher shows the shadows of players more clearly.'; K = 'setting.videocfg_shadow_quality'; C = (Get-Levels 'Low,Medium,High,Very high') }
+                @{ T = 'Dynamic shadows'; D = 'All also draws shadows of players in places without sunlight.'; K = 'setting.videocfg_dynamic_shadows'; C = (Get-Levels 'Sun only,All') }
+                @{ T = 'Models and textures'; D = 'Costs video memory more than FPS.'; K = 'setting.videocfg_texture_detail'; C = (Get-Levels 'Low,Medium,High') }
+                @{ T = 'Texture filtering'; D = 'Sharper floors and walls at an angle. Nearly free.'; K = 'setting.r_texturefilteringquality'; C = (Get-Levels 'Bilinear,Trilinear,2x,4x,8x,16x') }
+                @{ T = 'Shaders'; D = 'Detail of surfaces and light.'; K = 'setting.shaderquality'; C = (Get-Levels 'Low,High') }
+                @{ T = 'Particles'; D = 'Smoke, fire and sparks.'; K = 'setting.videocfg_particle_detail'; C = (Get-Levels 'Low,Medium,High,Very high') }
+                @{ T = 'Ambient occlusion'; D = 'Soft shadows in corners. Off is faster and clearer.'; K = 'setting.videocfg_ao_detail'; C = [ordered]@{ 'Off' = '0'; 'Medium' = '2'; 'High' = '3' } }
+                @{ T = 'HDR quality'; D = 'Performance is faster, with slightly rougher colors.'; K = 'setting.videocfg_hdr_detail'; C = [ordered]@{ 'Performance' = '3'; 'Quality' = '-1' } }
+            )
+        }
+        Presets = [ordered]@{
+            'Max FPS' = [ordered]@{ 'setting.shaderquality' = '0'; 'setting.videocfg_shadow_quality' = '0'; 'setting.videocfg_texture_detail' = '0'; 'setting.videocfg_particle_detail' = '0'; 'setting.videocfg_ao_detail' = '0'; 'setting.videocfg_hdr_detail' = '3'; 'setting.r_texturefilteringquality' = '0'; 'setting.mat_vsync' = '0'; 'setting.r_low_latency' = '2'; 'setting.msaa_samples' = '0'; 'setting.r_csgo_cmaa_enable' = '1'; 'setting.videocfg_dynamic_shadows' = '0' }
+            'Balanced' = [ordered]@{ 'setting.shaderquality' = '0'; 'setting.videocfg_shadow_quality' = '2'; 'setting.videocfg_texture_detail' = '1'; 'setting.videocfg_particle_detail' = '0'; 'setting.videocfg_ao_detail' = '0'; 'setting.videocfg_hdr_detail' = '-1'; 'setting.r_texturefilteringquality' = '3'; 'setting.mat_vsync' = '0'; 'setting.r_low_latency' = '2'; 'setting.msaa_samples' = '4'; 'setting.r_csgo_cmaa_enable' = '0'; 'setting.videocfg_dynamic_shadows' = '1' }
+            'Best looking' = [ordered]@{ 'setting.shaderquality' = '1'; 'setting.videocfg_shadow_quality' = '3'; 'setting.videocfg_dynamic_shadows' = '1'; 'setting.videocfg_texture_detail' = '2'; 'setting.videocfg_particle_detail' = '3'; 'setting.videocfg_ao_detail' = '3'; 'setting.videocfg_hdr_detail' = '-1'; 'setting.r_texturefilteringquality' = '5'; 'setting.msaa_samples' = '8'; 'setting.r_csgo_cmaa_enable' = '0'; 'setting.mat_vsync' = '0'; 'setting.r_low_latency' = '1' }
+        } }
+    'Valorant' = @{ Match = '^VALORANT'; Profile = 'Competitive'; Color = '#5E1F2A'
+        Groups = [ordered]@{
+            'Frame rate and input delay' = @(
+                @{ T = 'Display mode'; D = 'Fullscreen has the lowest input delay.'; K = 'FullscreenMode'; Same = 'LastConfirmedFullscreenMode', 'PreferredFullscreenMode'; C = [ordered]@{ 'Fullscreen' = '0'; 'Windowed fullscreen' = '1'; 'Windowed' = '2' } }
+                @{ T = 'V-Sync'; D = 'Adds input delay. Leave it off unless tearing bothers you.'; K = 'bUseVSync'; C = $OnOff }
+                @{ T = 'Black bars'; D = 'Black bars instead of a stretched picture.'; K = 'bShouldLetterbox'; Same = , 'bLastConfirmedShouldLetterbox'; C = $OnOff }
+            )
+        }
+        Presets = [ordered]@{
+        } }
+    'Apex Legends' = @{ Match = '^Apex Legends'; Profile = 'BattleRoyale'; Color = '#6B2318'
+        Groups = [ordered]@{
+            'Frame rate and input delay' = @(
+                @{ T = 'Display mode'; D = 'Fullscreen has the lowest input delay.'; K = 'setting.fullscreen'; C = [ordered]@{ 'Fullscreen' = [ordered]@{ 'setting.fullscreen' = '1'; 'setting.nowindowborder' = '0' }; 'Borderless' = [ordered]@{ 'setting.fullscreen' = '0'; 'setting.nowindowborder' = '1' }; 'Windowed' = [ordered]@{ 'setting.fullscreen' = '0'; 'setting.nowindowborder' = '0' } } }
+                @{ T = 'V-Sync'; D = 'Adds input delay. Leave it off unless tearing bothers you.'; K = 'setting.mat_vsync_mode'; C = [ordered]@{ 'Off' = [ordered]@{ 'setting.mat_vsync_mode' = '0'; 'setting.mat_backbuffer_count' = '1' }; 'Triple buffered' = [ordered]@{ 'setting.mat_vsync_mode' = '2'; 'setting.mat_backbuffer_count' = '2' } } }
+            )
+            'Graphics quality' = @(
+                @{ T = 'Anti-aliasing'; D = 'Smooths edges. Off is sharpest and fastest.'; K = 'setting.mat_antialias_mode'; C = [ordered]@{ 'Off' = '0'; 'TSAA' = '12' } }
+                @{ T = 'Texture filtering'; D = 'Sharper floors and walls at an angle. Nearly free.'; K = 'setting.mat_forceaniso'; C = [ordered]@{ 'Bilinear' = [ordered]@{ 'setting.mat_forceaniso' = '1'; 'setting.mat_mip_linear' = '0' }; '2x' = [ordered]@{ 'setting.mat_forceaniso' = '2'; 'setting.mat_mip_linear' = '1' }; '4x' = [ordered]@{ 'setting.mat_forceaniso' = '4'; 'setting.mat_mip_linear' = '1' }; '8x' = [ordered]@{ 'setting.mat_forceaniso' = '8'; 'setting.mat_mip_linear' = '1' }; '16x' = [ordered]@{ 'setting.mat_forceaniso' = '16'; 'setting.mat_mip_linear' = '1' } } }
+                @{ T = 'Model detail'; D = 'How far away objects and players keep their full detail.'; K = 'setting.r_lod_switch_scale'; C = [ordered]@{ 'Low' = '0.6'; 'Medium' = '0.8'; 'High' = '1' } }
+                @{ T = 'Sun shadow coverage'; D = 'How far away the sun still makes shadows.'; K = 'setting.csm_coverage'; C = [ordered]@{ 'Low' = '1'; 'High' = '2' } }
+                @{ T = 'Volumetric lighting'; D = 'Visible sun rays. Off is faster and clearer.'; K = 'setting.volumetric_lighting'; C = $OnOff01 }
+                @{ T = 'Impact marks'; D = 'Bullet holes in walls.'; K = 'setting.r_decals'; C = [ordered]@{ 'Off' = [ordered]@{ 'setting.r_decals' = '0'; 'setting.r_createmodeldecals' = '0' }; 'Low' = [ordered]@{ 'setting.r_decals' = '256'; 'setting.r_createmodeldecals' = '1' } } }
+            )
+        }
+        Presets = [ordered]@{
+            'Max FPS' = [ordered]@{ 'setting.mat_antialias_mode' = '0'; 'setting.mat_forceaniso' = '2'; 'setting.mat_mip_linear' = '1'; 'setting.r_lod_switch_scale' = '0.6'; 'setting.volumetric_lighting' = '0'; 'setting.r_decals' = '0'; 'setting.r_createmodeldecals' = '0'; 'setting.csm_coverage' = '1'; 'setting.mat_vsync_mode' = '0'; 'setting.mat_backbuffer_count' = '1' }
+            'Balanced' = [ordered]@{ 'setting.mat_antialias_mode' = '12'; 'setting.mat_forceaniso' = '4'; 'setting.mat_mip_linear' = '1'; 'setting.r_lod_switch_scale' = '0.8'; 'setting.volumetric_lighting' = '0'; 'setting.r_decals' = '0'; 'setting.r_createmodeldecals' = '0'; 'setting.csm_coverage' = '1'; 'setting.mat_vsync_mode' = '0'; 'setting.mat_backbuffer_count' = '1' }
+            'Best looking' = [ordered]@{ 'setting.mat_antialias_mode' = '12'; 'setting.mat_forceaniso' = '16'; 'setting.mat_mip_linear' = '1'; 'setting.r_lod_switch_scale' = '1'; 'setting.volumetric_lighting' = '1'; 'setting.r_decals' = '256'; 'setting.r_createmodeldecals' = '1'; 'setting.csm_coverage' = '2'; 'setting.mat_vsync_mode' = '0'; 'setting.mat_backbuffer_count' = '1' }
+        } }
+    'Rocket League' = @{ Match = '^Rocket League'; Profile = 'Competitive'; Color = '#123F6B'
+        Groups = [ordered]@{
+            'Frame rate and input delay' = @(
+                @{ T = 'Display mode'; D = 'Fullscreen has the lowest input delay.'; K = 'SystemSettings/Fullscreen'; C = [ordered]@{ 'Fullscreen' = [ordered]@{ 'SystemSettings/Fullscreen' = 'True'; 'SystemSettings/Borderless' = 'False' }; 'Borderless' = [ordered]@{ 'SystemSettings/Fullscreen' = 'False'; 'SystemSettings/Borderless' = 'True' }; 'Windowed' = [ordered]@{ 'SystemSettings/Fullscreen' = 'False'; 'SystemSettings/Borderless' = 'False' } } }
+                @{ T = 'V-Sync'; D = 'Adds input delay. Leave it off unless tearing bothers you.'; K = 'SystemSettings/UseVsync'; C = $OnOff }
+            )
+            'Graphics quality' = @(
+                @{ T = 'Motion blur'; D = 'Blurs the picture when you turn. Off makes the ball easier to follow.'; K = 'SystemSettings/MotionBlur'; C = $OnOff }
+                @{ T = 'Depth of field'; D = 'Blurs what is far away. Off is clearer.'; K = 'SystemSettings/DepthOfField'; C = $OnOff }
+                @{ T = 'Dynamic shadows'; D = 'Shadows of cars and the ball. The ball shadow helps to judge its height.'; K = 'SystemSettings/DynamicShadows'; C = $OnOff }
+                @{ T = 'Ambient occlusion'; D = 'Soft shadows in corners. Off is faster and clearer.'; K = 'SystemSettings/AmbientOcclusion'; C = $OnOff }
+                @{ T = 'Bloom'; D = 'Glow around bright things.'; K = 'SystemSettings/Bloom'; C = $OnOff }
+                @{ T = 'Lens flares'; D = 'Flares around lights. Off is clearer.'; K = 'SystemSettings/LensFlares'; C = $OnOff }
+            )
+        }
+        Presets = [ordered]@{
+            'Max FPS' = [ordered]@{ 'SystemSettings/UseVsync' = 'False'; 'SystemSettings/MotionBlur' = 'False'; 'SystemSettings/DepthOfField' = 'False'; 'SystemSettings/Bloom' = 'False'; 'SystemSettings/AmbientOcclusion' = 'False'; 'SystemSettings/DynamicShadows' = 'False'; 'SystemSettings/LensFlares' = 'False' }
+            'Balanced' = [ordered]@{ 'SystemSettings/UseVsync' = 'False'; 'SystemSettings/MotionBlur' = 'False'; 'SystemSettings/DepthOfField' = 'False'; 'SystemSettings/Bloom' = 'False'; 'SystemSettings/AmbientOcclusion' = 'False'; 'SystemSettings/DynamicShadows' = 'True'; 'SystemSettings/LensFlares' = 'False' }
+            'Best looking' = [ordered]@{ 'SystemSettings/UseVsync' = 'False'; 'SystemSettings/MotionBlur' = 'False'; 'SystemSettings/DepthOfField' = 'True'; 'SystemSettings/Bloom' = 'True'; 'SystemSettings/AmbientOcclusion' = 'True'; 'SystemSettings/DynamicShadows' = 'True'; 'SystemSettings/LensFlares' = 'True' }
+        } }
+    'Minecraft (Java)' = @{ Match = '^Minecraft(?!.*(Dungeons|Legends|Bedrock))'; Profile = 'Balanced'; Color = '#2F5A24'
+        Groups = [ordered]@{
+            'Frame rate and input delay' = @(
+                @{ T = 'FPS limit'; D = 'A limit your PC always reaches feels smoother than an FPS that jumps around.'; K = 'maxFps'; C = [ordered]@{ '60' = '60'; '120' = '120'; '160' = '160'; '200' = '200'; '240' = '240'; 'No limit' = '260' } }
+                @{ T = 'V-Sync'; D = 'Adds input delay. Leave it off unless tearing bothers you.'; K = 'enableVsync'; C = $OnOffLow }
+                @{ T = 'Lower FPS when idle'; D = 'Away also lowers FPS when you do not touch anything for a while. Minimized only does it when the window is hidden.'; K = 'inactivityFpsLimit'; C = [ordered]@{ 'Minimized' = '"minimized"'; 'Away' = '"afk"' } }
+                @{ T = 'Fullscreen'; D = 'Starts Minecraft in fullscreen.'; K = 'fullscreen'; C = $OnOffLow }
+            )
+            'World' = @(
+                @{ T = 'Render distance'; D = 'In chunks. The biggest FPS cost there is.'; K = 'renderDistance'; Also = $McCustom; C = [ordered]@{ '4' = '4'; '8' = '8'; '12' = '12'; '16' = '16'; '24' = '24'; '32' = '32' } }
+                @{ T = 'Simulation distance'; D = 'How far away mobs move and crops grow. Lower helps a slow processor.'; K = 'simulationDistance'; Also = $McCustom; C = [ordered]@{ '5' = '5'; '8' = '8'; '12' = '12'; '16' = '16' } }
+                @{ T = 'Entity distance'; D = 'How far away mobs and items are drawn.'; K = 'entityDistanceScaling'; Also = $McCustom; C = [ordered]@{ '50%' = '0.5'; '75%' = '0.75'; '100%' = '1.0'; '125%' = '1.25'; '150%' = '1.5' } }
+                @{ T = 'Chunk building'; D = 'In the background is smoothest. At once avoids short holes when you place blocks, but can stutter.'; K = 'prioritizeChunkUpdates'; Also = $McCustom; C = [ordered]@{ 'In the background' = '0'; 'Partly at once' = '1'; 'At once' = '2' } }
+            )
+            'Graphics quality' = @(
+                @{ T = 'Clouds'; D = 'Fast draws flat clouds.'; K = 'renderClouds'; Also = $McCustom; C = [ordered]@{ 'Off' = '"false"'; 'Fast' = '"fast"'; 'Fancy' = '"true"' } }
+                @{ T = 'Particles'; D = 'Smoke, sparks and splashes.'; K = 'particles'; Also = $McCustom; C = (Get-Levels 'All,Fewer,Fewest') }
+                @{ T = 'Shadows under mobs'; D = 'Small round shadows on the ground.'; K = 'entityShadows'; Also = $McCustom; C = $OnOffLow }
+                @{ T = 'See-through leaves'; D = 'Off draws leaves as solid blocks, which is faster.'; K = 'cutoutLeaves'; Also = $McCustom; C = $OnOffLow }
+                @{ T = 'Improved transparency'; D = 'Better looking water, glass and clouds behind each other. Heavy.'; K = 'improvedTransparency'; Also = $McCustom; C = $OnOffLow }
+                @{ T = 'Biome blend'; D = 'Smooths the grass color between biomes.'; K = 'biomeBlendRadius'; Also = $McCustom; C = [ordered]@{ 'Off' = '0'; '3x3' = '1'; '5x5' = '2'; '9x9' = '4'; '15x15' = '7' } }
+                @{ T = 'Mipmap levels'; D = 'Smooths blocks far away. Nearly free.'; K = 'mipmapLevels'; Also = $McCustom; C = (Get-Levels 'Off,1,2,3,4') }
+            )
+            'View and controls' = @(
+                @{ T = 'Field of view'; D = '70 is normal. Higher shows more around you.'; K = 'fov'; C = [ordered]@{ '70' = '0.0'; '80' = '0.25'; '90' = '0.5'; '100' = '0.75'; '110' = '1.0' } }
+                @{ T = 'Brightness'; D = '0 is moody, 0.5 is normal, 1 is bright.'; K = 'gamma'; Min = 0; Max = 1 }
+                @{ T = 'Mouse sensitivity'; D = '0 to 1. 0.5 is 100% in the game.'; K = 'mouseSensitivity'; Min = 0; Max = 1 }
+                @{ T = 'Menu size'; D = 'Automatic picks the biggest size that fits.'; K = 'guiScale'; C = (Get-Levels 'Automatic,1,2,3,4') }
+                @{ T = 'View bobbing'; D = 'The picture moves up and down as you walk.'; K = 'bobView'; C = $OnOffLow }
+                @{ T = 'Auto-jump'; D = 'Jumps up a block by itself when you walk into it.'; K = 'autoJump'; C = $OnOffLow }
+                @{ T = 'Subtitles'; D = 'Shows sounds as text, with the direction they come from.'; K = 'showSubtitles'; C = $OnOffLow }
+            )
+        }
+        Presets = [ordered]@{
+            'Max FPS' = [ordered]@{ 'graphicsPreset' = '"custom"'; 'enableVsync' = 'false'; 'renderDistance' = '8'; 'simulationDistance' = '5'; 'particles' = '2'; 'renderClouds' = '"false"'; 'entityDistanceScaling' = '0.5'; 'biomeBlendRadius' = '0'; 'mipmapLevels' = '0'; 'entityShadows' = 'false'; 'cutoutLeaves' = 'false'; 'improvedTransparency' = 'false'; 'prioritizeChunkUpdates' = '0' }
+            'Balanced' = [ordered]@{ 'graphicsPreset' = '"custom"'; 'enableVsync' = 'false'; 'renderDistance' = '12'; 'simulationDistance' = '8'; 'particles' = '1'; 'renderClouds' = '"fast"'; 'entityDistanceScaling' = '1.0'; 'biomeBlendRadius' = '2'; 'mipmapLevels' = '4'; 'entityShadows' = 'true'; 'cutoutLeaves' = 'true'; 'improvedTransparency' = 'false'; 'prioritizeChunkUpdates' = '0' }
+            'Best looking' = [ordered]@{ 'graphicsPreset' = '"custom"'; 'enableVsync' = 'false'; 'renderDistance' = '24'; 'simulationDistance' = '12'; 'particles' = '0'; 'renderClouds' = '"true"'; 'entityDistanceScaling' = '1.5'; 'biomeBlendRadius' = '2'; 'mipmapLevels' = '4'; 'entityShadows' = 'true'; 'cutoutLeaves' = 'true'; 'improvedTransparency' = 'true'; 'prioritizeChunkUpdates' = '0' }
+        } }
 }
 function Test-SameValue([string]$A, [string]$B) {   # 144 and 144.000000 are the same
     $x = 0.0; $y = 0.0; $n = [Globalization.NumberStyles]::Float; $c = [Globalization.CultureInfo]::InvariantCulture
@@ -12177,19 +13592,20 @@ function Set-RbxFlagRow($Row, $Value) {
 function Get-SavedRbxFlags { $s = @{}; foreach ($x in @($AppSettings.RbxFlags)) { $k, $v = "$x" -split '=', 2; if ($k -in $RbxFlagNames) { $s[$k] = $v } }; $s }
 if (-not $SelfTest -and -not $ScreenshotDir) { try { $s = Get-SavedRbxFlags; if ($s.Count) { Set-RbxFlags $s } } catch { } }
 
+function Set-TuneKey($C, [string]$Key) { $C.Uid = $Key; if ($Key -eq $script:ProfKey) { $C.Add_Loaded({ if ($this.Uid -eq $script:ProfKey) { $script:ProfKey = $null; [void]$this.Focus() } }) } }   # every choice rebuilds the page: the same control gets the keyboard back
 function New-TuneBody($Row, [string]$Text, [string]$Fmt, $Flags) {   # the control of one setting: pills or a number box
     $w = New-Object Windows.Controls.WrapPanel
     if ($Row.Flags) {
         $cur = 'Default'; foreach ($t in $Row.Flags.Keys) { $v = $Row.Flags[$t]; if ($v.Count -and -not @($v.Keys | Where-Object { "$($Flags[$_])" -ne $v[$_] }).Count) { $cur = $t } }
-        foreach ($t in $Row.Flags.Keys) { $b = New-Pill $t ($t -eq $cur) @($Row, $Row.Flags[$t]) { Set-RbxFlagRow $this.Tag[0] $this.Tag[1]; Show-Prof $script:ProfSel }; $b.Margin = '0,0,6,6'; [void]$w.Children.Add($b) }
+        foreach ($t in $Row.Flags.Keys) { $b = New-Pill $t ($t -eq $cur) @($Row, $Row.Flags[$t]) { Set-RbxFlagRow $this.Tag[0] $this.Tag[1]; Show-Prof $script:ProfSel }; $b.Margin = '0,0,6,6'; Set-TuneKey $b "$($Row.T)|$t"; [void]$w.Children.Add($b) }
         return $w
     }
     if ($Row.C) {
-        foreach ($t in $Row.C.Keys) { $b = New-Pill $t (Test-TuneOn $Text $Fmt $Row $Row.C[$t]) @($Row, $Row.C[$t]) { Set-GameTune $script:ProfSel (Get-TuneSet $this.Tag[0] $this.Tag[1]); Show-Prof $script:ProfSel }; $b.Margin = '0,0,6,6'; [void]$w.Children.Add($b) }
+        foreach ($t in $Row.C.Keys) { $b = New-Pill $t (Test-TuneOn $Text $Fmt $Row $Row.C[$t]) @($Row, $Row.C[$t]) { Set-GameTune $script:ProfSel (Get-TuneSet $this.Tag[0] $this.Tag[1]); Show-Prof $script:ProfSel }; $b.Margin = '0,0,6,6'; Set-TuneKey $b "$($Row.T)|$t"; [void]$w.Children.Add($b) }
         return $w
     }
     $now = 0.0; $c = [Globalization.CultureInfo]::InvariantCulture; [void][double]::TryParse((Get-CfgValue $Text $Fmt $Row.K), [Globalization.NumberStyles]::Float, $c, [ref]$now)
-    $x = New-Object Windows.Controls.TextBox -Property @{ Text = $now.ToString('0.###', $c); Width = 90; Margin = '0,0,8,0'; Tag = $Row }; [Windows.Automation.AutomationProperties]::SetName($x, $Row.T)
+    $x = New-Object Windows.Controls.TextBox -Property @{ Text = $now.ToString('0.###', $c); Width = 90; Margin = '0,0,8,0'; Tag = $Row }; [Windows.Automation.AutomationProperties]::SetName($x, $Row.T); Set-TuneKey $x $Row.T
     $save = {
         $r = $this.Tag; if ($this -is [Windows.Controls.Button]) { $box = $r; $r = $box.Tag } else { $box = $this }
         $v = 0.0; $c = [Globalization.CultureInfo]::InvariantCulture
@@ -12197,55 +13613,57 @@ function New-TuneBody($Row, [string]$Text, [string]$Fmt, $Flags) {   # the contr
         Set-GameTune $script:ProfSel (Get-TuneSet $r $v.ToString('0.###', $c)); Show-Prof $script:ProfSel
     }
     $x.Add_KeyDown({ if ($_.Key -eq 'Return') { $this.Parent.Children[1].RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) } })
-    [void]$w.Children.Add($x); [void]$w.Children.Add((New-Pill 'Save' $false $x $save)); $w
+    [void]$w.Children.Add($x); $b = New-Pill 'Save' $false $x $save; Set-TuneKey $b "$($Row.T)|Save"; [void]$w.Children.Add($b); $w
 }
 function Find-ProfGame([string]$Name) { @(@($script:LibGames) | Where-Object { $_ -and $_.Name -match $GameTune[$Name].Match -and $_.Name -notmatch 'Studio' })[0] }   # the game as the Game Hub knows it
 function Show-Prof([string]$Name) {   # a game, or one of the profiles
-    if ($ui.PageProf.Visibility -ne 'Visible') { if (-not $ui.NavProfiles.IsChecked) { $ui.NavProfiles.IsChecked = $true }; $ui.PageProfiles.Visibility = 'Collapsed'; $ui.PageProf.Visibility = 'Visible'; $ui.PageProf.ScrollToTop() }
+    if ($ui.PageProf.Visibility -ne 'Visible') { if (-not $ui.NavProfiles.IsChecked) { $ui.NavProfiles.IsChecked = $true }; $ui.PageProfiles.Visibility = 'Collapsed'; $ui.PageProf.Visibility = 'Visible'; $ui.PageProf.ScrollToTop(); $script:ProfKey = $null }
     $script:ProfSel = $Name; $g = $GameTune[$Name]; $prof = if ($g) { $g.Profile } else { $Name }; $p = $Profiles[$prof]
-    $body = $ui.ProfBody; $body.Children.Clear(); $ui.TxtProfName.Text = if ($g) { $Name } else { $p.Title }; $ui.TxtProfSub.Text = if ($g) { 'Its own settings, and the Windows tweaks that suit it. One click changes one thing.' } else { $p.Desc }
-    $h2 = { param($t, $s) [void]$body.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = $t; Style = $Window.FindResource('H2'); Margin = '0,14,0,2' })); [void]$body.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = $s; Style = $Window.FindResource('Small'); Margin = '0,0,0,10' })) }
+    $body = $ui.ProfBody; if ($body.IsKeyboardFocusWithin) { $script:ProfKey = [Windows.Input.Keyboard]::FocusedElement.Uid }; $body.Children.Clear(); $ui.TxtProfName.Text = if ($g) { $Name } else { $p.Title }; $ui.TxtProfSub.Text = if ($g) { 'Its own settings, and the Windows tweaks that suit it. One click changes one thing.' } else { $p.Desc }
+    $h2 = { param($t, $s) [void]$body.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = $t; Style = $Window.FindResource('H2'); Margin = $(if ($s) { '0,14,0,2' } else { '0,14,0,10' }) })); [void]$body.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = $s; Style = $Window.FindResource('Small'); Margin = '0,0,0,10'; Visibility = $(if ($s) { 'Visible' } else { 'Collapsed' }) })) }
     if ($g) {
         $cfg = Get-GameCfg $Name; $files = @(Get-CfgFiles $cfg | Sort-Object { (Get-Item -LiteralPath $_ -Force).LastWriteTime } -Descending); $text = if ($files) { (Read-TextKeep $files[0])[0] } else { '' }
         $flagFiles = if ($g.Groups['Fast flags']) { @(Get-RbxFlagFiles) } else { @() }; $flags = try { if ($flagFiles) { Read-RbxFlags $flagFiles[0] } else { @{} } } catch { Set-Status $_.Exception.Message $true; @{} }
         if ($files) {
             $sp = New-Object Windows.Controls.StackPanel; $sp.Orientation = 'Horizontal'
-            foreach ($k in $g.Presets.Keys) { [void]$sp.Children.Add((New-Pill $k $false $g.Presets[$k] { Set-GameTune $script:ProfSel $this.Tag; Show-Prof $script:ProfSel })) }
+            foreach ($k in $g.Presets.Keys) { $b = New-Pill $k $false $g.Presets[$k] { Set-GameTune $script:ProfSel $this.Tag; Show-Prof $script:ProfSel }; Set-TuneKey $b $k; [void]$sp.Children.Add($b) }
             if (@($files | Where-Object { Test-Path -LiteralPath "$_.hypebak" }).Count) { [void]$sp.Children.Add((New-Pill 'Restore' $false $cfg { try { [void](Undo-GameCfg $this.Tag); Add-History "game-$($this.Tag.Name)" "$($this.Tag.Name) settings" 'Undone'; Set-Status "$($this.Tag.Name): original settings file put back." } catch { Set-Status $_.Exception.Message $true }; Show-Prof $script:ProfSel })) }
-            [void]$body.Children.Add((New-Card 'Quick setup' "Sets the graphics below in one go; sensitivity and resolution stay yours. Close the game first. The original file is backed up, and Restore puts it back.$(if ($files.Count -gt 1) { " Changes go to all $($files.Count) accounts on this PC." })" @() $sp))
+            if ($sp.Children.Count) { $sp.Children[$sp.Children.Count - 1].Margin = '0' }
+            [void]$body.Children.Add((New-Card $(if ($g.Presets.Count) { 'Quick setup' } else { 'Before you start' }) "$(if ($g.Presets.Count) { 'Sets the graphics below in one go; sensitivity and resolution stay yours. ' })Close the game first. The original file is backed up, and Restore puts it back.$(if ($files.Count -gt 1) { " Changes go to all $($files.Count) accounts on this PC." })" @() $sp))
         } else { [void]$body.Children.Add((New-Card "$Name has no settings file yet" 'Install the game, start it once and change any setting in it. Then its settings show up here.' @() $null)) }
         $hub = New-Pill 'Open' $false $Name { $x = Find-ProfGame $this.Tag; if ($x) { Show-GamePanel $x } else { $ui.NavLib.IsChecked = $true; Set-Status "$($this.Tag) is not in your Game Hub yet. Press Scan for games there." } }; $hub.Margin = '0'
         [void]$body.Children.Add((New-Card 'Resolution, priority, colors and Game Mode' 'What Hype Tweaks switches while this game runs, and puts back when you close it.' @() $hub))
-        $hid = 0
+        $hid = 0; $say = 'The marked choice is what the game uses now.'   # once is enough
         foreach ($k in $g.Groups.Keys) {
             $fl = $k -eq 'Fast flags'; $rows = @($g.Groups[$k] | Where-Object { if ($fl) { $flagFiles.Count } else { $null -ne (Get-CfgValue $text $cfg.Fmt $_.K) } }); if ($files -and -not $fl) { $hid += $g.Groups[$k].Count - $rows.Count }; if (-not $rows) { continue }
-            & $h2 $k $(if ($fl) { 'Only flags that Roblox itself allows. Roblox can take one off its list at any time; it then does nothing. Hype Tweaks puts them back after a Roblox update.' } else { 'The marked choice is what the game uses now.' })
+            & $h2 $k $(if ($fl) { 'Only flags that Roblox itself allows. Roblox can take one off its list at any time; it then does nothing. Hype Tweaks puts them back after a Roblox update.' } else { $say; $say = '' })
             $grid = New-Object Windows.Controls.Grid -Property @{ Margin = '-5,0' }; 0, 1 | ForEach-Object { $grid.ColumnDefinitions.Add((New-Object Windows.Controls.ColumnDefinition)) }
             foreach ($r in $rows) { Add-GameRow $grid $r.T $r.D (New-TuneBody $r $text $cfg.Fmt $flags) }; [void]$body.Children.Add($grid)
         }
         if ($hid) { [void]$body.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = "$hid more setting(s) are not in your settings file, so they are not shown."; Style = $Window.FindResource('Small') })) }
     }
     & $h2 'Windows tweaks' $(if ($g) { "Picked for this kind of game (the $($p.Title) profile). They work for every game." } else { 'Everything this profile turns on. Switch single tweaks on or off as you like.' })
-    $all = New-Pill 'Turn all on' $false $prof { Invoke-Profile $this.Tag; Show-Prof $script:ProfSel }; $all.Margin = '0'
+    $all = New-Pill 'Turn all on' $false $prof { Invoke-Profile $this.Tag; Show-Prof $script:ProfSel }; $all.Margin = '0'; Set-TuneKey $all 'Turn all on'
     $mine = @($Cards | Where-Object { $p.On -contains $_.T.Id }); $can = @($mine | Where-Object { Test-Applicable $_.T }); $onN = @($can | Where-Object { $_.Sw.IsChecked }).Count
     [void]$body.Children.Add((New-Card "$onN of $($can.Count) are on" 'Turn all on also undoes tweaks that only belong to another profile.' @() $all))
     foreach ($e in $mine) {
-        $ok = $can -contains $e; $sw = if ($ok -or $e.Sw.IsChecked) { New-Switch $e ([bool]$e.Sw.IsChecked) { Invoke-CardAction $this.Tag ([bool]$this.IsChecked); Show-Prof $script:ProfSel } }; if ($sw) { [Windows.Automation.AutomationProperties]::SetName($sw, $e.T.Title) }
-        $card = New-Card $e.T.Title $e.T.Desc @($(if ($ok) { $e.T.Restart } else { 'Not for this PC' })) $sw; if ($e.Sw.IsChecked) { $card.FindName('Strip').Visibility = 'Visible' }; [void]$body.Children.Add($card)
+        $ok = $can -contains $e; $sw = if ($ok -or $e.Sw.IsChecked) { New-Switch $e ([bool]$e.Sw.IsChecked) { Invoke-CardAction $this.Tag ([bool]$this.IsChecked); Show-Prof $script:ProfSel } }; if ($sw) { [Windows.Automation.AutomationProperties]::SetName($sw, $e.T.Title); Set-TuneKey $sw $e.T.Id }
+        $card = New-Card $e.T.Title $e.T.Desc @($(if ($ok) { $e.T.Restart } elseif ($e.Sw.IsChecked) { 'Not for this PC: turn it off' } else { 'Not for this PC' })) $sw; if ($e.Sw.IsChecked) { $card.FindName('Strip').Visibility = 'Visible' }; [void]$body.Children.Add($card)
     }
 }
 function New-ProfTile([string]$Name) {   # a game at the top of Game Profiles
     $g = $GameTune[$Name]; $n = 0; foreach ($r in $g.Groups.Values) { $n += $r.Count }; $have = [bool](Get-CfgFiles (Get-GameCfg $Name)); $lib = Find-ProfGame $Name
     $b = [HT.Theme]::Parse(@"
 <Button xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Margin='5,0,5,10' Cursor='Hand'><Button.Template><ControlTemplate TargetType='Button'>
- <Border x:Name='Bd' CornerRadius='10' BorderThickness='1' BorderBrush='#1F1F23' Background='#0C0C0E'><Grid Height='150'>
+ <Border x:Name='Bd' CornerRadius='10' BorderThickness='1' BorderBrush='#1F1F23' Background='#0C0C0E'><Grid Height='84'>
   <Border CornerRadius='9'><Border.Background><LinearGradientBrush StartPoint='0,0' EndPoint='1,1'><GradientStop Color='$($g.Color)' Offset='0'/><GradientStop Color='#0A0A0B' Offset='1'/></LinearGradientBrush></Border.Background></Border>
   <ContentPresenter/>
   <Border CornerRadius='9'><Border.Background><LinearGradientBrush StartPoint='0,0' EndPoint='0,1'><GradientStop Color='#00000000' Offset='0.2'/><GradientStop Color='#E60C0C0E' Offset='0.85'/></LinearGradientBrush></Border.Background></Border>
   <StackPanel VerticalAlignment='Bottom' Margin='16,0,16,14'><TextBlock Text='$(ConvertTo-XmlText $Name)' FontSize='17' FontWeight='Bold' Foreground='White' TextTrimming='CharacterEllipsis'/>
    <TextBlock Text='$(if ($have) { "$n settings" } else { 'Not set up on this PC' })' FontSize='12' Foreground='#C9C9CF'/></StackPanel></Grid></Border>
- <ControlTemplate.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter TargetName='Bd' Property='BorderBrush' Value='#FF2E4A'/></Trigger><Trigger Property='IsKeyboardFocused' Value='True'><Setter TargetName='Bd' Property='BorderBrush' Value='#FF2E4A'/></Trigger></ControlTemplate.Triggers></ControlTemplate></Button.Template></Button>
+ <ControlTemplate.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter TargetName='Bd' Property='BorderBrush' Value='#FF2E4A'/></Trigger></ControlTemplate.Triggers></ControlTemplate></Button.Template></Button>
 "@)
+    $b.FocusVisualStyle = $Window.FindResource('Focus')
     if ($lib -and $lib.Img -and (Test-Path -LiteralPath $lib.Img)) {
         try { $bi = New-Object Windows.Media.Imaging.BitmapImage; $bi.BeginInit(); $bi.UriSource = [uri]$lib.Img; $bi.DecodePixelWidth = 464; $bi.CacheOption = 'OnLoad'; $bi.EndInit(); $b.Content = New-Object Windows.Controls.Border -Property @{ CornerRadius = '9'; Background = (New-Object Windows.Media.ImageBrush -Property @{ ImageSource = $bi; Stretch = 'UniformToFill' }) } } catch { }   # a broken cover just leaves the color
     }
@@ -12379,6 +13797,8 @@ $CrossStyles = [ordered]@{ x = 'Cross'; g = 'Cross with gap'; t = 'T shape'; d =
 $CrossRange = [ordered]@{ Size = 1, 100, 'Size'; Thick = 1, 20, 'Thickness'; Gap = 0, 40, 'Gap'; Edge = 0, 4, 'Black outline'; Alpha = 10, 100, 'Opacity (%)' }
 $CrossColors = [ordered]@{ Green = '00FF66'; Red = 'FF2020'; Cyan = '00E5FF'; Yellow = 'FFE600'; Pink = 'FF40D0'; White = 'FFFFFF' }
 $CrossPresets = [ordered]@{ 'Small gap' = 'HTC1-g-5-2-3-1-00FF66-100'; 'Classic cross' = 'HTC1-x-10-2-0-1-00FF66-100'; 'Wide' = 'HTC1-g-12-2-8-1-FFFFFF-100'; 'Dot' = 'HTC1-d-4-2-0-1-FF2020-100'; 'Circle' = 'HTC1-c-24-2-0-1-00E5FF-100'; 'T shape' = 'HTC1-t-8-2-3-1-FFE600-100' }
+$CrossGames = [ordered]@{ 'Rainbow Six Siege' = 'HTC1-g-7-2-6-1-FFFFFF-100'; 'Minecraft' = 'HTC1-x-8-2-0-0-FFFFFF-85'; 'Roblox' = 'HTC1-g-6-2-4-1-FFFFFF-100'; 'Fortnite' = 'HTC1-g-9-2-5-1-FFFFFF-100'; 'Counter-Strike 2' = 'HTC1-g-4-2-2-1-00FF66-100'
+    'Valorant' = 'HTC1-g-6-2-2-1-00E5FF-100'; 'Apex Legends' = 'HTC1-g-8-2-6-1-FF2020-100'; 'Call of Duty' = 'HTC1-g-10-2-7-1-FFFFFF-90'; 'Overwatch 2' = 'HTC1-c-26-2-0-1-00FF66-100'; 'Rust' = 'HTC1-d-4-2-0-1-FFFFFF-100' }
 function Get-CrossCode($C) { "HTC1-$($C.Style)-$($C.Size)-$($C.Thick)-$($C.Gap)-$($C.Edge)-$($C.Color)-$($C.Alpha)" }
 function Read-CrossCode([string]$Code) {   # any number is pulled into its range, anything else is refused
     if ("$Code".Trim() -notmatch '^HTC1-([xgtdc])-([0-9]{1,4})-([0-9]{1,4})-([0-9]{1,4})-([0-9]{1,4})-([0-9a-f]{6})-([0-9]{1,4})$') { throw 'That is not a Hype Tweaks crosshair code (they start with HTC1-). Copy all of it.' }
@@ -12409,13 +13829,14 @@ function Show-CrossLook {
     $c = $script:Cross; $img = New-PixelImage $script:CrossPx
     $k = [Windows.Media.VisualTreeHelper]::GetDpi($Window).DpiScaleX; if ($Window.IsAncestorOf($ui.PageCross)) { $k *= $ui.PageCross.TransformToAncestor($Window).TransformBounds((New-Object Windows.Rect 0, 0, 100, 100)).Width / 100 }   # app size x display scaling: one picture pixel = one screen pixel
     foreach ($s in 'D', 'L') { foreach ($z in 1, 4) { $i = $ui["Cross$s$z"]; $i.Source = $img; $i.Width = $i.Height = $img.PixelWidth * $z / $k; $i.Opacity = $c.Alpha / 100 } }
-    foreach ($b in $ui.CrossStyles.Children) { $b.Style = $Window.FindResource($(if ($b.Tag -eq $c.Style) { 'Picked' } else { 'Ghost' })) }
-    foreach ($b in $ui.CrossColors.Children) { $b.Style = $Window.FindResource($(if ($b.Tag -eq $c.Color) { 'Picked' } else { 'Ghost' })) }
+    $code = Get-CrossCode $c; foreach ($b in @($ui.CrossPresets.Children) + @($ui.CrossGames.Children)) { Set-PillOn $b ($b.Tag -eq $code) }
+    foreach ($b in $ui.CrossStyles.Children) { Set-PillOn $b ($b.Tag -eq $c.Style) }
+    foreach ($b in $ui.CrossColors.Children) { Set-PillOn $b ($b.Tag -eq $c.Color) }
     $script:CrossLoading = $true
     foreach ($r in $ui.CrossSliders.Children) { $sl = $r.Children[1]; $sl.Value = $c[$sl.Tag]; $r.Children[0].Children[1].Text = "$($c[$sl.Tag])"; $r.IsEnabled = -not (($sl.Tag -eq 'Gap' -and $c.Style -notin 'g', 't') -or ($sl.Tag -eq 'Thick' -and $c.Style -eq 'd')); $r.Opacity = if ($r.IsEnabled) { 1 } else { 0.4 } }
     if ($ui.TxtCrossHex.Text.Trim() -notmatch "^#?$($c.Color)$") { $ui.TxtCrossHex.Text = "#$($c.Color)" }
     $script:CrossLoading = $false
-    $ui.TxtCrossCode.Text = Get-CrossCode $c
+    $ui.TxtCrossCode.Text = $code
     $n = if ($c.Style -in 'd', 'c') { 'size' } else { 'thickness' }
     $ui.TxtCrossNote.Text = "Each sample shows the real size and 4 times bigger. $(if ($img.PixelWidth % 2) { "With an odd $n it sits half a pixel right of and below the middle, because screens have an even number of pixels. Pick an even $n for the exact middle." } else { 'It sits in the exact middle of the screen.' })"
 }
@@ -12429,6 +13850,7 @@ function Show-Cross {
 }
 foreach ($n in 'D1', 'D4', 'L1', 'L4') { $i = $ui["Cross$n"]; $i.HorizontalAlignment = 'Center'; $i.VerticalAlignment = 'Center'; $i.Stretch = 'Fill'; $i.UseLayoutRounding = $true; $i.SnapsToDevicePixels = $true; [Windows.Media.RenderOptions]::SetBitmapScalingMode($i, 'NearestNeighbor') }
 foreach ($k in $CrossPresets.Keys) { $b = New-Pill $k $false $CrossPresets[$k] { Set-Cross (Read-CrossCode $this.Tag) }; $b.Margin = '0,0,6,6'; [void]$ui.CrossPresets.Children.Add($b) }
+foreach ($k in $CrossGames.Keys) { $b = New-Pill $k $false $CrossGames[$k] { Set-Cross (Read-CrossCode $this.Tag) }; $b.Margin = '0,0,6,6'; [void]$ui.CrossGames.Children.Add($b) }
 foreach ($k in $CrossStyles.Keys) { $b = New-Pill $CrossStyles[$k] $false $k { $c = $script:Cross.Clone(); $c.Style = $this.Tag; Set-Cross $c }; $b.Margin = '0,0,6,6'; [void]$ui.CrossStyles.Children.Add($b) }
 foreach ($k in $CrossColors.Keys) {
     $b = New-Pill $k $false $CrossColors[$k] { $c = $script:Cross.Clone(); $c.Color = $this.Tag; Set-Cross $c }; $b.Margin = '0,0,6,6'
@@ -12528,7 +13950,7 @@ function Complete-AimTest {
     if ($x.Mode -eq 'Aim') { Stop-AimTest ('Score {0:N0}' -f $x.Score) ('{0:N0} ms per target, {1:N0}% accuracy ({2} missed clicks)' -f $x.Ms, $x.Acc, $x.Miss) }
     else { Stop-AimTest ('{0:N0} ms' -f $x.Ms) ('Average of 5 rounds. Best {0:N0} ms{1}.' -f $x.Best, $(if ($x.Miss) { ", $($x.Miss) early click(s)" })) }
     try { Save-AimRun $x } catch { Set-Status "The result could not be saved: $($_.Exception.Message)" $true }
-    Show-Aim
+    Show-Aim; Test-Ach
 }
 $AimTimer.Add_Tick({
     $AimTimer.Stop(); $r = $script:Aim; if (-not $r) { return }
@@ -12763,7 +14185,7 @@ function Close-Popup([string]$Key, [switch]$Read) {
 }
 function New-NoteCard($N, [switch]$InList) {
     $c = [HT.Theme]::Parse("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' CornerRadius='10' Margin='0,8,0,0' Background='#17171A' BorderBrush='#3A3A40' BorderThickness='1'><Grid><Grid Margin='16,12'><Grid.ColumnDefinitions><ColumnDefinition Width='28'/><ColumnDefinition/><ColumnDefinition Width='Auto'/></Grid.ColumnDefinitions>" +
-        "<TextBlock Text='&#xE7BA;' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' Foreground='#FFB648' FontSize='15' Margin='0,2,0,0' HorizontalAlignment='Left' VerticalAlignment='Top' RenderTransformOrigin='0.5,0.5'><TextBlock.RenderTransform><ScaleTransform/></TextBlock.RenderTransform></TextBlock>" +
+        "<TextBlock Text='$(if ($N.Icon) { $N.Icon } else { '&#xE7BA;' })' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' Foreground='#FFB648' FontSize='15' Margin='0,2,0,0' HorizontalAlignment='Left' VerticalAlignment='Top' RenderTransformOrigin='0.5,0.5'><TextBlock.RenderTransform><ScaleTransform/></TextBlock.RenderTransform></TextBlock>" +
         "<StackPanel Grid.Column='1'><TextBlock Text='$(ConvertTo-XmlText $N.Title)' FontWeight='SemiBold' Foreground='White' TextWrapping='Wrap'/><TextBlock Text='$(ConvertTo-XmlText $N.Text)' Foreground='#B4B4BC' FontSize='12.5' TextWrapping='Wrap' Margin='0,3,0,0'/>$(if ($InList) { "<TextBlock Text='$(ConvertTo-XmlText $N.At.ToString('g'))' Foreground='#8E8E96' FontSize='11.5' Margin='0,5,0,0'/>" })</StackPanel></Grid>" +
         "$(if (-not $InList) { "<Border Height='2' Margin='10,0' VerticalAlignment='Bottom' Background='#FF2E4A' RenderTransformOrigin='0,0.5'><Border.RenderTransform><ScaleTransform/></Border.RenderTransform></Border>" })</Grid></Border>")
     $grid = $c.Child.Children[0]; $body = $grid.Children[1]
@@ -12782,9 +14204,9 @@ function Start-PopupTime($C) {   # the line along the bottom runs out, then the 
     $s = $C.Child.Children[1].RenderTransform
     if (Test-Fx) { $s.BeginAnimation([Windows.Media.ScaleTransform]::ScaleXProperty, (New-Object Windows.Media.Animation.DoubleAnimation 1, 0, ([TimeSpan]::FromSeconds($PopupSecs)))) } else { $s.ScaleX = 0 }
 }
-function Add-Popup([string]$Key, [string]$Title, [string]$Text, [string]$Page, [string]$Label) {
+function Add-Popup([string]$Key, [string]$Title, [string]$Text, [string]$Page, [string]$Label, [string]$Icon) {
     foreach ($o in @($Notes | Where-Object Key -eq $Key)) { $Notes.Remove($o) }   # only the newest about the same thing
-    $n = @{ Key = $Key; Title = $Title; Text = $Text; Page = $Page; Label = $Label; At = Get-Date; New = $true }
+    $n = @{ Key = $Key; Title = $Title; Text = $Text; Page = $Page; Label = $Label; Icon = $Icon; At = Get-Date; New = $true }
     $Notes.Insert(0, $n); if ($Notes.Count -gt 20) { $Notes.RemoveAt(20) }
     if ($ui.NotePanel.Visibility -eq 'Visible') { Show-Notes; return }
     Show-Bell; Close-Popup $Key
@@ -12985,6 +14407,8 @@ $wa = [Windows.SystemParameters]::WorkArea; $Window.Height = [math]::Min($Window
 # graphics without full hardware drawing (old or basic GPUs, remote desktop): effects start off unless turned on
 $LowGfx = ([Windows.Media.RenderCapability]::Tier -shr 16) -lt 2
 function Test-Fx { if ($null -ne $AppSettings.Fx) { [bool]$AppSettings.Fx } else { -not $LowGfx } }
+function Set-Pulse { $Window.Tag = (Test-Fx) -and $Window.WindowState -ne 'Minimized' }   # the Bar style reads it: busy bars pulse only then
+Set-Pulse; $Window.Add_StateChanged({ Set-Pulse })
 function Test-NavHid([string]$Name, [string]$Sec, $H) { $Name -notin 'NavDash', 'NavSettings' -and ($Name -in $H -or ($Sec -and "label:$Sec" -in $H)) }   # HiddenPages holds pages by name and sections as "label:TEXT"
 function Update-NavHidden {   # hidden pages; folded groups in a sidebar; with tabs, only the open page's section
     $h = @($AppSettings.HiddenPages); $fold = @($AppSettings.NavFolded); $bar = $script:Dock -in 'Top', 'Bottom'; $tabs = $script:Dock -eq 'Tabs'; $sec = $null; $live = @{}
@@ -13006,7 +14430,8 @@ function Set-NavHeading($T, [bool]$Folded) {   # "v GROUP" or "> GROUP"; the gro
     $T.Inlines.Add((New-Object Windows.Documents.Run -Property @{ Text = $(if ($AppSettings.NavWidth -eq 'Icons') { '' } else { "   $(if ($NavNew["label:$($T.Tag)"]) { $NavNew["label:$($T.Tag)"].ToUpper() } else { $T.Tag })" }) }))
 }
 function Show-PillRow($Row, $Keys, [string]$Cur, [scriptblock]$Click) {
-    $Row.Children.Clear(); foreach ($k in $Keys) { $b = New-Pill $k ($k -eq $Cur) $k $Click; $b.Margin = '0,0,8,0'; [void]$Row.Children.Add($b) }
+    $f = $Row.IsKeyboardFocusWithin
+    $Row.Children.Clear(); foreach ($k in $Keys) { $b = New-Pill $k ($k -eq $Cur) $k $Click; $b.Margin = '0,0,8,0'; [void]$Row.Children.Add($b); if ($f -and $k -eq $Cur) { [void]$b.Focus() } }
 }
 function Show-DockPills { Show-PillRow $ui.DockRow @('Tabs', 'Left', 'Right', 'Top', 'Bottom') "$script:Dock" { Set-Dock $this.Tag; Save-Dock; Show-DockPills; Show-NavWidth }; foreach ($b in $ui.DockRow.Children) { $b.Margin = '0,0,6,6' } }
 function Show-Customize {
@@ -13024,7 +14449,7 @@ function Show-Customize {
     $ui.BtnShowPages.IsEnabled = [bool]$h
     Show-Look
 }
-$ui.SwFx.Add_Click({ Set-AppSetting 'Fx' ([bool]$ui.SwFx.IsChecked); if ($ui.Rain) { Set-Backdrop $ui.Rain } })
+$ui.SwFx.Add_Click({ Set-AppSetting 'Fx' ([bool]$ui.SwFx.IsChecked); Set-Pulse; if ($ui.Rain) { Set-Backdrop $ui.Rain } })
 $ui.TxtHex.Add_TextChanged({ $f = Get-AccentFamily $ui.TxtHex.Text.Trim(); if ($f) { $ui.HexPreview.Background = [Windows.Media.BrushConverter]::new().ConvertFromString("#$($f[0])") } })
 function Set-OwnAccent([string]$Hex) {
     $f = Get-AccentFamily $Hex.Trim(); if (-not $f) { Set-Status 'Enter a color as 6 hex digits, like #00E5FF.' $true; return }
@@ -13224,7 +14649,7 @@ function Show-HwidList {
     $ui.BtnHwidShow.Content = if ($script:HwidShow) { 'Hide serials' } else { 'Show serials' }
     foreach ($grp in ($script:HwidItems | Group-Object S)) {
         $sp = New-Object Windows.Controls.StackPanel
-        [void]$sp.Children.Add([HT.Theme]::Parse("<TextBlock xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Text='$(ConvertTo-XmlText $grp.Name.ToUpper())' FontSize='11' FontWeight='SemiBold' Foreground='#FF4A62' Margin='0,0,0,6'/>"))
+        [void]$sp.Children.Add([HT.Theme]::Parse("<TextBlock xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Text='$(ConvertTo-XmlText $grp.Name.ToUpper())' FontSize='11' FontWeight='SemiBold' Foreground='#8E8E96' Margin='0,0,0,6'/>"))
         foreach ($i in $grp.Group) {
             $junk = $i.V -match $HwidJunk
             [void]$sp.Children.Add([HT.Theme]::Parse(@"
@@ -13321,7 +14746,7 @@ function Show-Specs {
     $SpecPresets['Processor'] = Get-CpuPresets ($cpu | Measure-Object NumberOfCores -Sum).Sum ($cpu | Measure-Object NumberOfLogicalProcessors -Sum).Sum
     foreach ($grp in ($script:SpecParts | Group-Object S)) {
         $sp = New-Object Windows.Controls.StackPanel
-        [void]$sp.Children.Add([HT.Theme]::Parse("<TextBlock xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Text='$(ConvertTo-XmlText $grp.Name.ToUpper())' FontSize='11' FontWeight='SemiBold' Foreground='#FF4A62' Margin='0,0,0,6'/>"))
+        [void]$sp.Children.Add([HT.Theme]::Parse("<TextBlock xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Text='$(ConvertTo-XmlText $grp.Name.ToUpper())' FontSize='11' FontWeight='SemiBold' Foreground='#8E8E96' Margin='0,0,0,6'/>"))
         foreach ($p in $grp.Group) {
             $real = $orig["$($p.K)|$($p.V)"]; $had = $orig.ContainsKey("$($p.K)|$($p.V)")
             $tb = New-Object Windows.Controls.TextBox; $tb.Text = $p.N; $tb.Tag = $p; $tb.Height = 32; $tb.Padding = '10,0'; $tb.MaxLength = 120
@@ -13385,7 +14810,7 @@ function Show-Stretch {
     }
     $ui.TxtStretchW.Text = "$($script:StretchPick[0])"; $ui.TxtStretchH.Text = "$($script:StretchPick[1])"
     $fit = Get-StretchFit; Show-PillRow $ui.StretchFitRow $StretchFits.Keys "$(@($StretchFits.Keys | Where-Object { $StretchFits[$_] -eq $fit })[0])" { Set-AppSetting 'StretchFit' $StretchFits[$this.Tag]; Show-Stretch }
-    $hz = @(Get-ModeHz $script:StretchPick[0] $script:StretchPick[1]); if ($script:StretchHz -notin $hz) { $script:StretchHz = $hz | Select-Object -First 1 }
+    $hz = @(Get-ModeHz $script:StretchPick[0] $script:StretchPick[1]); $hz = @($hz | Where-Object { ($_ + 1) -notin $hz }); if ($script:StretchHz -notin $hz) { $script:StretchHz = $hz | Select-Object -First 1 }
     Show-PillRow $ui.StretchHzRow @($hz | ForEach-Object { "$_ Hz" }) "$($script:StretchHz) Hz" { $script:StretchHz = [int]($this.Tag -replace ' Hz'); Show-Stretch }
     foreach ($b in @($ui.StretchFitRow.Children) + @($ui.StretchHzRow.Children)) { $b.Margin = '0,0,6,6' }
     $k = "$($script:StretchPick[0])x$($script:StretchPick[1])"
@@ -13505,10 +14930,10 @@ function Set-GpuPowerLimit([int]$W) {
     $ui.BtnOcPlApply.IsEnabled = $false; Set-Status "Setting the power limit to $W W..."
     Invoke-Bg { param($o)
         $psi = New-Object Diagnostics.ProcessStartInfo($o.Smi, "-i 0 -pl $($o.W)"); $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
-        $p = [Diagnostics.Process]::Start($psi); $t = $p.StandardOutput.ReadToEnd() + $p.StandardError.ReadToEnd(); $p.WaitForExit(); "$($p.ExitCode)|$($t.Trim())"
+        $p = [Diagnostics.Process]::Start($psi); $t = $p.StandardOutput.ReadToEnd() + $p.StandardError.ReadToEnd(); $p.WaitForExit(); "$($p.ExitCode)|$($o.W)|$($t.Trim())"
     } @{ Smi = $NvSmi; W = $W } { param($out)
-        $ui.BtnOcPlApply.IsEnabled = $true; $code, $msg = "$out" -split '\|', 2
-        if ($code -eq '0') { Set-Status "Power limit set to $W W (until the PC restarts)."; Add-History 'gpupl' "GPU power limit $W W" 'Applied' } else { Set-Status "NVIDIA refused: $msg" $true }
+        $ui.BtnOcPlApply.IsEnabled = $true; $code, $set, $msg = "$out" -split '\|', 3   # $W is gone by now
+        if ($code -eq '0') { Set-Status "Power limit set to $set W (until the PC restarts)."; Add-History 'gpupl' "GPU power limit $set W" 'Applied' } else { Set-Status "NVIDIA refused: $msg" $true }
         Show-Oc
     }
 }
@@ -13969,7 +15394,8 @@ function Show-SaveList {
     $ui.SaveList.Children.Clear(); $ui.SaveNone.Children.Clear(); $rows = @($script:SaveRows | Where-Object { $_ })
     $ui.TxtSaveRoot.Text = Get-SaveRoot; $ui.SwSaveAuto.IsChecked = [bool]$AppSettings.SaveAuto
     Show-PillRow $ui.SaveKeepRow @(3, 5, 10, 20) "$(Get-SaveKeep)" { Set-AppSetting 'SaveKeep' ([int]"$($this.Tag)"); Show-SaveList }
-    $ui.TxtSaves.Text = if ($rows) { "Saves of $($rows.Count) game(s) found." } else { 'No saves found yet. Games are taken from the Game Hub.' }
+    $ui.TxtSaves.Text = if ($rows) { "Saves of $($rows.Count) game$(if ($rows.Count -ne 1) { 's' }) found." } else { 'No saves found yet. Open Game Hub and press Scan for games, then Look again.' }
+    $ui.BtnSaveAll.IsEnabled = $rows.Count -gt 0 -and -not $script:SaveBusy
     foreach ($s in $rows) {
         $z = @($s.Zips | ForEach-Object { $_ } | Where-Object { $_ }); $dirs = @($s.Dirs | ForEach-Object { $_ } | Where-Object { $_ })
         $sp = New-Object Windows.Controls.StackPanel; $sp.Orientation = 'Horizontal'
@@ -14162,6 +15588,279 @@ $ui.BtnRgbPick.Add_Click({ $c = Select-Color $RgbNow.Color; if ($c) { Set-RgbNow
 $ui.BtnRgbApply.Add_Click({ Start-Rgb 'set' }); $ui.BtnRgbOff.Add_Click({ Start-Rgb 'set' 0 '#000000' 'Solid' }); $ui.BtnRgbUndo.Add_Click({ Start-Rgb 'undo' }); $ui.BtnRgbScan.Add_Click({ Start-Rgb 'list' })
 $ui.BtnOpenRgb.Add_Click({ $e = Get-OpenRgbExe; if (-not $e) { return }; try { Start-Process $e '--server --startminimized' -WindowStyle Minimized; Set-Status 'Starting OpenRGB and looking for your devices...'; Start-Rgb 'list' 25 } catch { Set-Status $_.Exception.Message $true } })
 
+# ---------------------------------------------------------------- file tools: duplicates, empty folders, checksums, smaller pictures
+$FindNames = '^(\$.*|\..+|System Volume Information|Recovery|Windows|Program Files.*|ProgramData|AppData|WindowsApps|XboxGames|steamapps|Epic Games|Riot Games|GOG Games|node_modules)$'   # programs and games need their own copies
+function Get-FindWhy([string]$P) {   # '' when this folder may be scanned; Downloads, Documents and the like are fine here, because only things inside them are deleted
+    $p1 = $P.TrimEnd('\'); $own = @($env:windir, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData, "$env:USERPROFILE\AppData", $env:LOCALAPPDATA, $env:APPDATA, (Get-SteamDir)) | Where-Object { $_ }
+    if ($p1 -in $env:SystemDrive, "$env:SystemDrive\Users") { return 'Windows and programs keep their files there. Pick a folder of yours in it' }
+    foreach ($s in $own) { if ("$p1\".StartsWith("$($s -replace '/', '\')".TrimEnd('\') + '\', 'OrdinalIgnoreCase')) { return 'Windows, programs or games keep their files there' } }
+    foreach ($n in @($p1 -split '\\' | Select-Object -Skip 1)) { if ($n -match $FindNames) { return 'Windows, programs or games keep their files there' } }
+    Get-FolderWhy "$p1\x"
+}
+function Get-FindPlaces { $m = [ordered]@{ 'Downloads' = (Get-DownloadsDir) }; foreach ($k in 'Desktop', 'Documents', 'Pictures', 'Videos') { $m[$k] = [Environment]::GetFolderPath(@{ Desktop = 'Desktop'; Documents = 'MyDocuments'; Pictures = 'MyPictures'; Videos = 'MyVideos' }[$k]) }; $m }
+function Show-FindRoot {
+    $m = Get-FindPlaces; if (-not $script:FindRoot) { $script:FindRoot = $m.Downloads }
+    Show-PillRow $ui.FindPlaces (@($m.Keys | Where-Object { $m[$_] }) + 'Another folder...') "$(@($m.Keys | Where-Object { $m[$_] -eq $script:FindRoot })[0])" {
+        if ($script:Find -and -not $script:Find.Done) { return }; $p = (Get-FindPlaces)[$this.Tag]
+        if (-not $p) { $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Pick the folder to look in. Folders inside it count too.'; $d.ShowNewFolderButton = $false; if ($d.ShowDialog() -ne 'OK') { return }; $p = $d.SelectedPath }
+        $script:FindRoot = $p; Show-FindRoot }
+    $ui.TxtFindRoot.Text = if ($ScreenshotDir) { 'C:\Users\You\Downloads' } else { $script:FindRoot }
+}
+function Set-FindBusy([bool]$On) {
+    $ui.FindBusy.Visibility = $ui.BtnFindStop.Visibility = if ($On) { 'Visible' } else { 'Collapsed' }; $ui.FindBusy.IsIndeterminate = $On; $ui.FindBusy.Value = 0
+    $ui.BtnFindDup.IsEnabled = $ui.BtnFindEmpty.IsEnabled = $ui.FindActs.IsEnabled = $ui.FindList.IsEnabled = -not $On; $ui.TxtFind.Visibility = 'Visible'
+}
+function Start-Find([bool]$Empty) {
+    $why = Get-FindWhy $script:FindRoot; if ($why) { $ui.TxtFind.Visibility = 'Visible'; $ui.TxtFind.Text = "This folder is not scanned: $why."; Set-Status 'Pick another folder.' $true; return }
+    $ui.FindList.Children.Clear(); $ui.FindActs.Visibility = 'Collapsed'; $script:FindSay = @(); $script:FindEmpty = $Empty; Set-FindBusy $true
+    $skip = @($env:windir, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData, $DataDir, (Get-SteamDir)) | Where-Object { $_ } | ForEach-Object { "$_" -replace '/', '\' }
+    $script:Find = New-Object 'HT.Files+Finder'; $script:Find.Start($script:FindRoot, [string[]]$skip, $FindNames, $Empty); $FindTimer.Start()
+}
+function Get-Ticked { if ($script:FindEmpty) { @($script:EmptyTicks.Keys | Where-Object { $script:EmptyTicks[$_] }) } else { @($script:Find.Groups | ForEach-Object { $_.Files } | Where-Object Tick) } }
+function Update-FindTicks {
+    $l = @(Get-Ticked); $ui.BtnFindDel.IsEnabled = [bool]$l.Count
+    $ui.BtnFindDel.Content = if (-not $l.Count) { 'Move to the Recycle Bin' } elseif ($script:FindEmpty) { "Move $($l.Count) to the Recycle Bin" } else { "Move $($l.Count) to the Recycle Bin ($(Format-Size ($l | Measure-Object Size -Sum).Sum))" }
+}
+$FindShow = 60   # shortcut: the 60 biggest groups with 30 files each are listed (scan again for more), give it a virtual list when people have more
+function New-FindRow([string]$Path, [string]$Note, $Tag, [bool]$On, [bool]$CanTick, [scriptblock]$Click) {
+    $s = $Path.Substring([math]::Min($Path.Length, $script:FindRoot.TrimEnd('\').Length + 1))   # short: inside the picked folder; the tooltip has all of it
+    $g = New-Object Windows.Controls.DockPanel -Property @{ Margin = '0,3,0,3' }
+    $b = New-Object Windows.Controls.Button -Property @{ Content = 'Show'; Tag = $Path; Style = $Window.FindResource('Ghost'); Padding = '10,3'; Margin = '10,0,0,0'; FontSize = 12 }; [Windows.Controls.DockPanel]::SetDock($b, 'Right')
+    $b.Add_Click({ if (Test-Path -LiteralPath $this.Tag) { Start-Process explorer.exe "/select,`"$($this.Tag)`"" } else { Set-Status 'That is no longer there. Scan again.' $true } }); [void]$g.Children.Add($b)
+    $c = New-Object Windows.Controls.CheckBox -Property @{ IsChecked = $On; IsEnabled = $CanTick; Tag = $Tag; VerticalAlignment = 'Center'; ToolTip = $Path }; $c.Add_Click($Click)
+    $c.Content = New-Object Windows.Controls.TextBlock -Property @{ Text = "$(if ($s.Length -gt 95) { $s.Substring(0, 30) + '...' + $s.Substring($s.Length - 62) } else { $s })$Note"; FontSize = 12.5; TextWrapping = 'Wrap' }
+    [Windows.Automation.AutomationProperties]::SetName($c, $Path); [void]$g.Children.Add($c); $g
+}
+function Set-Lines($El, $Lines) { $El.Text = @($Lines | Where-Object { $_ } | ForEach-Object { [HT.Live]::Of($_) }) -join "`n" }   # each line is translated by itself: a pattern would swallow the next sentence
+function Show-Find {
+    $f = $script:Find; $ui.FindList.Children.Clear(); $say = @($script:FindSay)
+    if ($script:FindEmpty) {
+        $n = $f.Empty.Count; $say += if ($n) { "$n empty folders. Some programs expect their empty folders, so tick only what you know." } else { 'No empty folders in here.' }
+        foreach ($p in @($f.Empty | Select-Object -First 300)) { [void]$ui.FindList.Children.Add((New-FindRow $p '' $p ([bool]$script:EmptyTicks[$p]) $true { $script:EmptyTicks[$this.Tag] = [bool]$this.IsChecked; Update-FindTicks })) }
+        if ($n -gt 300) { $say += 'The first 300 are shown.' }
+    } else {
+        $n = $f.Groups.Count; $sum = ($f.Groups | Measure-Object Waste -Sum).Sum
+        $say += if ($n) { "$('{0:N0}' -f $n) files exist more than once. The extra copies take $(Format-Size $sum)." } else { 'No duplicates in here.' }; if ($n -gt $FindShow) { $say += "The $FindShow biggest are shown." }
+        foreach ($g in @($f.Groups | Select-Object -First $FindShow)) {
+            [void]$ui.FindList.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = "$($g.Files.Count) copies, $(Format-Size $g.Size) each"; FontWeight = 'SemiBold'; Margin = '0,12,0,2' }))
+            foreach ($x in @($g.Files | Select-Object -First 30)) {
+                [void]$ui.FindList.Children.Add((New-FindRow $x.Path $(if ($x.Linked) { ' (shares its space with another file, stays)' }) @{ G = $g; F = $x } $x.Tick (-not $x.Linked) {
+                    $t = $this.Tag; $t.F.Tick = [bool]$this.IsChecked
+                    if (-not @($t.G.Files | Where-Object { -not $_.Tick }).Count) { $t.F.Tick = $false; $this.IsChecked = $false; Set-Status 'One copy has to stay, so this one is not ticked.' $true }
+                    Update-FindTicks })) }
+        }
+    }
+    if ($f.Skipped) { $say += "$($f.Skipped) files or folders could not be read." }; Set-Lines $ui.TxtFind $say
+    $ui.FindActs.Visibility = if ($n) { 'Visible' } else { 'Collapsed' }; $ui.BtnFindTick.Content = if ($script:FindEmpty) { 'Tick all' } else { 'Tick every extra copy' }; Update-FindTicks
+}
+function Complete-Find {
+    $f = $script:Find; Set-FindBusy $false
+    if ($f.Error) { $ui.TxtFind.Text = "The scan stopped: $($f.Error)"; return }; if ($f.Cancel) { $ui.TxtFind.Text = 'Scan cancelled.'; return }
+    $script:EmptyTicks = @{}; Show-Find; Set-Status 'Scan finished.'
+}
+function Complete-Bin {
+    $b = $script:BinJob; $script:BinJob = $null; Set-FindBusy $false; $gone = New-Object 'Collections.Generic.HashSet[string]' ([string[]]@($b.Gone), [StringComparer]::Ordinal)
+    foreach ($g in @($script:Find.Groups)) { foreach ($x in @($g.Files)) { if ($gone.Contains($x.Path)) { [void]$g.Files.Remove($x) } }; $own = @($g.Files | Where-Object { -not $_.Linked }).Count
+        $g.Waste = $g.Size * $(if ($own -eq $g.Files.Count) { $own - 1 } else { $own }); if ($g.Files.Count -lt 2 -or $g.Waste -le 0) { [void]$script:Find.Groups.Remove($g) } }
+    foreach ($p in $gone) { [void]$script:Find.Empty.Remove($p); $script:EmptyTicks.Remove($p) }
+    $script:FindSay = @("Moved $($b.Gone.Count) to the Recycle Bin$(if ($b.Freed) { ", $(Format-Size $b.Freed). Empty the bin to get the space back" }).")
+    if ($b.Left.Count) { $script:FindSay += @("$($b.Left.Count) not deleted:") + @($b.Left | Select-Object -First 5 | ForEach-Object { $_ -replace '\n', ': ' }) }
+    Show-Find; Set-Status "Moved $($b.Gone.Count) to the Recycle Bin."
+}
+$FindTimer = New-Object Windows.Threading.DispatcherTimer; $FindTimer.Interval = [TimeSpan]::FromMilliseconds(200)
+$FindTimer.Add_Tick({
+    if ($script:BinJob) { $b = $script:BinJob; if ($b.Done) { $FindTimer.Stop(); Complete-Bin } else { $ui.FindBusy.IsIndeterminate = $false; $ui.FindBusy.Value = 100 * $b.At / [math]::Max(1, $b.Total); $ui.TxtFind.Text = "Checking and moving $($b.At) of $($b.Total)..." }; return }
+    $f = $script:Find; if ($f.Done) { $FindTimer.Stop(); Complete-Find; return }
+    if ($f.Total) { $ui.FindBusy.IsIndeterminate = $false; $ui.FindBusy.Value = [math]::Min(100, 100 * $f.Bytes / $f.Total) }
+    $at = $f.At; if ($at.Length -gt 80) { $at = $at.Substring(0, 77) + '...' }; $ui.TxtFind.Text = "$('{0:N0}' -f $f.Count) files$(if ($f.Total) { ", compared $(Format-Size $f.Bytes) of $(Format-Size $f.Total)" })`n$at"
+})
+$ui.BtnFindDup.Add_Click({ Start-Find $false }); $ui.BtnFindEmpty.Add_Click({ Start-Find $true })
+$ui.BtnFindStop.Add_Click({ if ($script:BinJob) { $script:BinJob.Cancel = $true } elseif ($script:Find) { $script:Find.Cancel = $true } })
+$ui.BtnFindNone.Add_Click({ $script:EmptyTicks = @{}; foreach ($g in $script:Find.Groups) { foreach ($x in $g.Files) { $x.Tick = $false } }; $script:FindSay = @(); Show-Find })
+$ui.BtnFindTick.Add_Click({   # only what is on the screen: nobody should delete something they could not see
+    if ($script:FindEmpty) { foreach ($p in @($script:Find.Empty | Select-Object -First 300)) { $script:EmptyTicks[$p] = $true } }
+    else { foreach ($g in @($script:Find.Groups | Select-Object -First $FindShow)) { $i = 0; foreach ($x in @($g.Files | Select-Object -First 30)) { $x.Tick = $i -gt 0 -and -not $x.Linked; $i++ } } }
+    $script:FindSay = @(); Show-Find })
+$ui.BtnFindDel.Add_Click({
+    $l = @(Get-Ticked); if (-not $l.Count) { return }; $names = @($l | Select-Object -First 8 | ForEach-Object { if ($script:FindEmpty) { $_ } else { $_.Path } }) -join "`n"; if ($l.Count -gt 8) { $names += "`n+ $($l.Count - 8)" }
+    $cloud = if ($env:OneDrive -and "$script:FindRoot\".StartsWith("$env:OneDrive\", 'OrdinalIgnoreCase')) { "`n`nThis folder is in OneDrive, so they also go away on your other devices." }
+    if ((Show-Dialog 'Move to the Recycle Bin?' "$names`n`nEach one is checked again first. You can restore them from the Recycle Bin.$cloud" @('Move', 'Cancel') 'warn') -ne 'Move') { return }
+    Set-FindBusy $true; $script:BinJob = New-Object 'HT.Files+Recycler'
+    $none = [string[]]@(); if ($script:FindEmpty) { $script:BinJob.Start([HT.TwinGroup[]]@(), [string[]]$l) } else { $script:BinJob.Start($script:Find.Groups.ToArray(), $none) }; $FindTimer.Start()
+})
+# checksum
+$SumWork = { param($a) try { [HT.Files]::Sums($a.Path, $a.Job) -join ' ' } catch { "ERR $($_.Exception.GetBaseException().Message)" } }
+function Test-Sum([string]$Want, $Have) {   # '' nothing pasted, else the name that matches, 'no', or 'odd' when it is no checksum we know
+    if (-not $Want.Trim()) { return '' }; $h = [regex]::Matches(($Want -replace '(?i)sha-?(256|1)|md5'), '(?<![0-9a-fA-F])(?:[0-9a-fA-F]{64}|[0-9a-fA-F]{40}|[0-9a-fA-F]{32})(?![0-9a-fA-F])')
+    if ($h.Count -ne 1) { return 'odd' }; $i = @{ 64 = 0; 40 = 1; 32 = 2 }[$h[0].Length]; if ($h[0].Value -eq $Have[$i]) { @('SHA-256', 'SHA-1', 'MD5')[$i] } else { 'no' }
+}
+function Show-Sum {
+    $s = $script:Sums; $ui.BtnSumCopy.IsEnabled = [bool]$s; if (-not $s) { return }
+    $ui.TxtSums.Visibility = $ui.TxtSumSay.Visibility = 'Visible'; $ui.TxtSums.Text = "$($script:SumFile)`r`nSHA-256  $($s[0])`r`nSHA-1    $($s[1])`r`nMD5      $($s[2])"; $r = Test-Sum $ui.TxtSumWant.Text $s
+    $ui.TxtSumSay.Text = switch ($r) { '' { 'Paste the checksum from the website to compare.' } 'no' { 'No match. The file is damaged, another version, or not the real one. Do not open it; download it again.' } 'odd' { 'That is not one SHA-256, SHA-1 or MD5 checksum. Copy only the long code.' } default { "Match ($r). This is the file the website means." } }
+    $ui.TxtSumSay.Foreground = switch ($r) { '' { '#C9C9CF' } 'no' { '#FF7A8F' } 'odd' { '#FFB648' } default { '#3DDC97' } }
+}
+$ui.TxtSumWant.Add_TextChanged({ Show-Sum })
+$ui.BtnSumFile.Add_Click({
+    if ($script:SumJob) { $script:SumJob.Cancel = $true; return }
+    $d = New-Object Microsoft.Win32.OpenFileDialog; $d.Title = 'Pick the file to check'; $d.DereferenceLinks = $false; if (-not $d.ShowDialog()) { return }
+    $script:SumFile = $d.FileName; $script:Sums = $null; $script:SumJob = New-Object HT.CopyJob; $ui.SumBusy.Visibility = 'Visible'; $ui.BtnSumFile.Content = 'Cancel'; $ui.BtnSumCopy.IsEnabled = $false; $ui.TxtSums.Visibility = $ui.TxtSumSay.Visibility = 'Collapsed'
+    Invoke-Bg $SumWork @{ Path = $d.FileName; Job = $script:SumJob } { param($out) $was = $script:SumJob.Cancel; $script:SumJob = $null; $ui.SumBusy.Visibility = 'Collapsed'; $ui.BtnSumFile.Content = 'Pick a file...'
+        if ($was) { Set-Status 'Cancelled.' } elseif ($out -match '^[0-9a-f]{64} ') { $script:Sums = $out -split ' '; Show-Sum } else { $ui.TxtSumSay.Text = "The file could not be read: $($out -replace '^ERR ')"; $ui.TxtSumSay.Foreground = '#FF7A8F'; $ui.TxtSumSay.Visibility = 'Visible'; Set-Status $ui.TxtSumSay.Text $true } }
+})
+$ui.BtnSumCopy.Add_Click({ if ($script:Sums) { Set-Clipboard $script:Sums[0]; Set-Status 'Copied.' } })
+# pictures: Windows' own codecs, always into a new file
+$PicWork = {
+    param($o) Add-Type -AssemblyName PresentationCore, WindowsBase
+    $r = @{ Made = @(); Was = 0; Now = 0; Bad = @() }
+    foreach ($p in $o.Files) {
+        if ($o.Job.Cancel) { break }; $out = $null; $w = $null
+        try {
+            $s = [HT.Files]::Open($p, $false); try { $d = [Windows.Media.Imaging.BitmapDecoder]::Create($s, 'PreservePixelFormat', 'OnLoad'); $f = $d.Frames[0]; $was = $s.Length } finally { $s.Dispose() }
+            $turn = 0; try { $turn = [int]$f.Metadata.GetQuery('System.Photo.Orientation') } catch { }   # phones save the picture lying down plus a note how to turn it
+            $color = $null; try { if ("$($f.Format)" -notmatch 'Cmyk|Gray|Indexed|BlackWhite') { $color = $f.ColorContexts } } catch { }
+            $m = New-Object Windows.Media.TransformGroup; $k = if ($o.Max) { [math]::Min(1.0, $o.Max / [math]::Max($f.PixelWidth, $f.PixelHeight)) } else { 1.0 }
+            if ($k -lt 1) { $m.Children.Add((New-Object Windows.Media.ScaleTransform ([math]::Max(1, [math]::Round($f.PixelWidth * $k)) / $f.PixelWidth), ([math]::Max(1, [math]::Round($f.PixelHeight * $k)) / $f.PixelHeight))) }
+            if ($turn -in 2, 4, 5, 7) { $m.Children.Add((New-Object Windows.Media.ScaleTransform $(if ($turn -eq 4) { 1 } else { -1 }), $(if ($turn -eq 4) { -1 } else { 1 }))) }
+            $a = @{ 3 = 180; 5 = 270; 6 = 90; 7 = 90; 8 = 270 }[$turn]; if ($a) { $m.Children.Add((New-Object Windows.Media.RotateTransform $a)) }
+            $b = New-Object Windows.Media.Imaging.FormatConvertedBitmap $f, ([Windows.Media.PixelFormats]::Pbgra32), $null, 0
+            if ($m.Children.Count) { $b = New-Object Windows.Media.Imaging.TransformedBitmap $b, $m }
+            $b = [HT.Pictures]::Flat($b, $o.Kind -eq 'JPG')
+            $save = { param($c) $e = if ($o.Kind -eq 'JPG') { New-Object Windows.Media.Imaging.JpegBitmapEncoder -Property @{ QualityLevel = $o.Q } } else { New-Object Windows.Media.Imaging.PngBitmapEncoder }
+                $e.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($b, $null, $null, $c)); $x = New-Object IO.MemoryStream; $e.Save($x); , $x.ToArray() }
+            $bytes = try { & $save $color } catch { & $save $null }
+            $base = Join-Path ([IO.Path]::GetDirectoryName($p)) "$([IO.Path]::GetFileNameWithoutExtension($p)) - small"; $x = ".$($o.Kind.ToLower())"
+            for ($i = 1; -not $w; $i++) { $out = "$base$(if ($i -gt 1) { " ($i)" })$x"; if ([HT.Files]::Kind($out)) { continue }; $w = [HT.Files]::Open($out, $true) }   # Open only makes new files
+            try { $w.Write($bytes, 0, $bytes.Length); $w.Flush() } catch { $w.Dispose(); [HT.Files]::Delete($out); throw } finally { $w.Dispose() }
+            $r.Made += $out; $r.Was += $was; $r.Now += $bytes.Length
+        } catch { $r.Bad += "$([IO.Path]::GetFileName($p)): $($_.Exception.GetBaseException().Message)" }
+        $o.Job.Done++
+    }
+    ConvertTo-Json $r -Compress
+}
+$PicSizes = [ordered]@{ 'Same size' = 0; '3840' = 3840; '2560' = 2560; '1920' = 1920; '1280' = 1280; '800' = 800 }; $script:PicKind = 'JPG'; $script:PicSize = '1920'
+function Show-Pic {
+    Show-PillRow $ui.PicKinds @('JPG', 'PNG') $script:PicKind { $script:PicKind = $this.Tag; Show-Pic }; Show-PillRow $ui.PicSizes $PicSizes.Keys $script:PicSize { $script:PicSize = $this.Tag; Show-Pic }
+    $ui.PicQBox.Visibility = if ($script:PicKind -eq 'JPG') { 'Visible' } else { 'Collapsed' }; $ui.TxtPicQ.Text = "Quality: $([int]$ui.SlPicQ.Value)%"
+}
+function Show-PicResult([string]$Out) {
+    $r = try { $Out | ConvertFrom-Json } catch { @{ Made = @(); Bad = @("$Out") } }; $made = @($r.Made | Where-Object { $_ }); $bad = @($r.Bad | Where-Object { $_ }); $script:PicLast = $made[0]
+    Set-Lines $ui.TxtPic (@($(if ($made) { "New pictures: $($made.Count). $(Format-Size $r.Was) became $(Format-Size $r.Now)." } else { 'No new pictures were made.' })) + $(if ($bad) { "$($bad.Count) could not be made:"; $bad | Select-Object -First 5 }))
+    $ui.TxtPic.Visibility = 'Visible'; $ui.BtnPicShow.Visibility = if ($made) { 'Visible' } else { 'Collapsed' }
+}
+$ui.SlPicQ.Add_ValueChanged({ $ui.TxtPicQ.Text = "Quality: $([int]$ui.SlPicQ.Value)%" })
+$PicTimer = New-Object Windows.Threading.DispatcherTimer; $PicTimer.Interval = [TimeSpan]::FromMilliseconds(200); $PicTimer.Add_Tick({ if ($script:PicJob) { $ui.PicBusy.Value = 100 * $script:PicJob.Done / [math]::Max(1, $script:PicJob.Total) } else { $PicTimer.Stop() } })
+$ui.BtnPicGo.Add_Click({
+    if ($script:PicJob) { $script:PicJob.Cancel = $true; return }
+    $d = New-Object Microsoft.Win32.OpenFileDialog; $d.Title = 'Pick the pictures'; $d.Multiselect = $true; $d.Filter = 'Pictures|*.jpg;*.jpeg;*.png;*.bmp;*.tif;*.tiff;*.webp;*.heic'; if (-not $d.ShowDialog()) { return }
+    $script:PicJob = New-Object HT.CopyJob; $script:PicJob.Total = $d.FileNames.Count; $ui.PicBusy.Value = 0; $ui.PicBusy.Visibility = 'Visible'; $ui.BtnPicGo.Content = 'Cancel'; $ui.TxtPic.Visibility = $ui.BtnPicShow.Visibility = 'Collapsed'; $PicTimer.Start()
+    Invoke-Bg $PicWork @{ Files = $d.FileNames; Kind = $script:PicKind; Max = $PicSizes[$script:PicSize]; Q = [int]$ui.SlPicQ.Value; Job = $script:PicJob } { param($out) $script:PicJob = $null; $ui.PicBusy.Visibility = 'Collapsed'; $ui.BtnPicGo.Content = 'Pick pictures...'; Show-PicResult $out }
+})
+$ui.BtnPicShow.Add_Click({ if ($script:PicLast -and (Test-Path -LiteralPath $script:PicLast)) { Start-Process explorer.exe "/select,`"$($script:PicLast)`"" } })
+$Window.Add_Closed({ foreach ($j in $script:Find, $script:BinJob, $script:SumJob, $script:PicJob) { if ($j) { $j.Cancel = $true } } })
+
+# ---------------------------------------------------------------- toolbox: color picker, window tricks, hidden Windows tools
+function Get-Shot {   # the whole desktop as one picture. shortcut: on an HDR screen Windows hands out SDR colors, so codes can be a little off there; use Windows.Graphics.Capture if people ask
+    $a = [System.Windows.Forms.SystemInformation]::VirtualScreen; $b = New-Object Drawing.Bitmap $a.Width, $a.Height, ([Drawing.Imaging.PixelFormat]::Format32bppRgb); $g = [Drawing.Graphics]::FromImage($b)
+    try {
+        $g.CopyFromScreen($a.Location, [Drawing.Point]::Empty, $a.Size); $d = $b.LockBits((New-Object Drawing.Rectangle 0, 0, $a.Width, $a.Height), 'ReadOnly', $b.PixelFormat)
+        try { @{ Pic = [Windows.Media.Imaging.BitmapSource]::Create($a.Width, $a.Height, 96, 96, [Windows.Media.PixelFormats]::Bgr32, $null, $d.Scan0, $d.Stride * $a.Height, $d.Stride); Area = $a } } finally { $b.UnlockBits($d) }
+    } finally { $g.Dispose(); $b.Dispose() }
+}
+function Get-PicColor($Pic, [int]$X, [int]$Y) { $p = New-Object byte[] 4; $Pic.CopyPixels((New-Object Windows.Int32Rect $X, $Y, 1, 1), $p, 4, 0); '#{0:X2}{1:X2}{2:X2}' -f $p[2], $p[1], $p[0] }
+function Format-Rgb([string]$Hex) { (1, 3, 5 | ForEach-Object { [Convert]::ToInt32($Hex.Substring($_, 2), 16) }) -join ', ' }
+function Set-EyeSpot([double]$Fx, [double]$Fy) {   # 0 to 1 across the frozen picture
+    $e = $script:Eye; $p = $e.Shot.Pic; $x = [int][math]::Min($p.PixelWidth - 1, [math]::Max(0, [math]::Floor($Fx * $p.PixelWidth))); $y = [int][math]::Min($p.PixelHeight - 1, [math]::Max(0, [math]::Floor($Fy * $p.PixelHeight)))
+    $e.Hex = Get-PicColor $p $x $y; $l = [math]::Max(0, [math]::Min($p.PixelWidth - 11, $x - 5)); $t = [math]::Max(0, [math]::Min($p.PixelHeight - 11, $y - 5))
+    $e.Zoom.Source = New-Object Windows.Media.Imaging.CroppedBitmap $p, (New-Object Windows.Int32Rect $l, $t, 11, 11); $e.Mark.Margin = "$(($x - $l) * 11),$(($y - $t) * 11),0,0"; $e.Text.Text = $e.Hex
+}
+function Open-Eye($Shot) {
+    $w = [HT.Theme]::Parse(@"
+<Window xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Title='Hype Tweaks color picker' WindowStyle='None' ResizeMode='NoResize' Topmost='True' ShowInTaskbar='False' Left='-9000' Top='0' Width='10' Height='10' Cursor='Cross' Background='Black' FontFamily='Segoe UI'>
+ <Grid x:Name='G'><Image x:Name='Pic' Stretch='Fill' RenderOptions.BitmapScalingMode='NearestNeighbor'/>
+  <Canvas IsHitTestVisible='False'><Border x:Name='Lens' Background='#111113' BorderBrush='#44444B' BorderThickness='1' CornerRadius='8' Padding='6'><StackPanel>
+   <Grid Width='121' Height='121'><Image x:Name='Zoom' Stretch='Fill' RenderOptions.BitmapScalingMode='NearestNeighbor'/><Border x:Name='Mark' Width='11' Height='11' HorizontalAlignment='Left' VerticalAlignment='Top' BorderBrush='#FF2E4A' BorderThickness='2'/></Grid>
+   <TextBlock x:Name='Txt' Foreground='White' FontWeight='SemiBold' FontSize='13' HorizontalAlignment='Center' Margin='0,5,0,0'/></StackPanel></Border></Canvas></Grid></Window>
+"@)
+    $script:Eye = @{ Shot = $Shot; W = $w; Zoom = $w.FindName('Zoom'); Mark = $w.FindName('Mark'); Text = $w.FindName('Txt'); Lens = $w.FindName('Lens'); Hex = ''; Ok = $false; Out = $false }; $w.FindName('Pic').Source = $Shot.Pic
+    $w.Add_MouseMove({ $p = $_.GetPosition($this); Set-EyeSpot ($p.X / $this.ActualWidth) ($p.Y / $this.ActualHeight); $l = $script:Eye.Lens
+        [Windows.Controls.Canvas]::SetLeft($l, $(if ($p.X + 170 -gt $this.ActualWidth) { $p.X - 158 } else { $p.X + 22 })); [Windows.Controls.Canvas]::SetTop($l, $(if ($p.Y + 190 -gt $this.ActualHeight) { $p.Y - 182 } else { $p.Y + 22 })) })
+    $w.Add_MouseLeftButtonDown({ $p = $_.GetPosition($this); Set-EyeSpot ($p.X / $this.ActualWidth) ($p.Y / $this.ActualHeight); $script:Eye.Ok = $true; $this.Close() })
+    $w.Add_MouseRightButtonDown({ $this.Close() }); $w.Add_KeyDown({ if ($_.Key -eq 'Escape') { $this.Close() } }); $w.Add_Closing({ $script:Eye.Out = $true }); $w.Add_Deactivated({ if (-not $script:Eye.Out) { $this.Close() } })   # Alt+Tab away: never leave a frozen screen behind
+    $w.Add_Closed({ $e = $script:Eye; $script:Eye = $null; $Window.WindowState = $script:EyeState; [void]$Window.Activate(); $ui.BtnEye.IsEnabled = $true; if ($e.Ok) { Add-Eye $e.Hex } })
+    $w.Show(); $a = $Shot.Area; [HT.Native]::Place((New-Object Windows.Interop.WindowInteropHelper($w)).Handle, $a.X, $a.Y, $a.Width, $a.Height); [void]$w.Activate()
+}
+function Copy-Text([string]$S) { try { Set-Clipboard $S; Set-Status "Copied: $S" } catch { Set-Status 'Another program is using the clipboard. Try again.' $true } }
+function Add-Eye([string]$Hex) { Set-AppSetting 'EyeColors' @(@($Hex) + @(@($AppSettings.EyeColors) | Where-Object { $_ -and $_ -ne $Hex }) | Select-Object -First 12); Show-Eye $Hex; Copy-Text $Hex }
+function Show-Eye([string]$Hex) {
+    $all = @(@($AppSettings.EyeColors) | Where-Object { "$_" -match '^#[0-9A-F]{6}$' }); if ($ScreenshotDir) { $all = '#FF2E4A', '#3DDC97', '#FFB648', '#4AA8FF' }; if (-not $Hex) { $Hex = "$($all[0])" }; $ui.EyeList.Children.Clear()
+    $ui.EyeNow.Visibility = $ui.BtnEyeHex.Visibility = $ui.BtnEyeRgb.Visibility = if ($Hex) { 'Visible' } else { 'Collapsed' }; if (-not $Hex) { return }
+    $brush = { param($c) New-Object Windows.Media.SolidColorBrush ([Windows.Media.ColorConverter]::ConvertFromString($c)) }; $ui.EyeNow.Background = & $brush $Hex; $ui.BtnEyeHex.Content = $Hex; $ui.BtnEyeRgb.Content = "rgb($(Format-Rgb $Hex))"
+    foreach ($c in $all) {
+        $b = New-Pill '' $false $c { Show-Eye $this.Tag; Copy-Text $this.Tag }; $b.Margin = '0,0,8,8'; $b.Padding = '6'; $b.ToolTip = $c; [Windows.Automation.AutomationProperties]::SetName($b, $c)
+        $b.Content = New-Object Windows.Controls.Border -Property @{ Width = 20; Height = 20; CornerRadius = 5; Background = & $brush $c }; [void]$ui.EyeList.Children.Add($b)
+    }
+}
+$ui.BtnEyeHex.Add_Click({ Copy-Text $this.Content }); $ui.BtnEyeRgb.Add_Click({ Copy-Text $this.Content })
+$EyeTimer = New-Object Windows.Threading.DispatcherTimer; $EyeTimer.Interval = [TimeSpan]::FromMilliseconds(400)   # until the minimize animation is over
+$EyeTimer.Add_Tick({ $EyeTimer.Stop(); try { Open-Eye (Get-Shot) } catch { $Window.WindowState = $script:EyeState; $ui.BtnEye.IsEnabled = $true; Set-Status "The screen could not be read: $($_.Exception.Message)" $true } })
+$ui.BtnEye.Add_Click({ $ui.BtnEye.IsEnabled = $false; $script:EyeState = $Window.WindowState; $Window.WindowState = 'Minimized'; $EyeTimer.Start() })
+# windows of games with strict anti-cheat are never offered: by program name, or by the anti-cheat's folder next to the game
+$StrictRx = '^(valorant|league of legends|riotclient|fortnite|rainbowsix|cod(\.exe|hq|$)|cod\d|modernwarfare|blackops|tslgame|r5apex|rustclient|escapefromtarkov|dayz|destiny2|bf6|bf2042|overwatch|cs2|gta5|robloxplayer|marvel-win64|huntgame|genshinimpact|starrail|zenlesszonezero|faceit)'
+function Test-Strict([string]$Path) {
+    if (-not $Path) { return $true }   # Windows hides what it is: protected, so hands off
+    if ([IO.Path]::GetFileName($Path) -match $StrictRx) { return $true }
+    $d = [IO.Path]::GetDirectoryName($Path); for ($i = 0; $i -lt 4 -and "$d".Length -gt 3; $i++) { foreach ($n in 'EasyAntiCheat', 'BattlEye', 'EAAntiCheat.GameServiceLauncher.exe', 'start_protected_game.exe') { if ([IO.Directory]::Exists("$d\$n") -or [IO.File]::Exists("$d\$n")) { return $true } }; $d = [IO.Path]::GetDirectoryName($d) }
+    $false
+}
+function Get-WinRows {
+    if ($ScreenshotDir) { foreach ($x in @('Notepad', 'notepad.exe', $true, 100, $false), @('My Game', 'game.exe', $false, 100, $true), @('Spotify', 'Spotify.exe', $false, 70, $false)) { New-Object HT.Wins+Win -Property @{ Title = $x[0]; Path = "C:\$($x[1])"; Top = $x[2]; See = $x[3]; Bare = $x[4] } }; return }   # never this PC's own windows in a picture
+    [HT.Wins]::List() | Where-Object { -not (Test-Strict $_.Path) }
+}
+function Invoke-Win($W, [scriptblock]$Do) {
+    if (-not [HT.Wins]::Ok($W.H, $W.Pid)) { Set-Status 'That window is closed or does not answer right now.' $true } elseif (-not (& $Do $W)) { Set-Status 'That window does not allow it, or does not answer right now.' $true } else { Set-Status 'Done.' }
+    Show-Wins
+}
+function Show-Wins {
+    $ui.WinList.Children.Clear(); $l = @(Get-WinRows)
+    foreach ($w in $l) {
+        $row = New-Object Windows.Controls.DockPanel -Property @{ Margin = '0,4,0,4' }; $sp = New-Object Windows.Controls.StackPanel -Property @{ Orientation = 'Horizontal'; VerticalAlignment = 'Center' }; [Windows.Controls.DockPanel]::SetDock($sp, 'Right')
+        foreach ($b in @((New-Pill 'On top' $w.Top $w { Invoke-Win $this.Tag { param($w) [HT.Wins]::Try('Top', $w.H, [int](-not $w.Top), 1500) } }), (New-Pill $(if ($w.See -lt 100) { "See-through $($w.See)%" } else { 'See-through' }) ($w.See -lt 100) $w { Invoke-Win $this.Tag { param($w) [HT.Wins]::Try('See', $w.H, @{ 100 = 85; 85 = 70; 70 = 50; 50 = 100 }[$w.See], 1500) } }),
+            (New-Pill 'Borderless' $w.Bare $w { Invoke-Win $this.Tag { param($w) [HT.Wins]::Try('Bare', $w.H, [int](-not $w.Bare), 1500) } }), (New-Pill 'Put back' $false $w { Invoke-Win $this.Tag { param($w) [HT.Wins]::Try('Undo', $w.H, 0, 1500) } }))) { [Windows.Automation.AutomationProperties]::SetName($b, "$($b.Content): $($w.Title)"); [void]$sp.Children.Add($b) }
+        $sp.Children[1].ToolTip = 'Click again for more: 85%, 70%, 50%, normal'; $sp.Children[3].IsEnabled = $w.Changed -or [bool]$ScreenshotDir; $sp.Children[3].Margin = '0'
+        $t = New-Object Windows.Controls.StackPanel -Property @{ VerticalAlignment = 'Center'; Margin = '0,0,12,0' }; [void]$t.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = $w.Title; TextTrimming = 'CharacterEllipsis'; ToolTip = $w.Title }))
+        [void]$t.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = [IO.Path]::GetFileName($w.Path); Style = $Window.FindResource('Small'); FontSize = 11.5; Margin = '0' })); [void]$row.Children.Add($sp); [void]$row.Children.Add($t); [void]$ui.WinList.Children.Add($row)
+    }
+    if (-not $l) { [void]$ui.WinList.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = 'No windows are open. Open a program, then click Refresh.'; Style = $Window.FindResource('Small') })) }
+}
+$ui.BtnWinRefresh.Add_Click({ Show-Wins }); $ui.BtnWinUndo.Add_Click({ if ([HT.Wins]::Try('All', [IntPtr]::Zero, 0, 3000)) { Set-Status 'Your windows are back to normal.' } else { Set-Status 'That window is closed or does not answer right now.' $true }; Show-Wins })
+$Window.Add_Closed({ [void][HT.Wins]::Try('All', [IntPtr]::Zero, 0, 3000) })   # shortcut: a crash or a killed app skips this, the window is normal again once its program restarts
+$Sys32 = "$env:windir\System32"
+$HiddenTools = @(   # name, what it is good for, file that must be there, program, arguments
+    @('God Mode', 'Every Control Panel setting in one long, searchable list.', '', 'explorer.exe', 'shell:::{ED7BA470-8E54-465E-825C-99712043E01C}'),
+    @('Reliability Monitor', 'A day by day chart of crashes, failed updates and new programs. Good for finding out when trouble began.', "$Sys32\perfmon.exe", "$Sys32\perfmon.exe", '/rel'),
+    @('Battery report', 'How much your laptop battery can still hold compared to when it was new.', 'battery', '', ''),
+    @('Resource Monitor', 'Which program is using your drive, network, CPU or memory right now, in detail.', "$Sys32\resmon.exe", "$Sys32\resmon.exe", ''),
+    @('Every app in one folder', 'All installed apps, Store apps too. Drag one to the desktop to make a shortcut.', '', 'explorer.exe', 'shell:AppsFolder'),
+    @('Startup folder', 'Shortcuts you put in here start with Windows.', '', 'explorer.exe', 'shell:startup'),
+    @('ClearType tuner', 'Makes text sharper: pick what looks best on your screen.', "$Sys32\cttune.exe", "$Sys32\cttune.exe", ''),
+    @('Screen calibration', 'A guided check of gamma, brightness, contrast and color.', "$Sys32\dccw.exe", "$Sys32\dccw.exe", ''),
+    @('Memory test', 'Restarts the PC and checks your RAM for errors. It asks before it restarts.', "$Sys32\mdsched.exe", "$Sys32\mdsched.exe", ''),
+    @('DirectX check', 'Graphics, sound and driver details. Support often asks for this file.', "$Sys32\dxdiag.exe", "$Sys32\dxdiag.exe", ''),
+    @('System Information', 'Everything Windows knows about your hardware, drivers and BIOS.', "$Sys32\msinfo32.exe", "$Sys32\msinfo32.exe", ''),
+    @('Steps Recorder', 'Takes a picture of every click, to show someone what goes wrong. Microsoft is going to remove it.', "$Sys32\psr.exe", "$Sys32\psr.exe", ''))
+function Test-Battery { -not ([int][System.Windows.Forms.SystemInformation]::PowerStatus.BatteryChargeStatus -band 128) }
+function Get-HiddenTools { $HiddenTools | Where-Object { -not $_[2] -or $(if ($_[2] -eq 'battery') { Test-Battery } else { [IO.File]::Exists($_[2]) }) } }
+$BatteryWork = { param($f) $null = & "$env:windir\System32\powercfg.exe" /batteryreport /output $f; if ($LASTEXITCODE -eq 0 -and [IO.File]::Exists($f)) { 'ok' } }
+function Open-Hidden($T) {
+    if ($T[2] -eq 'battery') { $script:BatFile = Join-Path $env:TEMP 'HypeTweaks battery report.html'; Set-Status 'Making the battery report...'; Invoke-Bg $BatteryWork $script:BatFile { param($out) if ($out -eq 'ok') { Start-Process explorer.exe "`"$($script:BatFile)`""; Set-Status 'The battery report opens in your browser.' } else { Set-Status 'Windows could not make a battery report.' $true } }; return }
+    try { if ($T[4]) { Start-Process $T[3] $T[4] } else { Start-Process $T[3] }; Set-Status "Opening $($T[0])..." } catch { Set-Status $_.Exception.Message $true }
+}
+function Show-HiddenTools {
+    if ($ui.HiddenTools.Children.Count) { return }
+    foreach ($t in Get-HiddenTools) { $b = New-Object Windows.Controls.Button -Property @{ Content = 'Open'; Tag = $t; Style = $Window.FindResource('Ghost'); Margin = '0' }; $b.Add_Click({ Open-Hidden $this.Tag }); [Windows.Automation.AutomationProperties]::SetName($b, "Open: $($t[0])"); $c = New-Card $t[0] $t[1] @() $b; $c.Margin = '5'; $c.Child.Children[1].VerticalAlignment = 'Top'; [void]$ui.HiddenTools.Children.Add($c) }
+}
+
 # ---------------------------------------------------------------- events
 $ui.BtnChangeKey.Add_Click({ [void](Request-License 'Enter a new key. If you cancel, your current key stays active.' 'Cancel') })
 $Pages = @{ NavUninst = 'PageUninst'; NavRecApps = 'PageRecApps'; NavMacro = 'PageMacro'; NavSpotify = 'PageSpotify'; NavAbout = 'PageAbout'; NavDash = 'PageDash'; NavPerf = 'PagePerf'; NavInput = 'PageInput'; NavNet = 'PageNet'; NavPriv = 'PagePriv'; NavWin = 'PageWin'
@@ -14169,10 +15868,10 @@ $Pages = @{ NavUninst = 'PageUninst'; NavRecApps = 'PageRecApps'; NavMacro = 'Pa
             NavDisplay = 'PageDisplay'; NavPad = 'PagePad'; NavApps = 'PageApps'; NavTools = 'PageTools'; NavFans = 'PageFans'; NavFixer = 'PageFixer'
             NavProfiles = 'PageProfiles'; NavColor = 'PageColor'; NavTasks = 'PageTasks'; NavRec = 'PageRec'; NavMouse = 'PageMouse'; NavKeys = 'PageKeys'
             NavGpu = 'PageGpu'; NavAudio = 'PageAudio'; NavSvc = 'PageSvc'; NavStorage = 'PageStorage'; NavSec = 'PageSec'; NavLib = 'PageLib'; NavFpsTool = 'PageFpsTool'; NavHist = 'PageHist'; NavHwid = 'PageHwid'; NavSpecs = 'PageSpecs'; NavStretch = 'PageStretch'; NavOc = 'PageOc' }
-$Pages.NavCross = 'PageCross'; $Pages.NavAim = 'PageAim'
+$Pages.NavCross = 'PageCross'; $Pages.NavAim = 'PageAim'; $Pages.NavAch = 'PageAch'
 $PageWords = @{ NavMon = 'graphics driver nvidia amd rollback go back older'; NavUninst = 'uninstall uninstaller remove delete program leftovers revo force registry'; NavTools = 'mp3 mp4 youtube tiktok video audio song music download downloader converter link yt-dlp tools'; NavRecApps = 'recommended apps best browser launcher steam epic discord vencord obs install programs software'; NavMacro = 'macro auto clicker autoclicker anti afk idle kick record play keys mouse'; NavSpotify = 'spotify music song play pause skip next shuffle'; NavAbout = 'about help guide what does every tool explain'; NavFixer = 'repair fix sfc dism bluetooth winsock network reset search start menu sound audio printer'; NavFpsTool = 'overlay fps counter presentmon frame test 1% lows frametime lag lagging stutter slow why bottleneck before after compare proof'; NavLib = 'games hub library launch play steam epic riot battle.net config settings file'; NavStorage = 'ssd hdd trim drive disk page file space wear'
     NavSec = 'defender antivirus firewall tpm secure boot exclusion'; NavGpu = 'gpu nvidia amd clocks overclock afterburner pcie power'; NavAudio = 'sound headset headphones volume mixer per app booster eq equalizer bass footsteps loud'
-    NavSvc = 'services background'; NavHist = 'history undo log changes'; NavHwid = 'hwid serial number hardware id uuid mac address motherboard disk'; NavSpecs = 'larp specs spec names rename manufacturer maker model oem brand cpu processor gpu graphics card ssd drive task manager fake'; NavStretch = 'stretched stretch res resolution 4:3 1440x1080 black bars native scaling centered refresh rate'; NavOc = 'overclock oc xmp expo pbo undervolt power limit afterburner'; NavClean = 'junk temp cache space'; NavTasks = 'process end task'; NavBench = 'benchmark score report card share'; NavStart = 'boot time startup speed'; NavKeys = 'key tester chatter keyboard'; NavDisplay = 'dead pixel test ufo ghosting motion'; NavColor = 'oled black deep contrast dark mode'; NavMouse = 'polling rate hz dpi acceleration sensitivity converter cm 360 valorant cs2 fortnite r6 siege marvel rivals'
+    NavSvc = 'services background'; NavHist = 'history undo log changes'; NavHwid = 'hwid serial number hardware id uuid mac address motherboard disk'; NavSpecs = 'larp specs spec names rename manufacturer maker model oem brand cpu processor gpu graphics card ssd drive task manager fake'; NavStretch = 'stretched stretch res resolution 4:3 1440x1080 black bars native scaling centered refresh rate'; NavOc = 'overclock oc xmp expo pbo undervolt power limit afterburner'; NavClean = 'junk temp cache space clear cache delete stuck locked file in use open in another program unlock'; NavTasks = 'process end task'; NavBench = 'benchmark score report card share'; NavStart = 'boot time startup speed'; NavKeys = 'key tester chatter keyboard'; NavDisplay = 'dead pixel test ufo ghosting motion'; NavColor = 'oled black deep contrast dark mode'; NavMouse = 'polling rate hz dpi acceleration sensitivity converter cm 360 valorant cs2 fortnite r6 siege marvel rivals'
     NavNet = 'ping dns tcp wifi ethernet server region mac address changer spoof'; NavBoost = 'priority'; NavRec = 'recommended best settings'; NavSettings = 'theme color accent alerts setup code customize size scale background hex start page hide' }
 $Pages.NavCrash = 'PageCrash'; $PageWords.NavCrash = 'crash blue screen bsod bugcheck freeze restart power off event log error report whea minidump'
 $PageWords.NavStorage += ' what is filling my drive biggest folders files treesize full'; $PageWords.NavAudio += ' microphone mic test record too quiet voice'
@@ -14181,8 +15880,12 @@ $PageWords.NavCross = 'crosshair overlay reticle dot aim center share code'; $Pa
 $Pages.NavTime = 'PageTime'; $PageWords.NavTime = 'sleep timer shutdown shut down turn off pc later keep awake caffeine break reminder pause weekly recap playtime free games epic steam gog giveaway alert goal limit parental sleep'
 $PageWords.NavMon += ' temperature history graph heat days'; $PageWords.NavAudio += ' mute mic hotkey swap switch output device headset speakers'; $PageWords.NavDisplay += ' second monitor dim dimmer darken other screens'; $PageWords.NavSettings += ' language idioma espanol spanish portuguese portugues matrix theme rain'
 $Pages.NavRgb = 'PageRgb'; $PageWords.NavRgb = 'rgb lighting lights led color keyboard mouse headset openrgb dynamic lighting rainbow breathing wave'; $PageWords.NavProfiles = 'fortnite rainbow six siege r6 roblox fast flags fps limit unlock graphics settings per game competitive'
+$Pages.NavTips = 'PageTips'; $PageWords.NavTips = 'tips tricks help advice how to more fps lower ping delay shortcuts upgrade ideas for your pc'
 $Pages.NavSaves = 'PageSaves'; $PageWords.NavSaves = 'game saves save backup restore progress savegame minecraft worlds cloud copy'
 $PageWords.NavSettings += ' menu layout sidebar pin rename icon font corners look preset simple mode'; $PageWords.NavLib += ' per game settings profile volume refresh rate colors'
+$PageWords.NavAch = 'achievements trophies xp level rank unlock streak share picture pc card specs discord'; $PageWords.NavMon += ' desktop widget gadget clock always on desktop'
+$Pages.NavFiles = 'PageFiles'; $PageWords.NavFiles = 'duplicate duplicates files same twice copies empty folders checksum sha256 sha-256 md5 sha1 hash verify download picture image photo convert converter shrink resize compress smaller jpg png webp heic'
+$Pages.NavToolbox = 'PageToolbox'; $PageWords.NavToolbox = 'toolbox color picker eyedropper hex rgb pixel always on top pin window transparent see-through borderless fullscreen windowed god mode reliability monitor battery report resource monitor steps recorder hidden windows tools memory test dxdiag cleartype'
 foreach ($n in $Pages.Keys) {
     $ui[$n].Add_Checked({
         if ($ui.TxtSearch.Text) { $ui.TxtSearch.Text = '' }   # leaving search puts the cards back
@@ -14202,9 +15905,9 @@ foreach ($n in $Pages.Keys) {
             'NavStart' { Show-Startup; Show-Boot } 'NavBoost' { Show-Boost } 'NavNet' { Show-Dns; Show-Mac; Show-Drops } 'NavDebloat' { Show-Debloat }
             'NavClean' { Show-AutoClean; Show-Disk; if (-not $script:CleanScanned) { $script:CleanScanned = $true; Start-Clean $true } } 'NavBench' { Show-Bench (Read-Bench) } 'NavTools' { Update-DlInstalled } 'NavRecApps' { Show-RecApps; Update-DlInstalled } 'NavUninst' { Show-Uninst } 'NavFans' { Show-Fans; Update-DlInstalled } 'NavSettings' { Show-Settings; Show-Customize } 'NavDisplay' { Show-Display } 'NavPad' { $PadTimer.Start() } 'NavApps' { Show-Apps } 'NavInput' { Show-Timer }
             'NavRgb' { if (-not $ScreenshotDir) { Show-Rgb } else { Show-RgbLook } } 'NavProfiles' { Show-Profiles } 'NavColor' { Show-Color } 'NavSpotify' { Update-Spotify; Show-SpOptions; $SpTimer.Start() } 'NavAbout' { Show-About } 'NavMacro' { Show-Macro; $MacroTimer.Start() } 'NavTasks' { $Tasks.Refresh(); Update-TaskStats; $TaskTimer.Start() }
-            'NavMon' { Show-TempHist; if (-not $script:UpdChecked) { $script:UpdChecked = $true; Start-UpdateCheck } }
+            'NavAch' { Show-Ach } 'NavMon' { Show-TempHist; Show-Desk; if (-not $script:UpdChecked) { $script:UpdChecked = $true; Start-UpdateCheck } }
             'NavRec' { Show-Rec } 'NavMouse' { Show-Mouse; Show-Sens } 'NavKeys' { Show-FilterKeys } 'NavPerf' { Show-Fps }
-            'NavCross' { Show-Cross } 'NavAim' { Show-Aim } 'NavTime' { Show-Time } 'NavDisplay' { Show-Dim }
+            'NavTips' { Show-Tips } 'NavCross' { Show-Cross } 'NavAim' { Show-Aim } 'NavFiles' { Show-FindRoot; Show-Pic } 'NavToolbox' { Show-Eye; Show-Wins; Show-HiddenTools } 'NavTime' { Show-Time } 'NavDisplay' { Show-Dim }
             'NavGpu' { Show-Gpu } 'NavAudio' { Show-Audio; Show-Mixer; Show-Eq; Show-AudKeys } 'NavStorage' { if (-not $script:DiskShown) { $script:DiskShown = $true; Show-Storage } } 'NavSec' { if (-not $script:SecShown) { $script:SecShown = $true; Show-Security } }
             'NavLib' { if (-not $ScreenshotDir -and -not (Test-Path -LiteralPath $FoundFile)) { Start-LibScan -Deep } elseif ($null -eq $script:LibGames) { Start-LibScan } else { Show-Lib }; if (-not $script:CapsShown) { $script:CapsShown = $true; Start-CapScan } } 'NavFpsTool' { Show-FpsTool } 'NavHist' { Show-History } 'NavHwid' { if (-not $script:HwidItems) { Show-Hwid } } 'NavSpecs' { Show-Specs } 'NavStretch' { Show-Stretch } 'NavOc' { Show-Oc }
         }
@@ -14222,6 +15925,7 @@ $NavHeads = @($PinHead) + @($NavOrig | Where-Object { $_ -is [Windows.Controls.T
 $RailIcons = @{ 'PINNED' = 0xE718; 'OVERVIEW' = 0xE80F; 'PERFORMANCE' = 0xEC4A; 'DISPLAY & AUDIO' = 0xE7F4; 'INPUT' = 0xE962; 'SYSTEM' = 0xE713; 'CLEANUP & REPAIR' = 0xE90F; 'GAMING' = 0xE7FC; 'APPS' = 0xE71D; 'TOOLS' = 0xE896; 'INFO' = 0xE946 }
 $script:TabGroup = 'OVERVIEW'; $script:GroupLast = @{}; $RailNames = @{}; $TitleCase = (Get-Culture).TextInfo
 $NavReal = @{}; $NavNew = @{}   # original names (pages by name, sections as "label:TEXT") and the ones you gave
+foreach ($p in @($Pages.Values) + $ExtraPages + 'PageSearch') { if ($ui[$p] -is [Windows.Controls.ScrollViewer]) { $ui[$p].VerticalScrollBarVisibility = 'Visible' } }   # always keeps its 8 px, so headers do not jump between short and long pages; the style hides it when there is nothing to scroll
 foreach ($n in $Pages.Keys) { $NavReal[$n] = "$($ui[$n].Content)"; $NavReal["icon:$n"] = "$($ui[$n].Tag)" }
 $RailItems = @{}
 foreach ($c in $NavHeads) {
@@ -14333,9 +16037,10 @@ function Set-Dock([string]$Side) {   # Tabs: section rail on the left, that sect
     $ui.TxtVersion.Visibility = if ($horiz -or $wide -lt 236) { 'Collapsed' } else { 'Visible' }
     $ui.BrandText.Visibility = if ($tabs -or (-not $bar -and $wide -lt 236)) { 'Collapsed' } else { 'Visible' }; $ui.TxtGroup.Visibility = $TabLine.Visibility = if ($tabs) { 'Visible' } else { 'Collapsed' }; if ($sim) { $TabLine.Visibility = 'Collapsed' }
     $ui.SearchBox.HorizontalAlignment = if ($tabs) { 'Right' } else { 'Left' }; $ui.SearchBox.Margin = if ($tabs) { '0,0,196,0' } else { '32,0,0,0' }; $ui.SearchBox.Width = [HT.Theme]::Text * $(if ($tabs) { 280 } else { 320 })
+    if ($tabs) { $ui.BtnUpdPill.Margin = "0,0,$(196 + $ui.SearchBox.Width + 8),0" }   # left of the search box
     $ui.SideBg.BorderThickness = switch ($Side) { 'Tabs' { '0,0,1,0' } 'Left' { '0,0,1,0' } 'Right' { '1,0,0,0' } 'Top' { '0,0,0,1' } 'Bottom' { '0,1,0,0' } }
     $NavPanel.Orientation = if ($horiz) { 'Horizontal' } else { 'Vertical' }
-    $ui.NavScroll.VerticalScrollBarVisibility = if ($horiz) { 'Disabled' } else { 'Auto' }; $ui.NavScroll.HorizontalScrollBarVisibility = if ($horiz) { 'Hidden' } else { 'Disabled' }
+    $ui.NavScroll.VerticalScrollBarVisibility = if ($horiz) { 'Disabled' } else { 'Auto' }; $ui.NavScroll.HorizontalScrollBarVisibility = if ($tabs) { 'Auto' } elseif ($horiz) { 'Hidden' } else { 'Disabled' }
     foreach ($c in $NavOrig) {
         if ($c -is [Windows.Controls.TextBlock]) { continue }   # Update-NavHidden shows or hides the headings
         $c.Style = if ($tabs) { $TabStyle } else { $NavStyle }
@@ -14490,7 +16195,7 @@ foreach ($b in 'BtnRecPerf', 'BtnRecDisplay', 'BtnRecInput', 'BtnRecMouse', 'Btn
     $ui[$b].Add_Click({
         $cat = $this.Tag; $set = @($Tweaks | Where-Object { $_.Cat -eq $cat -and $_.Rec })
         $todo = @($set | Where-Object { -not (Test-Tweak $_) }); if (-not $todo) { Set-Status 'Everything recommended here is already on.'; return }
-        if ($AppSettings.Confirm -and (Show-Dialog "Apply $($todo.Count) recommended tweak(s)?" ((($todo | ForEach-Object { "$([char]0x2022) $($_.Title)" }) -join "`n") + "`n`nEach one is backed up and has its own Undo.") @('Apply', 'Cancel') 'question') -ne 'Apply') { return }
+        if ($AppSettings.Confirm -and (Show-Dialog "Apply $($todo.Count) recommended tweak$(if ($todo.Count -ne 1) { 's' })?" ((($todo | ForEach-Object { "$([char]0x2022) $($_.Title)" }) -join "`n") + "`n`nEach one is backed up and has its own Undo.") @('Apply', 'Cancel') 'question') -ne 'Apply') { return }
         Invoke-TweakSet $set
     })
 }
@@ -14504,12 +16209,12 @@ function Invoke-Setup {   # applies them, then lists what changed on the Recomme
 }
 $ui.BtnOptimize.Add_Click({
     $n = (Get-SetupTweaks).Count
-    if ($n -eq 0) { Set-Status 'All recommended optimizations for this PC are already active.'; return }
+    if ($n -eq 0) { $m = 'All recommended optimizations for this PC are already active.'; Set-Status $m; [void](Show-Dialog $AppName $m @('OK') 'success'); return }
     if ($script:RestoreRunning) { Set-Status 'A safety restore point is still being created. Try again in a moment.'; return }
     $fresh = $script:LastRestore -and ((Get-Date) - $script:LastRestore).TotalMinutes -lt 60
-    $q = $(if ($fresh) { "A restore point was created $([int]((Get-Date) - $script:LastRestore).TotalMinutes) minute(s) ago." } else { 'Hype Tweaks will create a System Restore point first.' }) +
+    $q = $(if ($fresh) { $m = [int]((Get-Date) - $script:LastRestore).TotalMinutes; "A restore point was created $m minute$(if ($m -ne 1) { 's' }) ago." } else { 'Hype Tweaks will create a System Restore point first.' }) +
          " Then $n settings picked for this PC ($CpuName, $GpuName, $(if ($IsLaptop) { 'laptop' } else { 'desktop' })) will be applied.`n`nEvery change is backed up and has its own Undo button.`n`nContinue?"
-    if ((Show-Dialog $AppName $q @('Yes', 'No') 'question') -ne 'Yes') { return }
+    if ((Show-Dialog $AppName $q @('Optimize', 'Cancel') 'question') -ne 'Optimize') { return }
     if ($fresh) { Invoke-Setup; return }
     Set-Busy $true 'Creating restore point (this can take a minute)...'
     Invoke-Bg $RestoreWork $null {
@@ -14530,11 +16235,11 @@ $ui.BtnRevertAll.Add_Click({
     $b = Read-Backup
     $set = @($Tweaks | Where-Object { $b.ContainsKey($_.Id) })
     if (-not $set) { Set-Status 'Nothing to revert. No changes have been made by Hype Tweaks.'; return }
-    if ((Show-Dialog $AppName "Restore the original settings for $($set.Count) optimization(s)?" @('Yes', 'No') 'question') -ne 'Yes') { return }
+    if ((Show-Dialog $AppName "Restore the original settings for $($set.Count) optimization$(if ($set.Count -ne 1) { 's' })?" @('Revert', 'Cancel') 'question') -ne 'Revert') { return }
     [array]::Reverse($set)   # the power plan itself goes back last, so old backups of its settings do not land in another plan
     $fail = @(); foreach ($t in $set) { try { Undo-Tweak $t } catch { $fail += $t.Title } }
     Update-AllSwitches
-    if ($fail) { Set-Status "Reverted with errors: $($fail -join ', ')" $true } else { Set-Status "Restored $($set.Count) optimization(s) to original. Restart to fully apply." }
+    if ($fail) { Set-Status "Reverted with errors: $($fail -join ', ')" $true } else { Set-Status "Restored $($set.Count) optimization$(if ($set.Count -ne 1) { 's' }) to original. Restart to fully apply." }
 })
 $ui.BtnOpenDisplay.Add_Click({ Start-Process 'ms-settings:display-advanced' })
 $ui.BtnOpenGraphics.Add_Click({ Start-Process 'ms-settings:display-advancedgraphics' })
@@ -14754,9 +16459,10 @@ $ui.BtnTrace.Add_Click({
 })
 
 # ---------------------------------------------------------------- share report card: a picture of the results for Discord
+$CardLogo = "<Border Width='44' Height='44' CornerRadius='10' Background='#0E0E10' BorderBrush='#3A0D14' BorderThickness='1'><Viewbox Margin='8'><Canvas Width='24' Height='24'><Rectangle Canvas.Left='1' Canvas.Top='8.6' Width='4.4' Height='11.4' RadiusX='1.2' RadiusY='1.2' Fill='White'/><Rectangle Canvas.Left='5' Canvas.Top='12.4' Width='5' Height='3.6' Fill='White'/><Rectangle Canvas.Left='9.6' Canvas.Top='8.6' Width='4.4' Height='11.4' RadiusX='1.2' RadiusY='1.2' Fill='White'/><Rectangle Canvas.Left='8.4' Canvas.Top='4' Width='14.6' Height='3.6' RadiusX='1.2' RadiusY='1.2' Fill='#FF2E4A'/><Rectangle Canvas.Left='15.6' Canvas.Top='4' Width='4.4' Height='16' RadiusX='1.2' RadiusY='1.2' Fill='#FF2E4A'/></Canvas></Viewbox></Border>"
 function New-ReportCard {
     $runs = @(Read-Bench); $fps = @(Read-FpsRuns); $spd = @(Read-SpeedHistory)
-    $opt = [int](100 * @($Cards | Where-Object { $_.Sw.IsChecked }).Count / [math]::Max(1, $Cards.Count))
+    $opt = (Get-Score).Pct
     $tile = { param($label, $big, $small) "<Border Background='#111113' BorderBrush='#26262B' BorderThickness='1' CornerRadius='10' Padding='24,26' Margin='8'><StackPanel><TextBlock Text='$(ConvertTo-XmlText $label)' FontSize='14' FontWeight='Bold' Foreground='#FF4A62'/><TextBlock Text='$(ConvertTo-XmlText $big)' FontSize='44' FontWeight='Bold' Foreground='White' Margin='0,4,0,0'/><TextBlock Text='$(ConvertTo-XmlText $small)' FontSize='15' Foreground='#9A9AA2' TextWrapping='Wrap'/></StackPanel></Border>" }
     $bench = if ($runs) { $lt = Get-BenchTotal $runs[-1]; & $tile 'BENCHMARK' "$lt  $(Get-BenchGrade $lt)" $(if ($runs.Count -gt 1) { $d = (Get-BenchTotal $runs[-1]) - (Get-BenchTotal $runs[0]); "$(if ($d -ge 0) { '+' })$d vs before tweaking" } else { 'first run' }) } else { & $tile 'BENCHMARK' '--' 'not run yet' }
     $f = if ($fps) { $l = $fps[-1]; & $tile "FPS  ·  $(Get-GameLabel $l.Game)" "$($l.Avg)" "1% low $($l.Low1)" } else { & $tile 'FPS' '--' 'no frame test yet' }
@@ -14768,17 +16474,17 @@ function New-ReportCard {
  <Grid>
   <Border><Border.Background><RadialGradientBrush Center='1,0' GradientOrigin='1,0' RadiusX='0.9' RadiusY='1.2'><GradientStop Color='#40FF1F3D' Offset='0'/><GradientStop Color='#00FF1F3D' Offset='1'/></RadialGradientBrush></Border.Background></Border>
   <StackPanel Margin='48,40'>
-   <Grid><StackPanel Orientation='Horizontal'><Border Width='44' Height='44' CornerRadius='10' Background='#0E0E10' BorderBrush='#3A0D14' BorderThickness='1'><Viewbox Margin='8'><Canvas Width='24' Height='24'><Rectangle Canvas.Left='1' Canvas.Top='8.6' Width='4.4' Height='11.4' RadiusX='1.2' RadiusY='1.2' Fill='White'/><Rectangle Canvas.Left='5' Canvas.Top='12.4' Width='5' Height='3.6' Fill='White'/><Rectangle Canvas.Left='9.6' Canvas.Top='8.6' Width='4.4' Height='11.4' RadiusX='1.2' RadiusY='1.2' Fill='White'/><Rectangle Canvas.Left='8.4' Canvas.Top='4' Width='14.6' Height='3.6' RadiusX='1.2' RadiusY='1.2' Fill='#FF2E4A'/><Rectangle Canvas.Left='15.6' Canvas.Top='4' Width='4.4' Height='16' RadiusX='1.2' RadiusY='1.2' Fill='#FF2E4A'/></Canvas></Viewbox></Border>
+   <Grid><StackPanel Orientation='Horizontal'>$CardLogo
      <TextBlock Text='HYPE TWEAKS' FontSize='30' FontWeight='Black' Foreground='White' VerticalAlignment='Center' Margin='14,0,0,0'/><TextBlock Text='  PC REPORT' FontSize='30' FontWeight='Black' Foreground='#FF4A62' VerticalAlignment='Center'/></StackPanel>
     <TextBlock Text='$((Get-Date).ToString('MMMM d, yyyy'))' FontSize='16' Foreground='#8E8E96' HorizontalAlignment='Right' VerticalAlignment='Center'/></Grid>
    <TextBlock Text='$(ConvertTo-XmlText "$CpuName  ·  $GpuName")' FontSize='17' Foreground='#C9C9CF' Margin='0,14,0,18' TextTrimming='CharacterEllipsis'/>
    <UniformGrid Columns='3' Margin='-8,0'>
-    $(& $tile 'OPTIMIZED' "$opt%" "$(@($Cards | Where-Object { $_.Sw.IsChecked }).Count) of $($Cards.Count) tweaks on")
+    $(& $tile 'OPTIMIZED' "$opt%" "$((Get-Score).On) tweaks on")
     $bench
     $f
     $boot
     $net
-    $(& $tile 'GAMING' $(if ($hrs) { Format-Play $hrs } else { '--' }) $(if ($hrs) { "played in $($Play.Count) game(s)" } else { 'no games tracked yet' }))
+    $(& $tile 'GAMING' $(if ($hrs) { Format-Play $hrs } else { '--' }) $(if ($hrs) { "played in $($Play.Count) game$(if ($Play.Count -ne 1) { 's' })" } else { 'no games tracked yet' }))
    </UniformGrid>
   </StackPanel>
   <TextBlock Text='Optimized with Hype Tweaks' FontSize='15' Foreground='#5A5A62' HorizontalAlignment='Right' VerticalAlignment='Bottom' Margin='0,0,48,32'/>
@@ -14829,7 +16535,9 @@ function Show-Sens {
     if (-not $script:SensPick) { $script:SensPick = @('Valorant', 'CS2') }
     foreach ($i in 0, 1) {
         $row = @($ui.SensFrom, $ui.SensTo)[$i]
-        Show-PillRow $row $SensGames.Keys $script:SensPick[$i] $(if ($i -eq 0) { { $script:SensPick[0] = $this.Tag; Show-Sens } } else { { $script:SensPick[1] = $this.Tag; Show-Sens } })
+        $names = @($SensGames.Keys); if (-not $script:SensAll) { $names = @($names | Select-Object -First 6) + @($names | Select-Object -Skip 6 | Where-Object { $_ -eq $script:SensPick[$i] }) }
+        Show-PillRow $row $names $script:SensPick[$i] $(if ($i -eq 0) { { $script:SensPick[0] = $this.Tag; Show-Sens } } else { { $script:SensPick[1] = $this.Tag; Show-Sens } })
+        if (-not $script:SensAll) { [void]$row.Children.Add((New-Pill 'More' $false $null { $script:SensAll = $true; Show-Sens })) }
         foreach ($b in $row.Children) { $b.Margin = '0,0,6,6' }
     }
     $s = 0.0; $d = 0.0
@@ -14843,7 +16551,7 @@ $ui.TxtSens.Add_TextChanged({ if ($script:SensPick) { Show-Sens } }); $ui.TxtDpi
 
 # ---------------------------------------------------------------- key tester: a key that goes down again within 40 ms of going up is chatter (a worn switch)
 function Show-KeyChips {
-    $ui.KeyChips.Children.Clear(); $k = $script:KeyTest
+    $ui.KeyChips.Children.Clear(); $k = $script:KeyTest; $ui.KeyChips.Visibility = if ($k.Order.Count) { 'Visible' } else { 'Collapsed' }
     foreach ($n in $k.Order) {
         $bad = $k.Chatter[$n]
         [void]$ui.KeyChips.Children.Add([HT.Theme]::Parse("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' CornerRadius='7' Padding='10,5' Margin='0,0,6,6' Background='$(if ($bad) { '#3A0D14' } else { '#1C1C1F' })' BorderBrush='$(if ($bad) { '#FF2E4A' } else { '#2E2E33' })' BorderThickness='1'><TextBlock Text='$(ConvertTo-XmlText "$n$(if ($k.Count[$n] -gt 1) { "  x$($k.Count[$n])" })$(if ($bad) { "  chatter x$bad" })")' Foreground='$(if ($bad) { '#FF7A8C' } else { '#E8EAF0' })' FontSize='12.5'/></Border>"))
@@ -15050,7 +16758,7 @@ function Update-Discord {
         [HT.Discord]::Start($DiscordAppId); return   # the status is sent on the next tick, once connected
     }
     $s = $script:GameNow; $playing = $s -and -not $s.Pending
-    $opt = [int](100 * @($Cards | Where-Object { $_.Sw.IsChecked }).Count / [math]::Max(1, $Cards.Count))
+    $opt = $ui.TxtScore.Text.TrimEnd('%')   # not Get-Score: this runs every few seconds, also during games
     $start = if ($playing) { $s.Start } else { $script:AppStart }
     # status_display_type 2: Discord's status line says "Playing <details>", so it names the game itself (no game registration in Discord needed)
     $act = @{ type = 0; status_display_type = $(if ($playing) { 2 } else { 0 }); details = $(if ($playing) { $s.Name } else { 'Tuning my PC' }); state = "PC $opt% optimized$(if ($playing) { ' · Hype Tweaks' })"
@@ -15602,7 +17310,7 @@ function New-Widget([string]$Type, [double]$X, [double]$Y) {
     $w = [HT.Theme]::Parse(@"
 <Border Width="$($t[1])" Height="$($t[2])" CornerRadius="10" Background="#111113" BorderBrush="#232327" BorderThickness="1.5" Padding="14,10" Cursor="SizeAll" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
   <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
-    <TextBlock Text="$(ConvertTo-XmlText $t[0].ToUpper())" FontSize="10.5" FontWeight="Bold" Foreground="#FF4A62" VerticalAlignment="Center"/>
+    <TextBlock Text="$(ConvertTo-XmlText $t[0].ToUpper())" FontSize="10.5" FontWeight="Bold" Foreground="#8E8E96" VerticalAlignment="Center"/>
     <Button x:Name="B" HorizontalAlignment="Right" Padding="9,2" Margin="0" FontSize="11.5" Visibility="Collapsed"/>
     <StackPanel x:Name="P" Grid.Row="1" VerticalAlignment="Center">
       <TextBlock x:Name="V" FontSize="$(if ($Type -in 'Song', 'Gotd') { 17 } else { 26 })" FontWeight="SemiBold" Foreground="White" TextTrimming="CharacterEllipsis"/>
@@ -15663,7 +17371,7 @@ function Update-Widgets {
         $pair = switch ($c.Tag) {
             'Clock' { (Get-Date).ToShortTimeString(), (Get-Date).ToString('dddd, MMM d') }
             'Cpu' { $ui.TxtCpu.Text, $ui.TxtCpuName.Text } 'Gpu' { $ui.TxtGpu.Text, $ui.TxtGpuSub.Text } 'Ram' { $ui.TxtRam.Text, $ui.TxtRamSub.Text } 'Ping' { $ui.TxtPing.Text, $ui.TxtPingSub.Text }
-            'Score' { $ui.TxtScore.Text, 'of the tweaks are on' }
+            'Score' { $ui.TxtScore.Text, 'optimized' }
             'Uptime' {
                 if (-not $script:BootAt) { $script:BootAt = try { (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime } catch { (Get-Date) } }
                 $u = (Get-Date) - $script:BootAt; $(if ($u.TotalDays -ge 1) { '{0}d {1}h' -f [int][math]::Floor($u.TotalDays), $u.Hours } else { '{0}h {1}m' -f $u.Hours, $u.Minutes }), "since $($script:BootAt.ToString('ddd h:mm tt'))"
@@ -15688,11 +17396,214 @@ $ui.BtnAddWidget.Add_Click({
 })
 Show-Widgets
 
+# ---------------------------------------------------------------- tips: the Tips page, the ones for this PC and the tip of the day
+$Tips = @(   # id (saved for stars, never change it), category, page to open, title, text
+    @('shadows', 'FPS', '', 'Turn shadows down first',
+      'Shadows, fog and reflections usually cost the most FPS. Lower those before you touch the rest: you often hardly see the difference.'),
+    @('textures', 'FPS', 'NavGpu', 'Textures need video memory, not speed',
+      'Texture quality barely changes your FPS until the memory of the graphics card is full. Then the game stutters. If that happens, go one step lower.'),
+    @('limit', 'FPS', 'NavFpsTool', 'Find out what holds you back',
+      'Lower the resolution in a game. If the FPS go up a lot, the graphics card was the limit. If they hardly move, it is the processor or the game itself.'),
+    @('upscale', 'FPS', 'NavProfiles', 'Use upscaling before a lower resolution',
+      'DLSS, FSR and XeSS draw fewer pixels and rebuild the picture. Start with Quality. It usually looks better than playing at a lower resolution. It helps little when the processor is the limit.'),
+    @('framegen', 'FPS', '', 'Frame generation is for story games',
+      'It makes motion look smoother, but your clicks do not get faster. It works best when you already have about 60 FPS. Leave it off in competitive shooters.'),
+    @('lows', 'FPS', 'NavFpsTool', 'Look at the 1% lows, not only the average',
+      'The 1% low is how the game runs in its worst moments. That is what you feel as stutter, even when the average looks great.'),
+    @('shaders', 'FPS', '', 'Let the game build its shaders',
+      'After an update or a new graphics driver, many games prepare their shaders again. Wait in the menu until that is done, or the first matches will stutter.'),
+    @('heat', 'FPS', 'NavMon', 'Hot parts slow down',
+      'When a processor or graphics card reaches its heat limit, it lowers its own speed. If the FPS drop after a while of playing, check the temperatures.'),
+    @('tabs', 'FPS', 'NavTasks', 'Close videos and streams you do not watch',
+      'Browser tabs that play video use the graphics card and memory while you play. Task Manager shows which programs use the most.'),
+    @('reflex', 'Input delay', '', 'Turn on NVIDIA Reflex in the game',
+      'Games with Reflex have it in their video settings. It stops frames from waiting in line for the graphics card. It helps most when the graphics card is working at its limit.'),
+    @('cap', 'Input delay', 'NavDisplay', 'Cap your FPS just below the refresh rate',
+      'With G-SYNC or FreeSync on, set the FPS limit about 3 below your refresh rate, like 141 on a 144 Hz monitor. You get hardly any tearing and avoid the delay of normal V-Sync.'),
+    @('headroom', 'Input delay', '', 'A steady FPS cap can feel faster',
+      'In a game without Reflex or Anti-Lag, a graphics card at 100% makes frames wait in line. A cap your PC always reaches can feel better than a higher FPS that jumps around.'),
+    @('polling', 'Input delay', 'NavMouse', '1000 Hz is enough for most mice',
+      'At 1000 Hz the mouse reports every millisecond, at 125 Hz only every 8. Rates like 4000 or 8000 Hz use more processor time. Go back to 1000 if a game stutters when you move the mouse.'),
+    @('dongle', 'Input delay', '', 'Put the wireless receiver close to the mouse',
+      'USB 3 ports and drives can disturb the 2.4 GHz signal of a mouse or headset. If yours skips, use the extension cable from the box to bring the receiver closer.'),
+    @('accel', 'Input delay', 'NavMouse', 'Turn off mouse acceleration',
+      'Windows calls it Enhance pointer precision. With it off, the same hand movement always moves the same distance. Many shooters read the mouse directly and ignore it anyway.'),
+    @('tv', 'Input delay', '', 'Playing on a TV? Turn on its game mode',
+      'Outside game mode, most TVs work on the picture first, and that adds delay you can feel. Game mode skips most of it.'),
+    @('cable', 'Network', 'NavNet', 'A cable beats Wi-Fi',
+      'Wi-Fi shares the air with your neighbors and every other device, so your ping jumps. If you play online a lot, a network cable is the best fix.'),
+    @('band', 'Network', 'NavNet', 'Use the 5 GHz or 6 GHz Wi-Fi',
+      'It is faster and less crowded than 2.4 GHz, but it does not reach as far. In the same room as the router it is almost always the better choice.'),
+    @('bloat', 'Network', 'NavNet', 'Ping jumps when someone downloads?',
+      'Your line is full and game data waits in the queue. Look for QoS or SQM (Smart Queue) in your router and set its limit to about 90% of your real speed.'),
+    @('dns', 'Network', 'NavNet', 'A new DNS does not lower your ping in a match',
+      'DNS only looks up addresses. A faster one can make websites and logins start quicker, but once you are connected to a game server it does nothing.'),
+    @('region', 'Network', 'NavNet', 'Pick the closest server region',
+      'Distance is the part of your ping that no setting can remove. Check the region in the game, some choose a far one when you play with friends.'),
+    @('loss', 'Network', 'NavNet', 'Jumping back is often lost data',
+      'When your character snaps back but the ping looks fine, some data does not arrive. Test with a cable first. If it stays, your provider or the game server may be the reason.'),
+    @('speed', 'Network', 'NavNet', 'A faster plan does not mean lower ping',
+      'Online games send very little data. More speed helps with downloads and when several people share the line, but not with the ping itself.'),
+    @('hz', 'Display', 'NavDisplay', 'Check the refresh rate after every change',
+      'Windows can go back to 60 Hz with a new monitor, cable or driver. Look under Settings > System > Display > Advanced display.'),
+    @('port', 'Display', 'NavDisplay', 'High refresh rate missing? Check the cable',
+      'Old HDMI ports and cables cannot carry a high resolution and a high refresh rate together. Try DisplayPort, or the cable that came with the monitor.'),
+    @('plug', 'Display', 'NavGpu', 'Plug the monitor into the graphics card',
+      'On a desktop, use the ports lower on the back that belong to the graphics card, not the ones next to the USB ports. Otherwise games can run slower or on the wrong chip.'),
+    @('vrr', 'Display', 'NavDisplay', 'Turn on FreeSync or G-SYNC in two places',
+      'Many monitors need it on in their own menu first, and then in the NVIDIA or AMD program too. It makes a changing FPS look smooth, without tearing.'),
+    @('overdrive', 'Display', 'NavDisplay', 'The fastest monitor setting is not the best',
+      'Overdrive or Response time on its highest level often leaves bright trails behind moving things. The middle level is usually the cleanest. Compare them with the motion test.'),
+    @('windowed', 'Display', 'NavDisplay', 'Borderless can be as quick as fullscreen',
+      'Windows 11 has Optimizations for windowed games. It lowers the delay of DirectX 10 and 11 games in a window or borderless. DirectX 12 games do not need it.'),
+    @('hdr', 'Display', 'NavColor', 'HDR looks washed out? Calibrate it',
+      'On Windows 11, get the free Windows HDR Calibration app from the Microsoft Store. It teaches Windows how dark and how bright your screen can go.'),
+    @('surround', 'Sound', 'NavAudio', 'Use only one surround effect',
+      'Pick the 3D sound of the game or the virtual surround of your headset, not both. Two at once blur where steps come from.'),
+    @('btmic', 'Sound', 'NavAudio', 'Bluetooth headset sounds bad in calls?',
+      'Many switch to a low quality mode as soon as their microphone is used. Pick another microphone in Discord and in the game, and the good sound comes back.'),
+    @('btlag', 'Sound', '', 'Bluetooth sound comes late',
+      'Most Bluetooth headphones add a delay you can hear in shooters. A cable, or a headset with its own USB receiver, is much quicker.'),
+    @('duck', 'Sound', 'NavAudio', 'Game gets quiet when a call starts?',
+      'Windows turns other sounds down during calls. You can switch that off on the Audio page.'),
+    @('mixer', 'Sound', 'NavAudio', 'Music and game each at their own volume',
+      'Every program has its own volume. Turn the music down and leave the game loud, on the Audio page or with Win+Ctrl+V on Windows 11.'),
+    @('kbgpu', 'Windows shortcuts', '', 'Black screen: Win+Ctrl+Shift+B',
+      'This wakes the screen and restarts the graphics driver without closing your programs. Try it before you hold the power button.'),
+    @('kbsnip', 'Windows shortcuts', '', 'Picture of a part of the screen: Win+Shift+S',
+      'Drag over what you want, then paste it into Discord with Ctrl+V.'),
+    @('kbclip', 'Windows shortcuts', '', 'Paste something older: Win+V',
+      'Windows can remember more than your last copy. The first time you press Win+V it asks to turn the history on.'),
+    @('kbtask', 'Windows shortcuts', 'NavTasks', 'Frozen game: Ctrl+Shift+Esc',
+      'Opens the Windows Task Manager directly. Pick the game and press Delete to end it. You lose what was not saved.'),
+    @('kbmove', 'Windows shortcuts', '', 'Move a window to the other screen: Win+Shift+Left',
+      'Win+Shift with the left or right arrow moves the open window to the next monitor. Good for windows that opened where you cannot see them.'),
+    @('kbhdr', 'Windows shortcuts', 'NavColor', 'HDR on and off: Win+Alt+B',
+      'Turn HDR on for a game and off again for the desktop, without opening Settings. Needs Xbox Game Bar.'),
+    @('kbfull', 'Windows shortcuts', '', 'Window or fullscreen: Alt+Enter',
+      'Works in many games, also when the picture is stuck or in the wrong place.'),
+    @('ssd', 'Storage', 'NavStorage', 'An SSD shortens loading, not FPS',
+      'Games start and load much faster from an SSD than from a hard disk, and big open worlds stutter less. The average FPS stays about the same.'),
+    @('full', 'Storage', 'NavClean', 'Do not fill a drive to the top',
+      'Windows and game updates need room to unpack, and an SSD that is almost full writes slower. Try to keep 10 to 15% free.'),
+    @('defrag', 'Storage', 'NavStorage', 'Your SSD needs no defrag program',
+      'Windows looks after an SSD by itself, with something called TRIM. Extra defrag tools only write a lot to it for nothing.'),
+    @('move', 'Storage', 'NavLib', 'Move a game without downloading it again',
+      'Put the games you play now on your fastest drive and the rest on a bigger one. The Game Hub can move them for you.'),
+    @('saves', 'Storage', 'NavSaves', 'Back up saves on a second drive',
+      'Not every game keeps saves in the cloud. A copy on another drive survives when the first one breaks.'),
+    @('xmp', 'Upgrades', 'NavOc', 'Turn on XMP or EXPO for your memory',
+      'Fast memory often runs at a slower standard speed until you switch its profile on in the BIOS. It costs nothing. If the PC gets unstable, turn it off again.'),
+    @('sticks', 'Upgrades', '', 'Two memory sticks beat one',
+      'With two equal sticks the processor reads both at once. On a board with four slots, they usually go in the second and fourth slot from the processor. The manual shows it.'),
+    @('four', 'Upgrades', '', 'Four DDR5 sticks can be slower than two',
+      'Most desktop processors support a lower memory speed with four DDR5 sticks. Want more memory? Two bigger sticks are the better buy.'),
+    @('part', 'Upgrades', 'NavFpsTool', 'Buy the part that is the limit',
+      'For very high FPS at 1080p the processor often matters most. At 1440p and 4K it is mostly the graphics card. Test before you spend money.'),
+    @('fit', 'Upgrades', '', 'Measure before you buy a graphics card',
+      'Check three things: the length that fits in your case, the watts of your power supply, and the power plugs the card needs.'),
+    @('dust', 'Upgrades', 'NavFans', 'Clean out the dust',
+      'Dust blocks air, so parts get hotter and fans louder. Turn the PC off, unplug it, hold the fans still and blow the dust out a few times a year.'),
+    @('hsearch', 'Hype Tweaks', '', 'Find any tweak with Ctrl+F',
+      'The search looks through every tweak and page. Try words like ping, stutter or mouse.'),
+    @('hpin', 'Hype Tweaks', 'NavSettings', 'Pin the pages you use most',
+      'Right-click a page in the menu to pin it to the top, rename it, hide it or open the app on it.'),
+    @('hundo', 'Hype Tweaks', 'NavHist', 'You can undo every tweak',
+      'Each tweak has its own Undo button, and History lists what was changed and when. So try things, and put back what you do not like.'),
+    @('htest', 'Hype Tweaks', 'NavFpsTool', 'Measure before and after',
+      'Run the before and after test in the same place of the same game. A few percent up or down is normal, so test more than once.'),
+    @('hkeys', 'Hype Tweaks', 'NavSettings', 'Hotkeys work inside your games',
+      'Like Ctrl+Alt+O for the FPS overlay and Ctrl+Alt+X for the crosshair. Change or turn them off in Settings.')
+) | ForEach-Object { [pscustomobject]@{ Id = $_[0]; Cat = $_[1]; Page = $_[2]; Title = $_[3]; Text = $_[4] } }
+$TipCards = @{}; $script:TipCat = 'All'; $script:TipStep = 0
+function New-TipOpen([string]$Page) {
+    $b = New-Object Windows.Controls.Button; $b.Content = 'Open'; $b.Tag = $Page; $b.Style = $Window.FindResource('Ghost'); $b.Padding = '12,6'; $b.Margin = 0
+    [Windows.Automation.AutomationProperties]::SetName($b, "$([HT.Live]::Of('Open')) $([HT.Live]::Of("$($ui[$Page].Content)"))")
+    $b.ToolTip = "$($ui[$Page].Content)"; $b.Add_Click({ $ui[$this.Tag].IsChecked = $true }); $b
+}
+function Show-TipStar($B) {
+    $on = $B.Tag -in @($AppSettings.TipStars); $B.Style = $Window.FindResource($(if ($on) { 'Picked' } else { 'Ghost' })); $B.Content = [string][char]$(if ($on) { 0xE735 } else { 0xE734 })
+    $B.ToolTip = if ($on) { 'Remove the star' } else { 'Star this tip' }; [Windows.Automation.AutomationProperties]::SetName($B, [HT.Live]::Of($B.ToolTip))
+}
+function Show-Tips {
+    if (-not $TipCards.Count) {   # built on the first visit, so the app starts as fast as before
+        foreach ($t in $Tips) {
+            $s = New-Object Windows.Controls.Button; $s.Tag = $t.Id; $s.FontFamily = $Window.FindResource('Icons'); $s.Padding = '9,7'; $s.Margin = '8,0,0,0'; Show-TipStar $s
+            $s.Add_Click({
+                $id = $this.Tag; $l = @(@($AppSettings.TipStars) | Where-Object { $_ })
+                Set-AppSetting 'TipStars' @(if ($id -in $l) { $l | Where-Object { $_ -ne $id } } else { $l + $id }); Show-TipStar $this; Update-TipFilter })
+            $p = New-Object Windows.Controls.StackPanel; $p.Orientation = 'Horizontal'; if ($t.Page) { [void]$p.Children.Add((New-TipOpen $t.Page)) }; [void]$p.Children.Add($s)
+            $TipCards[$t.Id] = New-Card $t.Title $t.Text @($t.Cat) $p; [void]$ui.TipList.Children.Add($TipCards[$t.Id])
+        }
+    }
+    Update-TipFilter
+    Invoke-Bg $PcTipWork $null { param($out) try { Show-PcTips @(Get-PcTips ($out | ConvertFrom-Json) @(Get-MonitorInfo)) } catch { } }   # no facts, no tips
+}
+function Update-TipFilter {
+    Show-PillRow $ui.TipCats (@('All', 'Starred') + @($Tips | ForEach-Object Cat | Select-Object -Unique)) $script:TipCat { $script:TipCat = $this.Tag; Update-TipFilter }
+    foreach ($b in $ui.TipCats.Children) { $b.Margin = '0,0,6,6' }
+    $q = $ui.TxtTipFind.Text.Trim(); $ui.TxtTipFindHint.Visibility = if ($ui.TxtTipFind.Text) { 'Collapsed' } else { 'Visible' }; $n = 0; $stars = @($AppSettings.TipStars)
+    foreach ($t in $Tips) {
+        $in = $script:TipCat -eq 'All' -or $script:TipCat -eq $t.Cat -or ($script:TipCat -eq 'Starred' -and $t.Id -in $stars)
+        if ($in -and $q) { $in = "$($t.Title) $($t.Text) $([HT.Live]::Of($t.Title)) $([HT.Live]::Of($t.Text))".IndexOf($q, [StringComparison]::CurrentCultureIgnoreCase) -ge 0 }
+        $TipCards[$t.Id].Visibility = if ($in) { $n++; 'Visible' } else { 'Collapsed' }
+    }
+    $ui.TxtTipNone.Visibility = if ($n) { 'Collapsed' } else { 'Visible' }
+    $ui.TxtTipNone.Text = if ($script:TipCat -eq 'Starred' -and -not $q) { 'No starred tips yet. Click the star next to a tip to keep it here.' } else { 'No tips found. Try another word, or pick All.' }
+}
+$ui.TxtTipFind.Add_TextChanged({ if ($TipCards.Count) { Update-TipFilter } })
+$PcTipWork = {
+    $r = @{ Mem = @(); Net = @(); Gpu = @(); Drives = @(); Bat = 0 }
+    $r.Mem = @(Get-CimInstance Win32_PhysicalMemory -ErrorAction SilentlyContinue | ForEach-Object { @{ Rated = [int]$_.Speed; Now = [int]$_.ConfiguredClockSpeed; Type = [int]$_.SMBIOSMemoryType; GB = $_.Capacity / 1GB } })
+    $r.Net = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object Status -eq 'Up' | ForEach-Object { @{ Wired = $_.PhysicalMediaType -eq '802.3'; Wifi = $_.NdisPhysicalMedium -eq 9; Mbps = [int]($_.ReceiveLinkSpeed / 1e6) } })
+    $r.Gpu = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object { @{ Name = "$($_.Name)"; On = [bool]$_.CurrentHorizontalResolution } })
+    $r.Drives = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady } | ForEach-Object { @{ Name = $_.Name.TrimEnd('\'); Free = $_.AvailableFreeSpace / 1GB; Size = $_.TotalSize / 1GB } })
+    $r.Bat = [int](Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1).BatteryStatus
+    ConvertTo-Json $r -Depth 4 -Compress
+}
+function Get-PcTips($F, $Mons, [bool]$Laptop = $IsLaptop) {   # what the health check does not already say
+    $add = { param($t, $x, $p) [pscustomobject]@{ Title = $t; Text = $x; Page = $p } }
+    $mem = @($F.Mem | Where-Object { $_.Type -in 24, 26, 34 })   # DDR3, DDR4, DDR5 sticks; not memory soldered to the board
+    if ($mem -and -not $Laptop) {   # laptops rarely have XMP
+        $now = ($mem | ForEach-Object Now | Measure-Object -Minimum).Minimum; $rated = ($mem | ForEach-Object Rated | Measure-Object -Minimum).Minimum
+        if ($now -gt 0 -and $rated - $now -ge 100) { & $add "Your memory runs at $now MT/s but is rated for $rated" 'XMP or EXPO looks off. Turn it on in the BIOS to get the speed you paid for. If the PC gets unstable after that, turn it off again.' 'NavOc' }
+    }
+    $gb = [math]::Round((@($F.Mem) | ForEach-Object GB | Measure-Object -Sum).Sum)
+    if ($gb -gt 0 -and $gb -le 8) { & $add "Your PC has $gb GB of memory" 'Many new games ask for 16 GB. Until you add more, close the browser and other programs before you play.' 'NavTasks' }
+    if ($mem.Count -eq 1 -and @($F.Mem).Count -eq 1) { & $add 'Your PC has one memory stick' 'A second, equal one lets the processor read both at once. That helps most in games where the processor is the limit, and with built-in graphics. First check that there is a free slot.' '' }
+    foreach ($m in $Mons) { $hz = [math]::Round($m.Hz); if ($hz -gt 0 -and $m.MaxHz - $hz -gt 1) { & $add "Your monitor $($m.Name) runs at $hz Hz but can do $($m.MaxHz)" 'Pick the higher one in Windows under Settings > System > Display > Advanced display.' 'NavDisplay' } }
+    $card = @($F.Gpu | Where-Object { $_.Name -match 'GeForce|Radeon (RX|Pro)|Arc(\(TM\))? [AB]\d' })
+    $chip = @($F.Gpu | Where-Object { $_.On -and $_.Name -match 'Intel.*(HD|UHD|Iris)|Radeon(\(TM\))? Graphics|Radeon.*Vega \d+ Graphics' })
+    if (-not $Laptop -and -not $AppSettings.SpecOrig -and $chip -and $card -and -not @($card | Where-Object On)) {   # LARP Specs can give parts another name
+        & $add 'Your monitor looks plugged into the motherboard' "It gets its picture from the built-in graphics, not from your $($card[0].Name). Turn the PC off and move the cable to a port on the graphics card, lower on the back." 'NavGpu' }
+    $wired = @($F.Net | Where-Object Wired)
+    if (-not $wired -and @($F.Net | Where-Object Wifi)) { & $add 'You are on Wi-Fi' 'No cable possible? Use the 5 GHz or 6 GHz network of your router, sit close to it, and turn on the Wi-Fi tweaks on the Network page.' 'NavNet' }
+    if ($wired.Count -eq 1 -and $wired[0].Mbps -in 10, 100) { & $add "Your network cable only runs at $($wired[0].Mbps) Mbps" 'Most PCs and routers can do 1,000. An old or damaged cable is the usual reason, sometimes the adapter or router port. Try another cable first.' 'NavNet' }
+    if ($Laptop -and $F.Bat -eq 1) { & $add 'Your laptop runs without the charger' 'Laptops slow down on battery. If you cannot plug in, cap the FPS at 60 or lower and dim the screen to play longer.' 'NavPerf' }
+    $d = @($F.Drives | Where-Object { $_.Size -ge 60 -and $_.Free -lt 100 -and $_.Free / $_.Size -lt 0.1 } | Sort-Object Free)[0]   # smaller ones are USB or recovery drives
+    if ($d) { & $add "Drive $($d.Name) has only $([math]::Floor($d.Free)) GB free" 'Game updates need room to unpack and can fail on a full drive. Clear junk, or move a game to another drive.' $(if ($d.Name -eq $env:SystemDrive) { 'NavClean' } else { 'NavStorage' }) }
+}
+function Show-PcTips($List) {
+    $ui.PcTipList.Children.Clear(); $ui.PcTipBox.Visibility = if ($List) { 'Visible' } else { 'Collapsed' }
+    foreach ($t in $List) { $c = New-Card $t.Title $t.Text @() $(if ($t.Page) { New-TipOpen $t.Page }); $c.FindName('Strip').Visibility = 'Visible'; [void]$ui.PcTipList.Children.Add($c) }
+}
+# 23 shares no factor with the number of tips (the self-test checks it), so every tip gets its day and neighbors differ in topic
+function Get-TipDay([datetime]$Day, [int]$Step) { $Tips[((($Day.Date - [datetime]'2026-01-01').Days + $Step) * 23) % $Tips.Count] }
+function Show-TipDay { $t = Get-TipDay (Get-Date) $script:TipStep; $ui.TxtTipDay.Text = $t.Title; $ui.TxtTipDayText.Text = $t.Text }
+$ui.BtnTipNext.Add_Click({ $script:TipStep++; Show-TipDay })
+$ui.BtnTipAll.Add_Click({ $ui.NavTips.IsChecked = $true })
+$ui.BtnTipHide.Add_Click({
+    $sw = @($ui.DashChecks.Children | ForEach-Object { $_.Children[0] } | Where-Object Tag -eq 'DashTip')[0]
+    $sw.IsChecked = $false; $sw.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent)))   # the Customize switch saves it
+    Set-Status 'Tip of the day hidden. Customize on the Dashboard brings it back.' })
+$ui.PageDash.Add_IsVisibleChanged({ if ($ui.PageDash.IsVisible) { Show-TipDay } })   # the app can stay open for days
+Show-TipDay
+
 # ---------------------------------------------------------------- About: every page, what it does, click to open
 $AboutInfo = [ordered]@{
     NavDash = 'Live CPU, GPU, RAM and ping, your optimization score, health checks, and Optimize Now: the safe, recommended tweaks in one click. Restore points, revert everything, export and import your setup.'
     NavRec = 'Only the tweaks that fit your hardware, plus the in-game settings that suit your PC.'
-    NavProfiles = 'Pages for Fortnite, Rainbow Six Siege and Roblox with their own graphics, FPS and mouse settings, plus one-click profiles for how you play. Click any of them to change single things.'
+    NavProfiles = 'Pages for Fortnite, Counter-Strike 2, Valorant, Apex Legends, Minecraft and more with their own settings, plus one-click profiles for how you play. Click any of them to change single things.'
     NavMon = 'Live graphs of CPU, GPU, memory, disk, network, clocks and temperatures, plus driver and Windows Update checks.'
     NavFans = 'Fan speeds and temperatures, your fan software and the cooling profile Windows uses.'
     NavPerf = 'CPU, GPU and scheduler tweaks for higher, steadier FPS.'
@@ -15714,7 +17625,7 @@ $AboutInfo = [ordered]@{
     NavLib = 'All your games and launchers in one place: play, playtime, news and updates, verify files, screenshots and clips, Auto Game Mode and stretched res per game.'
     NavFpsTool = 'An FPS overlay that works in your games, a before and after test for your tweaks, and what made your last game lag.'
     NavSpotify = 'Play, pause, skip, shuffle, repeat, seek and set Spotify''s volume without leaving the app.'
-    NavClean = 'Frees disk space safely: temp files, caches and leftovers, with the size of each shown first.'
+    NavClean = 'Frees disk space safely: temp files, caches and leftovers, with the size of each shown first. Also deletes files that are stuck because a program has them open.'
     NavStorage = 'Drive health, SSD wear and TRIM, what fills your disk, and the page file.'
     NavFixer = 'One-click repairs for common Windows problems (network, sound, search, Bluetooth, Windows files).'
     NavTasks = 'A fast task manager: see what uses CPU and RAM, end it or change its priority.'
@@ -15724,7 +17635,7 @@ $AboutInfo = [ordered]@{
     NavDebloat = 'Remove preinstalled Windows apps you never use, in one go.'
     NavBench = 'Benchmark before and after tweaking to see what really changed, and share a report card.'
     NavSec = 'A quick check of what keeps your PC safe, and what anti-cheat games need.'
-    NavHist = 'Every change Hype Tweaks made, newest first. Undo any of them here.'
+    NavHist = 'Every change Hype Tweaks made, newest first, with Undo for the tweaks that are still on.'
     NavHwid = 'The serial numbers and IDs of every part (read-only).'
     NavSpecs = 'Rename your processor, graphics cards, drives, PC maker and model as Windows shows them.'
     NavUninst = 'Removes programs completely: runs their uninstaller, then finds and deletes the files and registry entries they leave behind.'
@@ -15737,8 +17648,12 @@ $AboutInfo.NavCrash = 'Blue screens, sudden power-offs, driver and hardware erro
 $AboutInfo.NavCross = 'Draws your own crosshair in the middle of the screen, with styles, colors, presets and share codes. Check your game''s rules before you use it.'
 $AboutInfo.NavTime = 'Turn the PC off or put it to sleep in 30, 60 or 120 minutes, keep it awake, get break reminders, a play time goal and a weekly recap, and hear when Epic, Steam or GOG gives away a game.'
 $PageWords.NavFpsTool = "$($PageWords.NavFpsTool) clip record replay instant replay highlight video save last 30 seconds"; $PageWords.NavNet += ' drop log outage disconnect lag spikes provider isp'
+$AboutInfo.NavFiles = 'Finds files you have twice and empty folders, checks a download against its checksum, and makes pictures smaller.'
+$AboutInfo.NavToolbox = 'Pick any color on the screen, keep a window on top, make it see-through or borderless, and open Windows tools most people never find.'
 $AboutInfo.NavAim = 'A reaction test and an aim test that keep your results, so you can see if a mouse or tweak change helped.'
+$AboutInfo.NavAch = 'Achievements, levels and a rank for how you use the app and your PC, and pictures of your rank and your PC to share.'
 $AboutInfo.NavRgb = 'One color or effect for your keyboard, mouse, headset and other lights, through Windows or OpenRGB, and a button that puts your old lighting back.'
+$AboutInfo.NavTips = 'Short tips on FPS, input delay, network, display, sound, Windows shortcuts and upgrades, and what stands out on your own PC.'
 $AboutInfo.NavSaves = 'Finds where your games keep their saves, makes dated backups (also by itself when a game closes) and puts them back when you need them.'
 $AboutInfo.NavLib += ' Can also move a game to another drive without downloading it again.'
 function Show-About {
@@ -15824,7 +17739,7 @@ function Show-Tour {
 }
 function Show-Welcome {   # first start only
     if ($AppSettings.WelcomeSeen) { return }; Set-AppSetting 'WelcomeSeen' $true
-    if ($script:Simple) { if ((Show-Dialog "Welcome to $AppName" 'Press Set up my PC for the recommended tweaks. It asks first, and every change can be undone. Want every page and setting? Pick All pages at the bottom right.' @('Start', 'Show me all pages') 'success') -eq 'Show me all pages') { Set-Simple $false; Set-AppSetting 'Simple' $false }; return }
+    if ($script:Simple) { if ((Show-Dialog "Welcome to $AppName" 'Press Optimize Now for the recommended tweaks. It asks first, and every change can be undone. Want every page and setting? Pick All pages at the bottom right.' @('Start', 'Show me all pages') 'success') -eq 'Show me all pages') { Set-Simple $false; Set-AppSetting 'Simple' $false }; return }
     if ((Show-Dialog "Welcome to $AppName" 'Press Optimize Now on the Dashboard for the safe, recommended tweaks; every change can be undone. The tour shows you the main pages in a minute.' @('Show me around', 'Start') 'success') -eq 'Show me around') { Show-Tour }
 }
 $ui.Intro.Add_MouseLeftButtonDown({ Stop-Intro 0.2 })
@@ -15921,7 +17836,7 @@ $script:CleanSizes = @{}
 foreach ($k in $CleanKeys) {
     $it = $CleanItems[$k]
     $sp = [HT.Theme]::Parse(@"
-<StackPanel xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Margin='0,0,24,0'>
+<StackPanel xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'>
  <Border Width='38' Height='38' CornerRadius='10' Background='#1E1E22' HorizontalAlignment='Left'><TextBlock Text='&#x$('{0:X}' -f $it[2]);' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='17' Foreground='#FF4A62' HorizontalAlignment='Center' VerticalAlignment='Center'/></Border>
  <TextBlock Text='$(ConvertTo-XmlText $it[0])' FontWeight='SemiBold' Margin='0,10,0,0'/>
  <TextBlock Text='$(ConvertTo-XmlText $it[1])' Foreground='#9A9AA2' FontSize='11.5' Margin='0,3,0,0' Height='32' TextWrapping='Wrap'/>
@@ -15942,8 +17857,8 @@ function Update-CleanTotal {   # after Analyze: what the ticked items add up to,
     $ui.TxtCleanHead.Text = 'READY TO FREE'; $ui.TxtCleanTotal.Text = Format-Size $sel
     $ui.TxtCleanSub.Text = "$(Format-Size $all) found in all. The ticked items add up to $(Format-Size $sel). Nothing is deleted until you click Clean now."
 }
-function Get-CleanOptions([bool]$DryRun) {
-    $o = @{ DryRun = $DryRun }; foreach ($k in $CleanKeys) { $o[$k] = $DryRun -or [bool]$ui["Chk$k"].IsChecked }   # Analyze measures every item
+function Get-CleanOptions([bool]$DryRun, [string[]]$Keys) {   # $Keys instead of the ticks
+    $o = @{ DryRun = $DryRun }; foreach ($k in $CleanKeys) { $o[$k] = $DryRun -or $(if ($Keys) { $k -in $Keys } else { [bool]$ui["Chk$k"].IsChecked }) }   # Analyze measures every item
     $o
 }
 function Format-Size([double]$B) { if ($B -ge 1GB) { '{0:N1} GB' -f ($B / 1GB) } elseif ($B -ge 1MB) { '{0:N0} MB' -f ($B / 1MB) } elseif ($B -gt 0) { '{0:N0} KB' -f ($B / 1KB) } else { '0 MB' } }
@@ -15962,7 +17877,7 @@ function Show-Disk {
 }
 function Show-CleanResult([string]$Out, [bool]$DryRun) {
     $script:CleanBusyNow = $false
-    $ui.CleanBusy.Visibility = 'Hidden'; $ui.BtnClean.IsEnabled = $true; $ui.BtnScan.IsEnabled = $true
+    $ui.CleanBusy.Visibility = 'Hidden'; $ui.BtnClean.IsEnabled = $ui.BtnScan.IsEnabled = $ui.BtnClearCache.IsEnabled = $true
     $line = @($Out -split '\r?\n' | Where-Object { $_ -like '#JSON *' })[-1]
     $ui.TxtCleanOut.Text = (@($Out -split '\r?\n' | Where-Object { $_ -notlike '#JSON *' }) -join "`r`n")
     $r = try { $line.Substring(6) | ConvertFrom-Json } catch { $null }
@@ -15972,8 +17887,8 @@ function Show-CleanResult([string]$Out, [bool]$DryRun) {
     if ($DryRun) { Update-CleanTotal }
     else {
         $ui.TxtCleanHead.Text = 'FREED'; $ui.TxtCleanTotal.Text = Format-Size $r.Total
-        $ui.TxtCleanSub.Text = "Done at $((Get-Date).ToString('t')). Your PC has $(Format-Size $r.Total) more free space. Click Analyze to measure again."
-        foreach ($k in $CleanKeys) { if ($ui["Chk$k"].IsChecked) { $ui["Sz$k"].Text = 'cleaned'; $ui["Bar$k"].RenderTransform.ScaleX = 0; $ui["Pct$k"].Text = '' } }
+        $ui.TxtCleanSub.Text = "Done at $((Get-Date).ToString('t')). Your PC has $(Format-Size $r.Total) more free space. Click Analyze to measure again."; Add-AchFreed $r.Total
+        foreach ($k in $CleanKeys) { if ($null -ne $r.Sizes.$k) { $ui["Sz$k"].Text = 'cleaned'; $ui["Bar$k"].RenderTransform.ScaleX = 0; $ui["Pct$k"].Text = '' } }
     }
     Show-Disk
     if (-not $DryRun) {   # a little bounce on the number
@@ -15982,13 +17897,14 @@ function Show-CleanResult([string]$Out, [bool]$DryRun) {
         $st.BeginAnimation([Windows.Media.ScaleTransform]::ScaleXProperty, $b); $st.BeginAnimation([Windows.Media.ScaleTransform]::ScaleYProperty, $b)
     }
 }
-function Start-Clean([bool]$DryRun) {
-    $ui.CleanBusy.Visibility = 'Visible'; $ui.BtnClean.IsEnabled = $false; $ui.BtnScan.IsEnabled = $false
+function Start-Clean([bool]$DryRun, [string[]]$Keys) {
+    $o = Get-CleanOptions $DryRun $Keys
+    $ui.CleanBusy.Visibility = 'Visible'; $ui.BtnClean.IsEnabled = $ui.BtnScan.IsEnabled = $ui.BtnClearCache.IsEnabled = $false
     $ui.TxtCleanTotal.Text = if ($DryRun) { 'Analyzing...' } else { 'Cleaning...' }
     $script:CleanBusyNow = $true
-    foreach ($k in $CleanKeys) { if ($DryRun -or $ui["Chk$k"].IsChecked) { $ui["Sz$k"].Text = '...' } }
+    foreach ($k in $CleanKeys) { if ($o[$k]) { $ui["Sz$k"].Text = '...' } }
     Set-Status $(if ($DryRun) { 'Analyzing disk usage...' } else { 'Cleaning...' })
-    Invoke-Bg $CleanWork (Get-CleanOptions $DryRun) { param($out) Show-CleanResult $out $script:CleanDry; Set-Status $(if ($script:CleanDry) { 'Analysis finished.' } else { 'Cleaning finished.' }) }
+    Invoke-Bg $CleanWork $o { param($out) Show-CleanResult $out $script:CleanDry; Set-Status $(if ($script:CleanDry) { 'Analysis finished.' } else { 'Cleaning finished.' }) }
     $script:CleanDry = $DryRun
 }
 $ui.BtnScan.Add_Click({ Start-Clean $true })
@@ -15999,6 +17915,54 @@ $ui.BtnClean.Add_Click({
 })
 $ui.BtnCleanAll.Add_Click({ foreach ($k in $CleanKeys) { $ui["Chk$k"].IsChecked = $true }; Update-CleanTotal })
 $ui.BtnCleanSafe.Add_Click({ foreach ($k in $CleanKeys) { $ui["Chk$k"].IsChecked = $CleanItems[$k][3] }; Update-CleanTotal })
+
+# Clear cache: programs keep their cache open while they run, so it offers to close them first
+$CacheKeys = 'Browser', 'Apps', 'Update', 'DelivOpt', 'Thumb'   # not Shader: games stutter until it is built again
+$CacheApps = [ordered]@{ chrome = 'Chrome'; msedge = 'Edge'; brave = 'Brave'; firefox = 'Firefox'; Discord = 'Discord'; steam = 'Steam'; EpicGamesLauncher = 'Epic Games'; Spotify = 'Spotify'; 'Battle.net' = 'Battle.net' }
+$CloseWork = { param($n) $p = @(Get-Process -Name $n -ErrorAction SilentlyContinue); foreach ($x in $p) { try { [void]$x.CloseMainWindow() } catch { } }
+    $end = (Get-Date).AddSeconds(5); while ((Get-Date) -lt $end -and (Get-Process -Name $n -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 250 }
+    Get-Process -Name $n -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500 }
+$ui.BtnClearCache.Add_Click({
+    $open = @($CacheApps.Keys | Where-Object { Get-Process -Name $_ -ErrorAction SilentlyContinue })
+    if (-not $open) { Start-Clean $false $CacheKeys; return }
+    $a = Show-Dialog 'Close these programs first?' "$(($open | ForEach-Object { $CacheApps[$_] }) -join ', ')`n`nThey keep their cache open while they run. Save what you are doing in them first. You stay logged in." @('Close and clear', 'Clear the rest', 'Cancel') 'warn'
+    if ($a -eq 'Clear the rest') { Start-Clean $false $CacheKeys }
+    elseif ($a -eq 'Close and clear') { $ui.BtnClearCache.IsEnabled = $false; Set-Status 'Closing programs...'; Invoke-Bg $CloseWork ([string[]]$open) { Start-Clean $false $CacheKeys } }
+})
+
+# files that are open in another program
+function Get-DeleteWhy([string]$P) {   # '' when it may be deleted
+    # any account's own folders (the app can run under another admin account), shared program folders, and short names like PROGRA~1 that would hide a protected folder
+    if ($P -match '^.:\\Users\\[^\\]+(\\(Desktop|Documents|Downloads|Pictures|Videos|Music|\.ssh|OneDrive[^\\]*|AppData(\\(Local|LocalLow|Roaming))?))?\\?$|\\NTUSER\.[^\\]*$|^.:\\Program Files( \(x86\))?\\(Common Files|Windows [^\\]*)\\?$|^.:\\ProgramData\\Package Cache\\?$|\\[^\\]{1,8}~\d+(\.[^\\]{0,3})?(\\|$)') { return 'other things are kept in that folder too' }
+    if ((Split-Path $P).Length -le 3 -and ([int][IO.File]::GetAttributes($P) -band 4)) { return 'it belongs to Windows' }   # page file, boot files
+    $o = @{ Steam = Get-SteamDir; Stop = @('MyPictures', 'MyVideos', 'MyMusic' | ForEach-Object { [Environment]::GetFolderPath($_) }) + @($env:OneDrive, $DataDir, (Get-DownloadsDir), [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName, $PSCommandPath) }
+    . ([scriptblock]::Create($FolderFns)); Test-Folder $P
+}
+function Start-Stuck([string[]]$Paths, [string]$Op) {
+    foreach ($p in $Paths) { if ([HT.Files]::Kind($p)) { $why = Get-DeleteWhy $p; if ($why) { Set-Status "Not deleted, ${why}: $p" $true; return } } }   # again: a question was open in between
+    $ui.StuckBusy.Visibility = 'Visible'; $ui.BtnStuckFile.IsEnabled = $ui.BtnStuckDir.IsEnabled = $false; $script:StuckPaths = $Paths; $script:StuckOp = $Op
+    Invoke-Bg $StuckWork (ConvertTo-Json @{ Paths = $Paths; Op = $Op } -Compress) { param($out) Show-StuckResult $out }
+}
+function Show-StuckResult([string]$Out) {
+    $ui.StuckBusy.Visibility = 'Collapsed'; $ui.BtnStuckFile.IsEnabled = $ui.BtnStuckDir.IsEnabled = $true
+    $r = try { $Out | ConvertFrom-Json } catch { @{ Left = 1; Err = $Out } }
+    if ($r.Later) { $ui.TxtStuck.Text = 'Windows deletes it at the next restart. Do not put anything with the same name there before that.'; Set-Status 'It will be deleted at the next restart.'; return }
+    if (-not $r.Left) { $ui.TxtStuck.Text = 'Deleted.'; Set-Status 'Deleted.'; Show-Disk; return }
+    $ui.TxtStuck.Text = "Not deleted yet: $($r.Err)"
+    if ($script:StuckOp -eq 'restart') { Set-Status 'Windows did not accept all of it. Some files may still be deleted at the next restart.' $true; return }
+    $who = @($r.Who) -join ', '; $close = $r.CanClose -and $script:StuckOp -eq 'delete'
+    $text = if ($close) { "Open in: $who`n`nSave your work there first. Closing it loses anything not saved." } elseif ($who) { "Open in: $who`n`nThis cannot be closed from here. Windows can delete the file while it starts, before anything opens it." }
+        else { "No program was found that has it open.`n`nWindows can delete the file while it starts, before anything opens it." }
+    $a = Show-Dialog 'Still in use' $text @($(if ($close) { 'Close and delete' }; 'Delete at next restart'; 'Leave it')) 'warn'
+    if ($a -eq 'Close and delete') { Start-Stuck $script:StuckPaths 'close' } elseif ($a -eq 'Delete at next restart') { Start-Stuck $script:StuckPaths 'restart' } else { Set-Status 'Left as it is.' }
+}
+function Request-Stuck([string[]]$Paths) {
+    foreach ($p in $Paths) { $why = Get-DeleteWhy $p; if ($why) { Set-Status "Not deleted, ${why}: $p" $true; return } }
+    $list = @($Paths | Select-Object -First 8) -join "`n"; if ($Paths.Count -gt 8) { $list += "`n+ $($Paths.Count - 8)" }
+    if ((Show-Dialog 'Delete for good?' "$list`n`nThis does not go to the Recycle Bin and cannot be undone." @('Delete', 'Cancel') 'danger') -eq 'Delete') { Start-Stuck $Paths 'delete' }
+}
+$ui.BtnStuckFile.Add_Click({ $d = New-Object Microsoft.Win32.OpenFileDialog; $d.Title = 'Pick the files to delete'; $d.Multiselect = $true; $d.DereferenceLinks = $false; $d.ValidateNames = $false; if ($d.ShowDialog()) { Request-Stuck $d.FileNames } })
+$ui.BtnStuckDir.Add_Click({ $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Pick the folder to delete'; $d.ShowNewFolderButton = $false; if ($d.ShowDialog() -eq 'OK') { Request-Stuck $d.SelectedPath } })
 
 $ui.BtnStartRefresh.Add_Click({ Show-Startup; Set-Status 'Startup list refreshed.' })
 $ui.BtnBrowse.Add_Click({
@@ -16329,7 +18293,7 @@ $ui.BtnBench.Add_Click({
             $runs = @(Read-Bench) + $run
             if (-not (Test-Path $DataDir)) { New-Item $DataDir -ItemType Directory -Force | Out-Null }
             ConvertTo-Json @($runs) -Depth 3 | Set-Content $BenchFile -Encoding UTF8
-            Show-Bench $runs -Animate
+            Show-Bench $runs -Animate; Test-Ach
             $ui.TxtBenchStage.Text = "Finished! Grade $($ui.TxtGrade.Text)."
             Set-Status $(if ($runs.Count -eq 1) { 'Baseline saved. Apply tweaks, restart, then run the benchmark again.' } else { 'Benchmark finished.' })
         } catch { $ui.TxtBenchOut.Text = "Benchmark failed:`r`n$out"; $ui.TxtBenchStage.Text = 'The race crashed. Details are in the full results table.'; Set-Status 'Benchmark failed.' $true }
@@ -16794,6 +18758,7 @@ function Test-Timers {   # with the live readings, every 1.5 seconds
     if (($script:TimerTick++ % 40) -ne 10) { return }   # the rest once a minute
     if ($ui.PageTime.IsVisible) { Show-Goal }
     if ($play -and (Test-Goal $now.ToString('yyyy-MM-dd'))) { Send-Alert 'goal' 'You reached your play time for today' "You wanted to stop after $([int]$AppSettings.GoalMin / 60) h. Finish your round and call it a day." 'NavTime' 'Change this' }
+    Test-Ach
     if (-not $AppSettings.FreeOff -and (-not $script:FreeAt -or ($now - $script:FreeAt).TotalHours -ge 6)) { Start-FreeCheck }
     if (-not $AppSettings.RecapOff) { if (-not $AppSettings.Told_recap) { Set-AppSetting 'Told_recap' $now.ToString('yyyy-MM-dd') } elseif ($r = Get-Recap) { Send-Alert 'recap' 'Your week' $r 'NavTime' 'Show me' 7 } }
 }
@@ -16915,11 +18880,255 @@ function Show-TempHist {
     }
     $ui.TempCpu.Data = [Windows.Media.Geometry]::Parse((Get-TempPath $rows 1 $from $to $w $h $lo $hi)); $ui.TempGpu.Data = [Windows.Media.Geometry]::Parse((Get-TempPath $rows 2 $from $to $w $h $lo $hi))
     $ui.TxtTempFrom.Text = (Get-Date).AddDays(-$TempSpans[$script:TempSpan]).ToString('g')
-    $sum = foreach ($c in @(1, 'CPU'), @(2, 'graphics card')) { $m = @($rows | Where-Object { $_[$c[0]] -ne '' } | ForEach-Object { [int]$_[$c[0]] }) | Measure-Object -Average -Maximum; if ($m.Count) { "$($c[1]) $([int]$m.Average)$Deg on average, $($m.Maximum)$Deg at most" } }
+    $sum = foreach ($c in @(1, 'CPU'), @(2, 'Graphics card')) { $m = @($rows | Where-Object { $_[$c[0]] -ne '' } | ForEach-Object { [int]$_[$c[0]] }) | Measure-Object -Average -Maximum; if ($m.Count) { "$($c[1]) $([int]$m.Average)$Deg on average, $($m.Maximum)$Deg at most" } }
     $ui.TxtTemp.Text = if ($sum) { "$($sum -join '; '). One point is the average of 5 minutes. A gap means Hype Tweaks was closed." } else { 'Nothing recorded yet. The first point comes after 5 minutes with Hype Tweaks open (the tray is fine).' }
 }
 $ui.TempChart.Add_SizeChanged({ if ($_.WidthChanged -and $ui.PageMon.IsVisible) { Show-TempHist } })
 if (-not $SelfTest -and (Test-Path $TempFile)) { try { $k = @(Read-Temps ((Get-UnixMin (Get-Date)) - 10080) | ForEach-Object { $_ -join ',' }); [IO.File]::WriteAllLines($TempFile, [string[]]$k) } catch { } }
+
+# ---------------------------------------------------------------- achievements: counted from what the app already keeps; the file only holds what was earned, bytes cleaned and the days in a row
+$AchFile = Join-Path $DataDir 'achievements.json'; $AchQuiet = $SelfTest -or [bool]$ScreenshotDir   # quiet: no popup, nothing saved
+$AchList = @(   # Id, icon, title, how to earn it, XP, goal, unit. "?" as the group: hidden until earned
+    @('Tweaks', @('first', 0xE945, 'First step', 'Turn on your first tweak.', 10, 1), @('t25', 0xE945, 'Getting serious', 'Have 25 tweaks on.', 40, 25), @('t50', 0xEC4A, 'Half a hundred', 'Have 50 tweaks on.', 80, 50)
+        @('t100', 0xEC4A, 'Full send', 'Have 100 tweaks on.', 150, 100), @('undo', 0xE7A7, 'Changed my mind', 'Undo a change. That is what the backups are for.', 10, 1), @('prof', 0xE8FD, 'One click', 'Switch to one of the game profiles.', 20, 1)),
+    @('Clean and safe', @('gb1', 0xE74D, 'Spring cleaning', 'Free 1 GB with the Cleaner.', 20, 1, 'GB'), @('gb10', 0xE74D, 'Deep clean', 'Free 10 GB with the Cleaner.', 50, 10, 'GB'), @('gb100', 0xE74D, 'Spotless', 'Free 100 GB with the Cleaner.', 150, 100, 'GB')
+        @('drives', 0xEDA2, 'Clean bill of health', 'Open Storage and find every drive healthy.', 30, 1), @('saves', 0xE74E, 'Safety net', 'Back up the saves of a game.', 40, 1)),
+    @('Benchmark and aim', @('bench', 0xE9D9, 'On the grid', 'Run your first benchmark.', 20, 1), @('better', 0xE9D9, 'Personal best', 'Beat your first benchmark by 3% or more.', 60, 1), @('grade', 0xE734, 'S tier', 'Reach 950 points in the benchmark, grade S.', 100, 950)
+        @('proof', 0xE9D2, 'Proof, not promises', 'Test the FPS of a game before and after tweaking.', 50, 1), @('fast', 0xF272, 'Fast hands', 'Average under 200 ms in the reaction test.', 80, 1)
+        @('aim10', 0xF272, 'Warmed up', 'Finish 10 reaction or aim tests.', 30, 10), @('acc', 0xE81D, 'Sharpshooter', 'Finish an aim test without a missed click.', 40, 1)),
+    @('Gaming', @('h10', 0xE7FC, 'Player one', 'Play for 10 hours.', 30, 10, 'h'), @('h100', 0xE7FC, 'Regular', 'Play for 100 hours.', 80, 100, 'h'), @('h500', 0xE7FC, 'Living legend', 'Play for 500 hours.', 200, 500, 'h')
+        @('g5', 0xE8FD, 'Something for every mood', 'Play 5 different games for 10 minutes or more.', 40, 5), @('gset', 0xE713, 'Made to measure', 'Give a game its own setup in the Game Hub.', 20, 1)),
+    @('Your style', @('look', 0xE790, 'Make it yours', 'Change the look of Hype Tweaks.', 20, 1), @('desk', 0xE7F4, 'Always in view', 'Turn on the desktop widget.', 20, 1), @('macro', 0xE8B0, 'On autopilot', 'Record a macro.', 20, 1)
+        @('cross', 0xE81D, 'Dead center', 'Turn on the crosshair.', 10, 1), @('week', 0xE787, 'Seven in a row', 'Have Hype Tweaks open 7 days in a row.', 70, 7), @('all', 0xEB95, 'Completionist', 'Earn everything that is not hidden.', 200, 1)),
+    @('?', @('early', 0xE916, 'Jumped the gun', 'Click too early in the reaction test.', 20, 1), @('rain', 0xE950, 'There is no spoon', 'Let the Matrix rain fall behind your pages.', 20, 1), @('larp', 0xE8AC, 'Trust me, it is real', 'Rename a part in LARP Specs.', 20, 1)
+        @('night', 0xE708, 'Night owl', 'Use Hype Tweaks between 3 and 5 in the morning.', 20, 1), @('break', 0xE77B, 'Touch grass', 'Turn on the break reminder.', 20, 1)) |
+    ForEach-Object { $g = $_[0]; foreach ($a in @($_ | Select-Object -Skip 1)) { [pscustomobject]@{ Group = $g; Id = $a[0]; Icon = [string][char]$a[1]; Title = $a[2]; Desc = $a[3]; Xp = $a[4]; Goal = $a[5]; Unit = "$($a[6])" } } })
+$AchRanks = @(0, 'Rookie'), @(50, 'Tinkerer'), @(120, 'Tuner'), @(220, 'Optimizer'), @(350, 'Enthusiast'), @(520, 'Overclocker'), @(730, 'Veteran'), @(980, 'Elite'), @(1280, 'Master'), @(1600, 'Hype Legend')
+function Read-Ach {   # a damaged file falls back to the copy, then to nothing: most of it is earned again from the app's own data
+    $a = @{ Got = @{}; Freed = 0.0; Day = ''; Streak = 0; Best = 0; Seen = $false }
+    foreach ($f in $AchFile, "$AchFile.bak") {
+        if (-not (Test-Path -LiteralPath $f)) { continue }
+        try { $t = [IO.File]::ReadAllText($f) } catch { $script:AchQuiet = $true; return $a }   # there but locked: never write over it
+        $j = try { $t | ConvertFrom-Json } catch { $null }; if ($j.Got -isnot [Management.Automation.PSCustomObject]) { continue }
+        foreach ($p in $j.Got.PSObject.Properties) { $d = "$($p.Value)" -as [datetime]; if ($d) { $a.Got[$p.Name] = $d.ToString('yyyy-MM-dd', [cultureinfo]::InvariantCulture) } }
+        $a.Freed = [math]::Max(0.0, [double]("$($j.Freed)" -as [double])); $d = "$($j.Day)" -as [datetime]; if ($d) { $a.Day = $d.ToString('yyyy-MM-dd', [cultureinfo]::InvariantCulture) }
+        foreach ($k in 'Streak', 'Best') { $a[$k] = [math]::Max(0, [int]("$($j.$k)" -as [int])) }
+        $a.Seen = $true; break
+    }
+    $a
+}
+function Save-Ach {
+    if ($AchQuiet) { return }
+    try {
+        New-Item (Split-Path $AchFile) -ItemType Directory -Force | Out-Null
+        [IO.File]::WriteAllText("$AchFile.tmp", (ConvertTo-Json @{ Got = $Ach.Got; Freed = $Ach.Freed; Day = $Ach.Day; Streak = $Ach.Streak; Best = $Ach.Best }))
+        if (Test-Path -LiteralPath $AchFile) { [IO.File]::Replace("$AchFile.tmp", $AchFile, "$AchFile.bak") } else { [IO.File]::Move("$AchFile.tmp", $AchFile) }
+    } catch { Set-Status "Your achievements could not be saved: $($_.Exception.Message)" $true }
+}
+$Ach = Read-Ach
+function Step-AchDay([datetime]$Now) {   # $true on a new day
+    $d = $Now.ToString('yyyy-MM-dd', [cultureinfo]::InvariantCulture); if ($Ach.Day -eq $d) { return $false }
+    $Ach.Streak = if ($Ach.Day -eq $Now.AddDays(-1).ToString('yyyy-MM-dd', [cultureinfo]::InvariantCulture)) { $Ach.Streak + 1 } else { 1 }
+    $Ach.Day = $d; $Ach.Best = [math]::Max($Ach.Best, $Ach.Streak); $true
+}
+function Get-AchData {   # id -> where you are now; an entry is earned once this reaches its goal
+    $h = @(Read-History); $aim = @(Read-AimRuns); $react = @($aim | Where-Object Mode -eq 'Reaction'); $runs = @(try { Read-Bench } catch { }); $ba = Get-BeforeAfter @(Read-FpsRuns)
+    $on = @($Cards | Where-Object { $_.Sw.IsChecked }).Count; $hrs = [double]($Play.Values | Measure-Object Sec -Sum).Sum / 3600; $gb = $Ach.Freed / 1GB
+    $pts = @(foreach ($r in $runs) { [int](Get-BenchTotal $r) }); $up = 0
+    foreach ($r in @($runs | Select-Object -Skip 1)) { $k = @($BenchParts | Where-Object { $null -ne (Get-BenchPoints $runs[0] $_) -and $null -ne (Get-BenchPoints $r $_) } | ForEach-Object { $_.K }); if ($k -and (Get-BenchTotal $r $k) -ge 1.03 * (Get-BenchTotal $runs[0] $k)) { $up = 1 } }
+    $look = Get-Look $AppSettings
+    @{ first = [int][bool]@($h | Where-Object Action -eq 'Applied').Count; undo = [int][bool]@($h | Where-Object Action -eq 'Undone').Count; t25 = $on; t50 = $on; t100 = $on; prof = [int](Test-Path $ProfileFile); gb1 = $gb; gb10 = $gb; gb100 = $gb
+       drives = [int]$script:DrivesOk; saves = [int][bool]@($script:SaveRows | Where-Object { $_ -and @($_.Zips | Where-Object { $_ }).Count }).Count; bench = $runs.Count; better = $up; grade = ($pts | Measure-Object -Maximum).Maximum
+       proof = [int][bool]$ba.After; fast = [int][bool]@($react | Where-Object Ms -lt 200).Count; aim10 = $aim.Count; acc = [int][bool]@($aim | Where-Object { $_.Mode -eq 'Aim' -and $_.Miss -eq 0 }).Count; early = [int][bool]@($react | Where-Object Miss -gt 0).Count
+       h10 = $hrs; h100 = $hrs; h500 = $hrs; g5 = @($Play.Values | Where-Object { $_.Sec -ge 600 }).Count; gset = [int][bool]@($GameKeys | Where-Object { @($AppSettings[$_] | Where-Object { $_ }).Count }).Count
+       look = [int]((Get-LookCode $look) -ne (Get-LookCode (Get-Look $null))); rain = [int]($look.LookBg -eq 'Rain'); desk = [int][bool]$AppSettings.DeskOn; macro = [int][bool]@(Get-Macros).Count; cross = [int][bool]$AppSettings.CrossOn; week = $Ach.Best
+       larp = [int][bool]@((Get-SpecOrig).Keys).Count; night = [int]((Get-Date).Hour -in 3, 4 -and $Window.IsActive); break = [int]([int]$AppSettings.BreakMin -gt 0) }
+}
+function Get-AchXp { [int](@($AchList | Where-Object { $Ach.Got.ContainsKey($_.Id) }) | Measure-Object Xp -Sum).Sum }
+function Get-AchRank([int]$Xp) {
+    $i = 0; while ($i + 1 -lt $AchRanks.Count -and $Xp -ge $AchRanks[$i + 1][0]) { $i++ }; $n = if ($i + 1 -lt $AchRanks.Count) { $AchRanks[$i + 1] }
+    @{ Level = $i + 1; Name = $AchRanks[$i][1]; Next = $n; Pct = $(if ($n) { 100 * ($Xp - $AchRanks[$i][0]) / ($n[0] - $AchRanks[$i][0]) } else { 100 }) }
+}
+function Get-AchNote($New, [bool]$First, [int]$OldLevel) {   # title and text of the one popup, however many were earned at once
+    $r = Get-AchRank (Get-AchXp); $n = @($New).Count
+    if ($First) { return "You already earned $n achievements", "You are level $($r.Level), $($r.Name). You can turn these popups off on the Achievements page." }
+    $up = if ($r.Level -gt $OldLevel) { " You reached level $($r.Level), $($r.Name)." }; $xp = (@($New) | Measure-Object Xp -Sum).Sum
+    if ($n -eq 1) { "Achievement unlocked: $(@($New)[0].Title)", "$(@($New)[0].Desc) You get $xp XP.$up" } else { "$n achievements unlocked", "$((@($New) | Select-Object -First 4 | ForEach-Object { [HT.Live]::Of($_.Title) }) -join ', ')$(if ($n -gt 4) { " and $($n - 4) more" }). You get $xp XP.$up" }
+}
+function Test-Ach {   # once a minute and right after something that can earn one; not while a game runs
+    if ($script:GameNow) { return }
+    $first = -not $Ach.Seen; $save = (Step-AchDay (Get-Date)) -or $first; $was = Get-AchXp
+    if ($first -and -not $AchQuiet -and -not $script:SaveRows) {   # backups made before achievements existed; the list itself is only read on the Game Saves page
+        try { if ([IO.Directory]::Exists((Get-SaveRoot)) -and @([IO.Directory]::EnumerateFiles((Get-SaveRoot), '*.zip', 'AllDirectories') | Select-Object -First 1).Count) { $Ach.Got.saves = (Get-Date).ToString('yyyy-MM-dd', [cultureinfo]::InvariantCulture) } } catch { }
+    }
+    $script:AchNow = Get-AchData
+    $new = @($AchList | Where-Object { -not $Ach.Got.ContainsKey($_.Id) -and $_.Id -ne 'all' -and $script:AchNow[$_.Id] -ge $_.Goal }); foreach ($a in $new) { $Ach.Got[$a.Id] = (Get-Date).ToString('yyyy-MM-dd', [cultureinfo]::InvariantCulture) }
+    if (-not $Ach.Got.ContainsKey('all') -and -not @($AchList | Where-Object { $_.Group -ne '?' -and $_.Id -ne 'all' -and -not $Ach.Got.ContainsKey($_.Id) }).Count) { $Ach.Got.all = (Get-Date).ToString('yyyy-MM-dd', [cultureinfo]::InvariantCulture); $new += @($AchList | Where-Object Id -eq 'all') }
+    $Ach.Seen = $true; if ($save -or $new) { Save-Ach }; if (-not $new) { return }
+    if ($ui.PageAch.IsVisible) { Show-Ach -Drawn }
+    if ($AchQuiet -or $AppSettings.AchPop -eq $false -or -not $AppSettings.Alerts) { return }
+    if ($first) { $new = @($AchList | Where-Object { $Ach.Got.ContainsKey($_.Id) }) }
+    $t = Get-AchNote $new $first (Get-AchRank $was).Level; Add-Popup 'ach' $t[0] $t[1] 'NavAch' 'Show me' ([string][char]0xEB95)
+}
+function Add-AchFreed([double]$Bytes) { if ($Bytes -gt 0) { $Ach.Freed += $Bytes; Save-Ach; Test-Ach } }
+function Format-AchDate([string]$D) { ([datetime]$D).ToString('d MMM yyyy') }
+function New-AchTile($A) {
+    $got = $Ach.Got[$A.Id]; $hid = $A.Group -eq '?' -and -not $got; $now = [math]::Min([double]$A.Goal, [double]$script:AchNow[$A.Id]); $f = if ($A.Unit -eq 'GB') { '0.0' } else { '0' }
+    $foot = if ($got) { "Unlocked $(Format-AchDate $got)" } elseif (($A.Goal -gt 1 -or $A.Unit) -and -not $hid) { "$(([math]::Floor($now * 10) / 10).ToString($f)) / $($A.Goal) $($A.Unit)".Trim() } else { '' }
+    [HT.Theme]::Parse(@"
+<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Margin='0,0,10,10' Padding='14,12' CornerRadius='10' Background='#0F0F11' BorderBrush='$(if ($got) { '#A3001B' } else { '#1B1B1F' })' BorderThickness='1'>
+ <DockPanel><Border DockPanel.Dock='Left' VerticalAlignment='Top' Width='38' Height='38' CornerRadius='19' Margin='0,1,12,0' Background='$(if ($got) { '#2A1015' } else { '#1A1A1E' })'><TextBlock Text='$(if ($hid) { '?' } else { $A.Icon })' $(if (-not $hid) { "FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets'" }) FontSize='17' Foreground='$(if ($got) { '#FF4A62' } else { '#6A6A72' })' HorizontalAlignment='Center' VerticalAlignment='Center'/></Border>
+  <DockPanel LastChildFill='False'><Grid DockPanel.Dock='Top'><TextBlock Text='$(ConvertTo-XmlText $(if ($hid) { 'Hidden' } else { $A.Title }))' FontWeight='SemiBold' FontSize='13.5' Foreground='$(if ($got) { 'White' } else { '#B4B4BC' })' TextWrapping='Wrap' Margin='0,0,52,0'/><TextBlock Text='$($A.Xp) XP' FontSize='11.5' FontWeight='SemiBold' Foreground='$(if ($got) { '#FF4A62' } else { '#8E8E96' })' HorizontalAlignment='Right' Margin='0,1,0,0'/></Grid>
+   <TextBlock DockPanel.Dock='Top' Text='$(ConvertTo-XmlText $(if ($hid) { 'Keep exploring the app to find it.' } else { $A.Desc }))' FontSize='12' Foreground='#8E8E96' TextWrapping='Wrap' Margin='0,2,0,0'/>
+   $(if ($foot) { "<StackPanel DockPanel.Dock='Bottom' Margin='0,7,0,0'>$(if (-not $got) { $p = [math]::Floor(100 * $now / $A.Goal); "<Grid Height='4' Margin='0,0,0,4'><Grid.ColumnDefinitions><ColumnDefinition Width='$p*'/><ColumnDefinition Width='$(100 - $p)*'/></Grid.ColumnDefinitions><Border Grid.ColumnSpan='2' CornerRadius='2' Background='#232327'/><Border CornerRadius='2' Background='#FF2E4A'/></Grid>" })<TextBlock Text='$foot' FontSize='11.5' Foreground='#8E8E96'/></StackPanel>" })
+  </DockPanel></DockPanel></Border>
+"@)
+}
+function Show-Ach([switch]$Drawn) {
+    if (-not $Drawn) { Test-Ach }; if ($null -eq $script:AchNow) { $script:AchNow = Get-AchData }   # opened while a game runs
+    $xp = Get-AchXp; $r = Get-AchRank $xp; $got = @($AchList | Where-Object { $Ach.Got.ContainsKey($_.Id) }).Count
+    $ui.TxtAchLevel.Text = "$($r.Level)"; $ui.TxtAchRank.Text = $r.Name; $ui.TxtAchSum.Text = "Level $($r.Level)  $([char]0xB7)  $got of $($AchList.Count) unlocked  $([char]0xB7)  $xp XP"
+    $ui.BarAch.Value = $r.Pct; $ui.TxtAchNext.Text = if ($r.Next) { "$($r.Next[0] - $xp) XP to level $($r.Level + 1), $($r.Next[1])" } else { 'Highest level reached' }
+    $ui.SwAchPop.IsChecked = $AppSettings.AchPop -ne $false; $ui.AchList.Children.Clear()
+    foreach ($g in @($AchList | Group-Object Group)) {
+        [void]$ui.AchList.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = $(if ($g.Name -eq '?') { 'Hidden' } else { $g.Name }); Style = $Window.FindResource('H2') }))
+        $grid = New-Object Windows.Controls.Primitives.UniformGrid -Property @{ Columns = 3; Margin = '0,0,-10,0' }; foreach ($a in $g.Group) { [void]$grid.Children.Add((New-AchTile $a)) }; [void]$ui.AchList.Children.Add($grid)
+    }
+    if ($script:PcInfo) { Show-PcCard } elseif (-not $script:PcAsked) { $script:PcAsked = $true; Invoke-Bg $PcWork $null { param($out) $script:PcInfo = try { $out | ConvertFrom-Json } catch { }; if ($script:PcInfo) { Show-PcCard } else { $script:PcAsked = $false; Set-Status "Could not read your parts for the PC card: $out" $true } } }
+}
+$ui.SwAchPop.Add_Click({ Set-AppSetting 'AchPop' ([bool]$ui.SwAchPop.IsChecked); if ($AppSettings.AchPop -and -not $AppSettings.Alerts) { Set-Status 'Alerts are off in Settings, so no popups show up until you turn them on there.' } })
+
+# two more pictures for Discord, next to the report card
+function New-ShareCard([string]$Title, [string]$Body) {
+    $c = [HT.Theme]::Parse(@"
+<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='1200' Height='630' Background='#000000' TextElement.FontFamily='Segoe UI'><Grid>
+  <Border><Border.Background><RadialGradientBrush Center='1,0' GradientOrigin='1,0' RadiusX='0.9' RadiusY='1.2'><GradientStop Color='#40FF1F3D' Offset='0'/><GradientStop Color='#00FF1F3D' Offset='1'/></RadialGradientBrush></Border.Background></Border>
+  <DockPanel Margin='48,40,48,32'>
+   <Grid DockPanel.Dock='Top' Margin='0,0,0,22'><StackPanel Orientation='Horizontal'>$CardLogo<TextBlock Text='HYPE TWEAKS' FontSize='30' FontWeight='Black' Foreground='White' VerticalAlignment='Center' Margin='14,0,0,0'/><TextBlock Text='  $Title' FontSize='30' FontWeight='Black' Foreground='#FF4A62' VerticalAlignment='Center'/></StackPanel>
+    <TextBlock Text='$(ConvertTo-XmlText (Get-Date).ToString('MMMM d, yyyy'))' FontSize='16' Foreground='#8E8E96' HorizontalAlignment='Right' VerticalAlignment='Center'/></Grid>
+   $Body
+  </DockPanel></Grid></Border>
+"@)
+    [HT.Live]::Walk($c); $c
+}
+function New-AchCard {
+    $xp = Get-AchXp; $r = Get-AchRank $xp; $all = @($AchList | Where-Object { $Ach.Got.ContainsKey($_.Id) }); $top = @($all | Where-Object Group -ne '?' | Sort-Object Xp -Descending | Select-Object -First 10)
+    $tiles = -join @(foreach ($a in $top) { "<Border Background='#111113' BorderBrush='#26262B' BorderThickness='1' CornerRadius='10' Padding='16,0' Margin='6'><DockPanel VerticalAlignment='Center'><TextBlock DockPanel.Dock='Left' Text='$($a.Icon)' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='26' Foreground='#FF4A62' VerticalAlignment='Center' Margin='0,0,14,0'/><StackPanel><TextBlock Text='$(ConvertTo-XmlText $a.Title)' FontSize='18' FontWeight='SemiBold' Foreground='White' TextTrimming='CharacterEllipsis'/><TextBlock Text='$($a.Xp) XP' FontSize='14' Foreground='#9A9AA2'/></StackPanel></DockPanel></Border>" })
+    New-ShareCard 'ACHIEVEMENTS' @"
+<StackPanel DockPanel.Dock='Left' Width='320' VerticalAlignment='Center' Margin='0,0,30,20'>
+ <Border Width='170' Height='170' CornerRadius='85' Background='#2A1015' BorderBrush='#FF2E4A' BorderThickness='5'><StackPanel VerticalAlignment='Center'><TextBlock Text='LEVEL' FontSize='16' FontWeight='Bold' Foreground='#FF4A62' HorizontalAlignment='Center'/><TextBlock Text='$($r.Level)' FontSize='76' FontWeight='Black' Foreground='White' HorizontalAlignment='Center' Margin='0,-14,0,0'/></StackPanel></Border>
+ <TextBlock Text='$($r.Name)' FontSize='40' FontWeight='Black' Foreground='White' HorizontalAlignment='Center' Margin='0,18,0,0'/>
+ <TextBlock Text='$($all.Count) of $($AchList.Count) unlocked' FontSize='19' Foreground='#C9C9CF' HorizontalAlignment='Center' Margin='0,4,0,0'/><TextBlock Text='$xp XP' FontSize='19' Foreground='#9A9AA2' HorizontalAlignment='Center'/></StackPanel>
+$(if ($top) { "<UniformGrid Columns='2' VerticalAlignment='$(if ($top.Count -gt 6) { 'Stretch' } else { 'Center' })'>$($tiles -replace "Margin='6'", "Margin='6' MinHeight='74'")</UniformGrid>" } else { "<TextBlock Text='Just getting started' FontSize='28' Foreground='#9A9AA2' HorizontalAlignment='Center' VerticalAlignment='Center'/>" })
+"@
+}
+$PcWork = {   # only what the parts are; no serial numbers, no names of the PC or the user
+    $m = @(Get-CimInstance Win32_PhysicalMemory); $b = Get-CimInstance Win32_BaseBoard -Property Manufacturer, Product | Select-Object -First 1
+    $d = @(Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { "$($_.BusType)" -notin 'USB', 'SD', 'Virtual', 'File Backed Virtual' }); $v = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $size = { param($s) if ($s -ge 95e10) { '{0:0.#} TB' -f ($s / 1e12) } else { '{0:0} GB' -f ($s / 1e9) } }
+    $kind = @{ 24 = 'DDR3'; 26 = 'DDR4'; 30 = 'LPDDR4'; 34 = 'DDR5'; 35 = 'LPDDR5' }[[int]"0$(@($m)[0].SMBIOSMemoryType)"]; $mhz = ($m | Measure-Object ConfiguredClockSpeed -Minimum).Minimum
+    $board = "$($b.Manufacturer) $($b.Product)" -replace 'ASUSTeK COMPUTER INC\.?', 'ASUS' -replace 'Micro-Star International Co\.,? ?Ltd\.?', 'MSI' -replace ',?\s*(Technology )?(Co\.,?\s*Ltd\.?|Inc\.|Corporation)' -replace '\s*\(MS-\w+\)' -replace '^(\S+) \1\b', '$1'; if ($board -match 'O\.E\.M|Default string|System manufacturer') { $board = '' }
+    @{ Ram = (@("$([math]::Round(($m | Measure-Object Capacity -Sum).Sum / 1GB)) GB", $kind, $(if ($mhz) { "$mhz MT/s" })) | Where-Object { $_ }) -join ' '; Board = $board.Trim()
+       Disk = (@(foreach ($t in 'SSD', 'HDD') { $s = ($d | Where-Object { "$($_.MediaType)" -eq $t } | Measure-Object Size -Sum).Sum; if ($s) { "$(& $size $s) $t" } }) -join ' + ')
+       Win = "Windows $(if ([int]$v.CurrentBuildNumber -ge 22000) { 11 } else { 10 }) $($v.DisplayVersion)" } | ConvertTo-Json -Compress
+}
+function New-PcCard($P) {
+    $m = [HT.Native]::CurrentMode(); $r = Get-AchRank (Get-AchXp); $on = @($Cards | Where-Object { $_.Sw.IsChecked }).Count; $runs = @(try { Read-Bench } catch { }); $hrs = [double]($Play.Values | Measure-Object Sec -Sum).Sum
+    $row = { param($Icon, $Label, $Text) if ($Text) { "<DockPanel Margin='0,0,0,17'><TextBlock DockPanel.Dock='Left' Width='46' Text='$([char]$Icon)' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='26' Foreground='#FF4A62' VerticalAlignment='Center'/><StackPanel><TextBlock Text='$Label' FontSize='13' FontWeight='Bold' Foreground='#8E8E96'/><TextBlock Text='$(ConvertTo-XmlText $Text)' FontSize='22' FontWeight='SemiBold' Foreground='White' TextTrimming='CharacterEllipsis'/></StackPanel></DockPanel>" } }
+    $tile = { param($Label, $Big, $Small) "<Border Background='#111113' BorderBrush='#26262B' BorderThickness='1' CornerRadius='10' Padding='22,0' Margin='0,0,0,12'><DockPanel VerticalAlignment='Center'><TextBlock DockPanel.Dock='Right' Text='$(ConvertTo-XmlText $Big)' FontSize='40' FontWeight='Bold' Foreground='White' VerticalAlignment='Center'/><StackPanel VerticalAlignment='Center'><TextBlock Text='$Label' FontSize='14' FontWeight='Bold' Foreground='#FF4A62'/><TextBlock Text='$(ConvertTo-XmlText $Small)' FontSize='15' Foreground='#9A9AA2' TextWrapping='Wrap' Margin='0,0,10,0'/></StackPanel></DockPanel></Border>" }
+    $s = if ($runs) { Get-BenchTotal $runs[-1] }
+    New-ShareCard 'PC CARD' @"
+<UniformGrid DockPanel.Dock='Right' Columns='1' Width='400' Margin='36,0,0,-12'>
+ $(& $tile 'RANK' "$($r.Level)" $r.Name)$(& $tile 'OPTIMIZED' "$((Get-Score).Pct)%" "$on tweaks on")$(if ($s) { & $tile 'BENCHMARK' "$s $(Get-BenchGrade $s)" 'Hype Tweaks points' })$(if ($hrs -ge 3600) { & $tile 'GAMING' (Format-Play $hrs) "played in $($Play.Count) game$(if ($Play.Count -ne 1) { 's' })" })
+</UniformGrid>
+<StackPanel VerticalAlignment='Center'>$(& $row 0xE950 'PROCESSOR' $CpuName)$(& $row 0xE964 'GRAPHICS CARD' $GpuName)$(& $row 0xE8A9 'MEMORY' $P.Ram)$(& $row 0xE713 'MOTHERBOARD' $P.Board)$(& $row 0xEDA2 'STORAGE' $P.Disk)$(& $row 0xE7F4 'SCREEN' "$($m[0]) x $($m[1]) at $($m[2]) Hz")$(& $row 0xE770 'SYSTEM' $P.Win)</StackPanel>
+"@
+}
+function Show-PcCard { $ui.PcCardView.Child = New-PcCard $script:PcInfo; $ui.BtnPcCard.IsEnabled = $true }
+$ui.BtnAchShare.Add_Click({ Save-CardPicture (New-AchCard) 'Hype Tweaks achievements' })
+$ui.BtnPcCard.Add_Click({ Save-CardPicture (New-PcCard $script:PcInfo) 'Hype Tweaks PC card' })
+
+# ---------------------------------------------------------------- desktop widget: a small window behind the others with the readings the app already takes
+$DeskRowNames = [ordered]@{ Clock = 'Clock'; Cpu = 'CPU'; Gpu = 'GPU'; Ram = 'RAM'; Temp = 'Temps'; Ping = 'Ping'; Song = 'Spotify song' }; $DeskSizes = [ordered]@{ Small = 0.85; Medium = 1.0; Large = 1.3 }
+function Get-DeskRows { $r = @($DeskRowNames.Keys | Where-Object { @($AppSettings.DeskRows) -contains $_ }); if ($r) { $r } else { 'Clock', 'Cpu', 'Gpu', 'Ram', 'Temp', 'Song' } }
+function Get-DeskSee { $n = 25; if ("$($AppSettings.DeskSee)" -match '^\d{1,3}$') { $n = [int]"$($AppSettings.DeskSee)" }; [math]::Min(40, $n) }   # more, and the words are lost on a white wallpaper
+function Get-DeskSpot([double]$X, [double]$Y, [double]$W, [double]$H, $Areas) {   # fully inside the nearest screen; Areas: @(left, top, right, bottom)
+    $cx = $X + $W / 2; $cy = $Y + $H / 2
+    $a = @($Areas | Sort-Object { [math]::Pow([math]::Max(0, [math]::Max($_[0] - $cx, $cx - $_[2])), 2) + [math]::Pow([math]::Max(0, [math]::Max($_[1] - $cy, $cy - $_[3])), 2) })[0]
+    [math]::Max($a[0], [math]::Min($a[2] - $W, $X)); [math]::Max($a[1], [math]::Min($a[3] - $H, $Y))
+}
+function Set-DeskSpot {   # from the saved spot every time: when a missing monitor is back, so is the widget
+    $w = $script:Desk; if (-not $w -or $script:DeskDrag -or -not $w.ActualWidth) { return }
+    $k = [Windows.PresentationSource]::FromVisual($w).CompositionTarget.TransformFromDevice.M11
+    $areas = @(foreach ($s in [System.Windows.Forms.Screen]::AllScreens) { $q = $s.WorkingArea; , @(($q.Left * $k), ($q.Top * $k), ($q.Right * $k), ($q.Bottom * $k)) })
+    $p = if ("$($AppSettings.DeskPos)" -match '^(-?\d{1,6})\|(-?\d{1,6})$') { [double]$Matches[1], [double]$Matches[2] } else { $q = [Windows.SystemParameters]::WorkArea; ($q.Right - $w.ActualWidth - 24), ($q.Top + 24) }
+    $at = Get-DeskSpot $p[0] $p[1] $w.ActualWidth $w.ActualHeight $areas
+    if ([math]::Abs($w.Left - $at[0]) -gt 0.5) { $w.Left = $at[0] }; if ([math]::Abs($w.Top - $at[1]) -gt 0.5) { $w.Top = $at[1] }
+}
+function Start-Desk {
+    Stop-Desk; $k = "$($DeskSizes[$(if ($DeskSizes.Contains("$($AppSettings.DeskSize)")) { "$($AppSettings.DeskSize)" } else { 'Medium' })])"
+    $rows = -join @(foreach ($r in Get-DeskRows) {
+        switch ($r) {
+            'Clock' { "<StackPanel Margin='0,0,0,8'><TextBlock x:Name='VClock' FontSize='34' FontWeight='Bold' Foreground='White'/><TextBlock x:Name='SClock' FontSize='12.5' Foreground='#F2F2F4' Margin='1,-3,0,0'/></StackPanel>" }
+            { $_ -in 'Cpu', 'Gpu', 'Ram' } { "<StackPanel Margin='0,4'><Grid><TextBlock Text='$($DeskRowNames[$r])' FontSize='12.5' Foreground='#F2F2F4'/><TextBlock x:Name='V$r' FontSize='12.5' FontWeight='SemiBold' Foreground='White' HorizontalAlignment='Right'/></Grid><Grid Height='4' Margin='0,3,0,0'><Border Background='#2AFFFFFF'/><Rectangle x:Name='B$r' Fill='#FF2E4A' RenderTransformOrigin='0,0.5'><Rectangle.RenderTransform><ScaleTransform ScaleX='0'/></Rectangle.RenderTransform></Rectangle></Grid></StackPanel>" }
+            { $_ -in 'Temp', 'Ping' } { "<Grid Margin='0,4'><TextBlock Text='$($DeskRowNames[$r])' FontSize='12.5' Foreground='#F2F2F4'/><TextBlock x:Name='V$r' FontSize='12.5' FontWeight='SemiBold' Foreground='White' HorizontalAlignment='Right'/></Grid>" }
+            'Song' { "<StackPanel x:Name='PSong' Margin='0,8,0,2' Visibility='Collapsed'><TextBlock x:Name='VSong' FontSize='12.5' FontWeight='SemiBold' Foreground='White' TextTrimming='CharacterEllipsis'/><TextBlock x:Name='SSong' FontSize='12' Foreground='#F2F2F4' TextTrimming='CharacterEllipsis'/></StackPanel>" }
+        } })
+    $w = [HT.Theme]::Parse(@"
+<Window xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Title='Hype Tweaks widget' WindowStyle='None' AllowsTransparency='True' Background='Transparent' ShowInTaskbar='False' ShowActivated='False'
+  SizeToContent='WidthAndHeight' ResizeMode='NoResize' Left='-8000' Top='0' FontFamily='Segoe UI Variable Text, Segoe UI'><Grid><Grid.LayoutTransform><ScaleTransform ScaleX='$k' ScaleY='$k'/></Grid.LayoutTransform>
+ <Border x:Name='Back' CornerRadius='10' Background='#0F0F11' BorderBrush='#3A3A40' BorderThickness='1'/><StackPanel Width='190' Margin='18,14'>$rows</StackPanel></Grid></Window>
+"@)
+    $w.FindName('Back').Opacity = 1 - (Get-DeskSee) / 100   # the words stay solid
+    $w.Add_SourceInitialized({ $h = (New-Object Windows.Interop.WindowInteropHelper($this)).Handle; [HT.Native]::DeskStyle($h, [bool]$AppSettings.DeskLock); $script:DeskHwnd = $h })
+    $w.Add_SizeChanged({ Set-DeskSpot })
+    if (-not $AppSettings.DeskLock) {
+        $w.Cursor = 'SizeAll'
+        $w.Add_MouseLeftButtonDown({
+            $script:DeskDrag = $true; $x = $this.Left; $y = $this.Top; try { $this.DragMove() } catch { } finally { $script:DeskDrag = $false }
+            if ($this.Left -ne $x -or $this.Top -ne $y) { Set-AppSetting 'DeskPos' "$([int]$this.Left)|$([int]$this.Top)" }; Update-Desk })
+    }
+    $script:Desk = $w; $script:DeskText = @{}; $w.Show(); Update-Desk; $DeskTimer.Start()
+}
+function Stop-Desk { $DeskTimer.Stop(); if ($script:Desk) { $script:Desk.Close(); $script:Desk = $null } }
+function Set-DeskText([string]$Name, [string]$Text) { if ($script:DeskText[$Name] -cne $Text) { $script:DeskText[$Name] = $Text; $script:Desk.FindName($Name).Text = $Text } }   # only what changed is drawn again
+function Update-Desk {
+    $w = $script:Desk; if (-not $w) { return }
+    $s = [HT.Native]::ScreenState(); $hide = $s -eq 3 -or ($s -eq 2 -and $script:GameNow -and -not $script:GameNow.Pending)
+    if ($hide) { if ($w.IsVisible) { $w.Hide() }; return }; if (-not $w.IsVisible) { $w.Show() }
+    if (-not $script:DeskDrag) { [HT.Native]::KeepOnDesk($script:DeskHwnd); Set-DeskSpot }
+    foreach ($r in Get-DeskRows) {
+        switch ($r) {
+            'Clock' { $n = Get-Date; Set-DeskText 'VClock' $n.ToShortTimeString(); Set-DeskText 'SClock' $n.ToString('dddd, MMM d') }
+            { $_ -in 'Cpu', 'Gpu', 'Ram' } { $b = $ui["Bar$r"].Value; Set-DeskText "V$r" $ui["Txt$r"].Text; $t = $w.FindName("B$r").RenderTransform; $x = [math]::Round([math]::Max(0, [math]::Min(100, $b)) / 100, 2); if ($t.ScaleX -ne $x) { $t.ScaleX = $x } }
+            'Temp' { $t = @(if ($Sensors.CpuTemp) { "CPU {0:N0}$Deg" -f $Sensors.CpuTemp }; if ($Sensors.GpuTemp) { "GPU {0:N0}$Deg" -f $Sensors.GpuTemp }) -join '  '; Set-DeskText 'VTemp' $(if ($t) { $t } else { 'n/a' }) }
+            'Ping' { Set-DeskText 'VPing' $ui.TxtPing.Text }
+            'Song' {
+                if (-not $script:WSongAt -or ((Get-Date) - $script:WSongAt).TotalSeconds -ge 3) { $script:WSongAt = Get-Date; $script:WSong = Get-SpSong }   # shared with the dashboard widget
+                $a = "$script:WSong" -split ' - ', 2; $w.FindName('PSong').Visibility = if ($script:WSong) { 'Visible' } else { 'Collapsed' }
+                Set-DeskText 'VSong' $(if ($script:WSong) { "$([char]0x266A) $($a[0])" } else { '' }); Set-DeskText 'SSong' "$($a[1])"
+            }
+        }
+    }
+}
+$DeskTimer = New-Object Windows.Threading.DispatcherTimer; $DeskTimer.Interval = [TimeSpan]::FromMilliseconds(1500); $DeskTimer.Add_Tick({ Update-Desk })
+function Show-Desk {   # the settings on the Monitor page
+    $ui.SwDesk.IsChecked = [bool]$AppSettings.DeskOn; $ui.SwDeskLock.IsChecked = [bool]$AppSettings.DeskLock; $ui.SlDeskSee.Value = Get-DeskSee; $ui.TxtDeskSee.Text = "$(Get-DeskSee)%"
+    $f = if ($ui.DeskRowPills.IsKeyboardFocusWithin) { [Windows.Input.Keyboard]::FocusedElement.Tag }; $ui.DeskRowPills.Children.Clear(); $rows = @(Get-DeskRows)
+    foreach ($k in $DeskRowNames.Keys) {
+        $b = New-Pill $DeskRowNames[$k] ($k -in $rows) $k {
+            $k = $this.Tag; $now = @(Get-DeskRows); $new = @($DeskRowNames.Keys | Where-Object { ($_ -in $now) -ne ($_ -eq $k) }); if (-not $new) { Set-Status 'The widget needs at least one row.' $true; return }
+            Set-AppSetting 'DeskRows' $new; Show-Desk; if ($script:Desk) { Start-Desk } }
+        $b.Margin = '0,0,6,6'; [void]$ui.DeskRowPills.Children.Add($b); if ($k -eq $f) { [void]$b.Focus() }
+    }
+    Show-PillRow $ui.DeskSizes $DeskSizes.Keys $(if ($DeskSizes.Contains("$($AppSettings.DeskSize)")) { "$($AppSettings.DeskSize)" } else { 'Medium' }) { Set-AppSetting 'DeskSize' $this.Tag; Show-Desk; if ($script:Desk) { Start-Desk } }
+}
+$ui.SwDesk.Add_Click({ Set-AppSetting 'DeskOn' ([bool]$ui.SwDesk.IsChecked); if ($AppSettings.DeskOn) { Start-Desk; Set-Status 'The widget is on your desktop, behind your open windows. Drag it to where you want it.' } else { Stop-Desk; Set-Status 'Desktop widget off.' } })
+$ui.SwDeskLock.Add_Click({ Set-AppSetting 'DeskLock' ([bool]$ui.SwDeskLock.IsChecked); if ($script:Desk) { Start-Desk } })
+$ui.SlDeskSee.Add_ValueChanged({ $ui.TxtDeskSee.Text = "$([int]$ui.SlDeskSee.Value)%"; if ($script:Desk) { $script:Desk.FindName('Back').Opacity = 1 - $ui.SlDeskSee.Value / 100 } })
+foreach ($e in 'LostMouseCapture', 'KeyUp') { $ui.SlDeskSee."Add_$e"({ Set-AppSetting 'DeskSee' ([int]$ui.SlDeskSee.Value) }) }
+$Window.Add_ContentRendered({ Invoke-AfterIntro { if ($AppSettings.DeskOn -and -not $SelfTest -and -not $ScreenshotDir) { Start-Desk } } })
+$Window.Add_Closed({ Stop-Desk })
 
 # ---------------------------------------------------------------- self-test (no admin needed): .\Hype Tweaks.ps1 -SelfTest
 if ($SelfTest) {
@@ -16994,6 +19203,294 @@ if ($SelfTest) {
     if ($ui.CleanGrid.Children.Count -ne $CleanItems.Count) { throw 'cleaner tiles' }
     $Error.Clear(); Show-CleanResult ($co -join "`n") $true; if ($Error.Count -or $ui.TxtCleanTotal.Text -eq 'Click Analyze') { throw "cleaner total: $($Error[0])" }
     "cleaner: $(Format-Size $cj.Total) found ($(($CleanKeys | ForEach-Object { "$_ $(Format-Size $cj.Sizes.$_)" }) -join ', '))"
+    # stuck files: a file held by another program is kept, the program is named, and closing it deletes the folder; what matters is refused
+    $sd = Join-Path $env:TEMP 'hypetweaks-stuck-test'; [HT.Files]::Delete($sd); New-Item "$sd\in" -ItemType Directory -Force | Out-Null; Set-Content "$sd\free.txt" 'a'; Set-Content "$sd\in\held.txt" 'b'
+    $hold = Start-Process powershell.exe "-NoProfile -Command `"`$f = [IO.File]::Open('$sd\in\held.txt', 'Open', 'Read', 'None'); Set-Content '$sd-ready' 1; Start-Sleep 90`"" -WindowStyle Hidden -PassThru
+    try {
+        $end = (Get-Date).AddSeconds(20); while (-not (Test-Path "$sd-ready") -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 100 }
+        $sr = & $StuckWork (ConvertTo-Json @{ Paths = @($sd); Op = 'delete' }) | ConvertFrom-Json
+        if ($sr.Left -ne 3 -or -not $sr.CanClose -or "$($sr.Who)" -notmatch 'PowerShell' -or (Test-Path "$sd\free.txt") -or $hold.HasExited) { throw "stuck file: $(ConvertTo-Json $sr -Compress)" }
+        $sr = & $StuckWork (ConvertTo-Json @{ Paths = @($sd); Op = 'close' }) | ConvertFrom-Json
+        if ($sr.Left -or (Test-Path $sd) -or -not $hold.WaitForExit(2000)) { throw "stuck file, closed: $(ConvertTo-Json $sr -Compress)" }
+    } finally { if (-not $hold.HasExited) { $hold.Kill() }; Remove-Item "$sd-ready" -ErrorAction SilentlyContinue }
+    foreach ($p in $env:windir, "$env:windir\notepad.exe", $env:USERPROFILE, "$env:USERPROFILE\NTUSER.DAT", [Environment]::GetFolderPath('MyPictures'), "$env:SystemDrive\pagefile.sys", "$env:SystemDrive\", $DataDir, $PSCommandPath) { if ($p -and [HT.Files]::Kind($p) -and -not (Get-DeleteWhy $p)) { throw "stuck file: $p would be deleted" } }
+    if (Get-DeleteWhy (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'x\old game\a.dll')) { throw 'stuck file: a normal file is refused' }
+    foreach ($p in 'C:\Users\Bob', 'C:\Users\Bob\Documents', 'D:\Users\Bob\AppData\Local', 'C:\Users\Bob\.ssh', 'C:\Users\Default\NTUSER.DAT', 'C:\Program Files\Common Files', 'C:\Program Files\Windows Defender', 'C:\ProgramData\Package Cache', 'C:\PROGRA~1', 'C:\PROGRA~1\Common Files\x') { if (-not (Get-DeleteWhy $p)) { throw "stuck file: $p would be deleted" } }
+    foreach ($p in 'C:\Users\Bob\Downloads\old game', 'C:\Program Files\Old Game', 'D:\Games\x\a.dll', 'C:\Users\Bob\AppData\Local\OldApp') { if ($w = Get-DeleteWhy $p) { throw "stuck file: $p is refused, $w" } }
+    & { $script:asked = @(); function Show-Dialog($t, $x, $b) { $script:asked += $b -join '|'; 'Leave it' }; $script:StuckOp = 'delete'
+        Show-StuckResult '{"Left":1,"Who":["X"],"CanClose":true,"Err":"e"}'; Show-StuckResult '{"Left":1,"Who":["X"],"CanClose":false,"Err":"e"}'; Show-StuckResult '{"Left":0}' }
+    if (($script:asked -join ' ') -ne 'Close and delete|Delete at next restart|Leave it Delete at next restart|Leave it' -or $ui.TxtStuck.Text -ne 'Deleted.') { throw "stuck file questions: $script:asked" }
+    $co = Get-CleanOptions $false $CacheKeys; if (@($CleanKeys | Where-Object { $co[$_] }).Count -ne $CacheKeys.Count -or $co.Recycle -or $co.Temp) { throw 'clear cache takes more than caches' }
+    'stuck files and clear cache: ok'
+    # tips: complete data, stars, search and categories, the ones for this PC, tip of the day
+    & {
+        $sf0 = $SettingsFile; $SettingsFile = Join-Path $env:TEMP "ht-tips-$PID.json"; $keep = @{}; foreach ($k in 'TipStars', 'DashHidden', 'SpecOrig') { $keep[$k] = $AppSettings[$k]; $AppSettings.Remove($k) }
+        $click = { param($b) $b.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }; $seen = { @($TipCards.Values | Where-Object Visibility -eq 'Visible').Count }
+        try {
+            $lang = Read-Lang 'es'; if (@($Tips.Id | Select-Object -Unique).Count -ne $Tips.Count) { throw 'tip ids' }
+            foreach ($t in $Tips) { if (($t.Page -and -not $Pages[$t.Page]) -or -not $lang.ContainsKey($t.Title) -or -not $lang.ContainsKey($t.Text)) { throw "tip $($t.Id)" } }
+            Show-Tips; if ((& $seen) -ne $Tips.Count) { throw 'tips shown' }
+            $star = $TipCards['dns'].FindName('Slot').Content.Children[1]; & $click $star
+            $script:TipCat = 'Starred'; Update-TipFilter; if ((& $seen) -ne 1 -or @((Get-Content $SettingsFile -Raw | ConvertFrom-Json).TipStars)[0] -ne 'dns') { throw 'tip star' }
+            & $click $star; if ((& $seen) -ne 0 -or $ui.TxtTipNone.Visibility -ne 'Visible' -or @($AppSettings.TipStars).Count) { throw 'tip star off' }
+            & $click @($ui.TipCats.Children | Where-Object Tag -eq 'Sound')[0]; if ((& $seen) -ne @($Tips | Where-Object Cat -eq 'Sound').Count) { throw 'tip category' }
+            $script:TipCat = 'All'; $ui.TxtTipFind.Text = 'BLUETOOTH['; if ((& $seen) -ne 0) { throw 'tip search' }; $ui.TxtTipFind.Text = 'BLUETOOTH'; if ((& $seen) -lt 2) { throw 'tip search' }; $ui.TxtTipFind.Text = ''
+            # a PC with every problem, and one with none
+            $bad = '{"Mem":[{"Rated":3600,"Now":2133,"Type":26,"GB":8}],"Net":[{"Wired":true,"Wifi":false,"Mbps":100}],"Gpu":[{"Name":"Intel(R) UHD Graphics 770","On":true},{"Name":"NVIDIA GeForce RTX 4060","On":false}],"Drives":[{"Name":"X:","Free":3.7,"Size":500}],"Bat":1}' | ConvertFrom-Json
+            $mon = @([pscustomobject]@{ Name = "A&B 'x' <1>"; Hz = 59.94; MaxHz = 144 }, [pscustomobject]@{ Name = 'Fine'; Hz = 143.98; MaxHz = 144 })
+            $l = @(Get-PcTips $bad $mon $false); if ($l.Count -ne 7) { throw "pc tips: $($l.Title -join ' / ')" }
+            $lap = @(Get-PcTips $bad @() $true); if ($lap.Count -ne 5 -or $lap.Title -notcontains 'Your laptop runs without the charger') { throw "pc tips laptop: $($lap.Title -join ' / ')" }
+            $bad.Net = @([pscustomobject]@{ Wired = $false; Wifi = $true; Mbps = 866 }); $wf = @(Get-PcTips $bad @() $false); if ($wf.Title -notcontains 'You are on Wi-Fi') { throw 'pc tips wifi' }
+            [HT.Live]::Map.Clear(); foreach ($k in $lang.Keys) { [HT.Live]::Map[$k] = $lang[$k] }; [HT.Live]::Ready()
+            foreach ($t in $l + $lap + $wf) { foreach ($x in $t.Title, $t.Text) { if ([HT.Live]::Of($x) -eq $x) { throw "tip not translated: $x" } }; if ($t.Page -and -not $Pages[$t.Page]) { throw "tip page $($t.Page)" } }
+            [HT.Live]::Map.Clear(); [HT.Live]::Ready()
+            Show-PcTips $l; if ($ui.PcTipList.Children.Count -ne 7 -or $ui.PcTipBox.Visibility -ne 'Visible') { throw 'pc tips shown' }
+            $good = '{"Mem":[{"Rated":6000,"Now":6000,"Type":34,"GB":16},{"Rated":6000,"Now":5990,"Type":34,"GB":16}],"Net":[{"Wired":true,"Wifi":false,"Mbps":1000},{"Wired":false,"Wifi":true,"Mbps":866}],"Gpu":[{"Name":"AMD Radeon(TM) Graphics","On":true},{"Name":"AMD Radeon RX 7800 XT","On":true}],"Drives":[{"Name":"C:","Free":300,"Size":4000}],"Bat":0}' | ConvertFrom-Json
+            $l = @(Get-PcTips $good @($mon[1]) $false); if ($l) { throw "pc tips on a good PC: $($l.Title -join ' / ')" }; Show-PcTips $l; if ($ui.PcTipBox.Visibility -ne 'Collapsed') { throw 'empty pc tips' }
+            if (@(Get-PcTips ('{"Mem":[],"Net":[],"Gpu":[],"Drives":[],"Bat":0}' | ConvertFrom-Json) @() $false)) { throw 'pc tips without facts' }
+            $sw = [Diagnostics.Stopwatch]::StartNew(); $real = & $PcTipWork | ConvertFrom-Json; $sw.Stop(); if (-not @($real.Drives).Count) { throw 'pc facts' }; $sm = [Diagnostics.Stopwatch]::StartNew(); $mi = @(Get-MonitorInfo); $sm.Stop()
+            # every tip once per round, steady for a whole day
+            $d = [datetime]'2026-12-23 08:00'; if (@(0..($Tips.Count - 1) | ForEach-Object { (Get-TipDay $d $_).Id } | Select-Object -Unique).Count -ne $Tips.Count -or (Get-TipDay $d 0).Id -ne (Get-TipDay $d.AddHours(15) 0).Id -or (Get-TipDay $d 1).Id -ne (Get-TipDay $d.AddDays(1) 0).Id -or -not (Get-TipDay ([datetime]'2020-01-01') 0)) { throw 'tip of the day' }
+            $was = $ui.TxtTipDay.Text; & $click $ui.BtnTipNext; if (-not $was -or $ui.TxtTipDay.Text -eq $was) { throw 'next tip' }
+            & $click $ui.BtnTipHide; if ($ui.DashTip.Visibility -ne 'Collapsed' -or @($AppSettings.DashHidden) -notcontains 'DashTip' -or @($AppSettings.DashHidden).Count -ne 1) { throw 'hide the tip' }
+            & $click $ui.BtnTipAll; if (-not $ui.NavTips.IsChecked -or $ui.PageTips.Visibility -ne 'Visible') { throw 'all tips' }
+            "tips: ok, $($Tips.Count) tips; this PC: $(@(Get-PcTips $real $mi).Title -join ' / ') (facts $($sw.ElapsedMilliseconds) ms, monitors $($sm.ElapsedMilliseconds) ms)"
+        } finally {
+            [HT.Live]::Map.Clear(); [HT.Live]::Ready(); foreach ($k in $keep.Keys) { $AppSettings[$k] = $keep[$k] }; foreach ($s in $ui.DashChecks.Children) { $s.Children[0].IsChecked = @($AppSettings.DashHidden) -notcontains $s.Children[0].Tag }; Set-DashLayout
+            Remove-Item $SettingsFile -ErrorAction SilentlyContinue; $SettingsFile = $sf0; $ui.NavDash.IsChecked = $true
+        }
+    }
+    # achievements: XP and levels, a damaged file, days in a row, one popup however many were earned, nothing during a game
+    & {
+        $AchFile = Join-Path $env:TEMP "ht-ach-$PID.json"; $AchQuiet = $false; $sw = [Diagnostics.Stopwatch]::new()
+        try {
+            if (@($AchList | Group-Object Id | Where-Object Count -gt 1).Count -or $AchList.Count -lt 30 -or @($AchList | Where-Object { -not $_.Title -or -not $_.Desc -or $_.Xp -le 0 -or $_.Goal -le 0 }).Count) { throw 'achievement list' }
+            $sum = ($AchList | Measure-Object Xp -Sum).Sum; if ($sum -lt $AchRanks[-1][0]) { throw "the top rank needs $($AchRanks[-1][0]) XP, there are $sum" }
+            foreach ($c in @(0, 1), @(49, 1), @(50, 2), @(1599, 9), @(99999, 10)) { if ((Get-AchRank $c[0]).Level -ne $c[1]) { throw "level at $($c[0]) XP" } }
+            $Ach = Read-Ach; if ($Ach.Seen) { throw 'achievements: seen without a file' }
+            foreach ($d in @('2026-01-30', 1), @('2026-01-31', 2), @('2026-02-01', 3), @('2026-02-01', 3), @('2026-02-03', 1)) { [void](Step-AchDay ([datetime]$d[0])); if ($Ach.Streak -ne $d[1]) { throw "days in a row at $($d[0]): $($Ach.Streak)" } }
+            $Ach.Got.first = '2026-01-30'; $Ach.Freed = 5GB; Save-Ach; $Ach.Got.t25 = '2026-02-03'; Save-Ach
+            $r = Read-Ach; if ($r.Got.Count -ne 2 -or $r.Freed -ne 5GB -or $r.Best -ne 3 -or $r.Day -ne '2026-02-03' -or -not $r.Seen) { throw "achievements file: $(ConvertTo-Json $r)" }
+            [IO.File]::WriteAllText($AchFile, '{"Got":{"fir'); if ((Read-Ach).Got.Count -ne 1) { throw 'achievements: the copy is not used' }
+            Remove-Item "$AchFile.bak"; foreach ($x in '', 'junk', '[]', '5', '{"Got":7}', '{"Got":{"first":"x"},"Freed":"a","Day":{},"Streak":"-3","Best":null}') { [IO.File]::WriteAllText($AchFile, $x); $r = Read-Ach; if ($r.Got.Count -or $r.Freed -or $r.Streak -or $r.Day) { throw "damaged achievements: $x" } }
+            Remove-Item $AchFile
+            $script:pops = @(); function Add-Popup($Key, $Title, $Text) { $script:pops += "$Title|$Text" }
+            $dat = @{}; foreach ($a in $AchList) { $dat[$a.Id] = 0 }; function Get-AchData { $dat }; $o = $AppSettings.Alerts, $AppSettings.AchPop, $script:GameNow, $script:SaveRows; $AppSettings.Alerts = $true; $AppSettings.AchPop = $null; $script:SaveRows = @(1)
+            $Ach = Read-Ach; foreach ($k in 'first', 't25', 'gb1', 'h10') { $dat[$k] = 1000 }; Test-Ach; Test-Ach
+            if ($script:pops.Count -ne 1 -or $script:pops[0] -notlike 'You already earned 4 achievements|You are level 2, Tinkerer.*') { throw "achievements, first time: $($script:pops -join ' / ')" }
+            $script:GameNow = @{ Name = 'x' }; $dat.bench = 1; Test-Ach; if ($script:pops.Count -ne 1 -or $Ach.Got.bench) { throw 'achievement popup in a game' }
+            $script:GameNow = $null; Test-Ach; if ($script:pops[1] -ne 'Achievement unlocked: On the grid|Run your first benchmark. You get 20 XP. You reached level 3, Tuner.') { throw "achievement popup: $($script:pops[1])" }
+            $AppSettings.AchPop = $false; $dat.better = 1; Test-Ach; if ($script:pops.Count -ne 2 -or -not $Ach.Got.better) { throw 'achievement popups cannot be turned off' }
+            $AppSettings.AchPop = $true; foreach ($a in $AchList) { if ($a.Group -ne '?' -and $a.Id -ne 'all') { $dat[$a.Id] = 1000 } }; Test-Ach; if (-not $Ach.Got.all -or $script:pops.Count -ne 3 -or $script:pops[2] -notlike '* achievements unlocked|*and * more*') { throw "all achievements: $($script:pops[2])" }
+            $AppSettings.Alerts = $o[0]; $AppSettings.AchPop = $o[1]; $script:GameNow = $o[2]; $script:SaveRows = $o[3]
+            Remove-Item function:Get-AchData; $sw.Start(); $script:AchNow = Get-AchData; $ms = $sw.ElapsedMilliseconds; if (@($AchList | Where-Object { -not $script:AchNow.ContainsKey($_.Id) -and $_.Id -ne 'all' }).Count) { throw 'achievement without a counter' }
+            foreach ($a in $AchList) { [void](New-AchTile $a) }; $Ach = @{ Got = @{} }; foreach ($a in $AchList) { [void](New-AchTile $a) }
+            $p = & $PcWork | ConvertFrom-Json; foreach ($c in (New-PcCard $p), (New-AchCard)) { $c.Measure([Windows.Size]::new(1200, 630)); $c.Arrange([Windows.Rect]::new(0, 0, 1200, 630)); if ($c.ActualWidth -ne 1200) { throw 'share card' } }
+            $all = "$($p | ConvertTo-Json)"; $sn = @(Get-CimInstance Win32_BaseBoard; Get-CimInstance Win32_BIOS; Get-CimInstance Win32_PhysicalMemory) | ForEach-Object { "$($_.SerialNumber)".Trim() }
+            foreach ($x in @($env:COMPUTERNAME, $env:USERNAME) + $sn) { if ("$x".Length -gt 4 -and $all -match [regex]::Escape($x)) { throw "private data on the PC card: $x" } }
+            "achievements: ok ($($AchList.Count), $sum XP, counted in $ms ms)"
+        } finally { Remove-Item "$AchFile*" -ErrorAction SilentlyContinue }
+    }
+    # desktop widget: always on a screen, behind the other windows, never takes the focus
+    & {
+        $two = @(0, 0, 1920, 1040), @(1920, 0, 3840, 1080)
+        foreach ($c in @(100, 50, 100, 50), @(3000, 20, 3000, 20), @(-500, -500, 0, 0), @(5000, 3000, 3640, 980), @(1850, 500, 1920, 500)) { $s = Get-DeskSpot $c[0] $c[1] 200 100 $two; if ($s[0] -ne $c[2] -or $s[1] -ne $c[3]) { throw "widget at $($c[0]),$($c[1]) goes to $($s -join ',')" } }
+        $s = Get-DeskSpot 3000 20 200 100 (, @(0, 0, 1920, 1040)); if ($s[0] -ne 1720 -or $s[1] -ne 20) { throw 'widget on a missing monitor' }
+        $keep = @{}; foreach ($k in 'DeskRows', 'DeskPos', 'DeskLock', 'DeskSee', 'DeskSize') { $keep[$k] = $AppSettings[$k]; $AppSettings[$k] = $null }
+        try {
+            $AppSettings.DeskRows = @('Ram', 'junk'); if ((Get-DeskRows) -ne 'Ram') { throw 'widget rows' }; $AppSettings.DeskRows = @($DeskRowNames.Keys); $AppSettings.DeskSee = 'x'; if ((Get-DeskSee) -ne 25) { throw 'widget see-through' }
+            $AppSettings.DeskPos = '99999|99999'; $AppSettings.DeskSize = 'junk'; $front = [HT.Native]::ForegroundPid()
+            Start-Desk; $script:Desk.Opacity = 0; $script:Desk.UpdateLayout(); Set-DeskSpot; Update-Desk
+            $w = $script:Desk; $a = [System.Windows.Forms.SystemInformation]::VirtualScreen; if ($w.Left -gt $a.Right -or $w.Top -gt $a.Bottom -or -not $w.IsVisible) { throw "widget off the screen: $($w.Left),$($w.Top)" }
+            if ($w.IsActive -or ($front -ne $PID -and [HT.Native]::ForegroundPid() -eq $PID) -or -not $w.FindName('VClock').Text -or [HT.Native]::DeskCovers($script:DeskHwnd)) { throw 'widget takes the focus, is empty or is under the wallpaper' }
+            $t = [Diagnostics.Stopwatch]::StartNew(); foreach ($i in 1..20) { Update-Desk }; $ms = $t.ElapsedMilliseconds / 20
+            $AppSettings.DeskLock = $true; Start-Desk; $script:Desk.Opacity = 0; Stop-Desk; if ($script:Desk -or $DeskTimer.IsEnabled) { throw 'widget still there' }
+            "desktop widget: ok ($ms ms per update)"
+        } finally { Stop-Desk; foreach ($k in $keep.Keys) { $AppSettings[$k] = $keep[$k] } }
+    }
+    # score: 100% when every recommended tweak that fits is on, whatever else is off
+    & {
+        $was = @($Cards | ForEach-Object { [bool]$_.Sw.IsChecked }); function Save-TweaksOn { }
+        try {
+            foreach ($c in $Cards) { $c.Sw.IsChecked = $false }; if ((Get-Score).Pct -ne 0) { throw 'score with nothing on' }
+            foreach ($c in $Cards) { $c.Sw.IsChecked = [bool]$c.T.Rec }; $a = Get-Score; Update-Score; if ($a.Pct -ne 100 -or $a.Left -or $a.On -ge $Cards.Count -or $ui.TxtScore.Text -ne '100%') { throw "score with all recommended: $($a.Pct)" }
+            @($Cards | Where-Object { $_.T.Rec -and (Test-Applicable $_.T) })[0].Sw.IsChecked = $false; $a = Get-Score; if ($a.Pct -ge 100 -or $a.Left -ne 1) { throw "score with one left: $($a.Pct)" }
+        } finally { for ($i = 0; $i -lt $was.Count; $i++) { $Cards[$i].Sw.IsChecked = $was[$i] }; Update-Score }
+    }
+    $sw = [Diagnostics.Stopwatch]::StartNew(); [void](Get-Score); "score: ok, $($ui.TxtScore.Text), $($ui.TxtScoreSub.Text) ($($sw.ElapsedMilliseconds) ms)"
+    # new game pages: a real-looking piece of each file, one choice written; everything else in the file stays the same
+    foreach ($fx in @(
+        @('Counter-Strike 2', 'Anti-aliasing', 'CMAA2', "`"video.cfg`"`r`n{`r`n`t`"Version`"`t`t`"16`"`r`n`t`"setting.msaa_samples`"`t`t`"4`"`r`n`t`"setting.r_csgo_cmaa_enable`"`t`t`"0`"`r`n`t`"setting.mat_vsync`"`t`t`"0`"`r`n}", "`"video.cfg`"`r`n{`r`n`t`"Version`"`t`t`"16`"`r`n`t`"setting.msaa_samples`"`t`t`"0`"`r`n`t`"setting.r_csgo_cmaa_enable`"`t`t`"1`"`r`n`t`"setting.mat_vsync`"`t`t`"0`"`r`n}"),
+        @('Valorant', 'Display mode', 'Fullscreen', "[/Script/ShooterGame.ShooterGameUserSettings]`r`nFullscreenMode=1`r`nbUseVSync=False`r`nLastConfirmedFullscreenMode=1`r`nPreferredFullscreenMode=1`r`nFrameRateLimit=0.000000", "[/Script/ShooterGame.ShooterGameUserSettings]`r`nFullscreenMode=0`r`nbUseVSync=False`r`nLastConfirmedFullscreenMode=0`r`nPreferredFullscreenMode=0`r`nFrameRateLimit=0.000000"),
+        @('Apex Legends', 'Texture filtering', '4x', "`"VideoConfig`"`n{`n`t`"setting.mat_forceaniso`"`t`t`"1`"`n`t`"setting.mat_mip_linear`"`t`t`"0`"`n`t`"setting.r_lod_switch_scale`"`t`t`"0.600000`"`n}", "`"VideoConfig`"`n{`n`t`"setting.mat_forceaniso`"`t`t`"4`"`n`t`"setting.mat_mip_linear`"`t`t`"1`"`n`t`"setting.r_lod_switch_scale`"`t`t`"0.600000`"`n}"),
+        @('Rocket League', 'Bloom', 'Off', "[SystemSettings]`r`nMotionBlur=True`r`nBloom=True`r`n`r`n[SystemSettingsEditor]`r`nBloom=True", "[SystemSettings]`r`nMotionBlur=True`r`nBloom=False`r`n`r`n[SystemSettingsEditor]`r`nBloom=True"),
+        @('Minecraft (Java)', 'Clouds', 'Fast', "version:5141`ngraphicsPreset:`"fabulous`"`nrenderClouds:`"true`"`ncloudRange:128`nkey_key.attack:key.mouse.left", "version:5141`ngraphicsPreset:`"custom`"`nrenderClouds:`"fast`"`ncloudRange:128`nkey_key.attack:key.mouse.left"))) {
+        $c = (Get-GameCfg $fx[0]).Clone(); $row = @($GameTune[$fx[0]].Groups.Values | ForEach-Object { $_ } | Where-Object { $_.T -eq $fx[1] })[0]; $c.Set = Get-TuneSet $row $row.C[$fx[2]]
+        $gf = Join-Path $env:TEMP "ht-game-$PID.txt"; $c.Files = [scriptblock]::Create("'$gf'"); $c.Proc = 'zzz-no-such-game'
+        try {
+            [IO.File]::WriteAllText($gf, $fx[3]); [void](Invoke-GameCfg $c); $now = [IO.File]::ReadAllText($gf); if ($now -cne $fx[4]) { throw "new game page $($fx[0]): $now" }
+            if (@($row.C.Keys | Where-Object { Test-TuneOn $now $c.Fmt $row $row.C[$_] }) -join ',' -ne $fx[2]) { throw "new game page $($fx[0]): wrong choice marked" }
+            [void](Undo-GameCfg $c); if ([IO.File]::ReadAllText($gf) -cne $fx[3]) { throw "new game page $($fx[0]): restore" }
+            $c.Proc = (Get-Process -Id $PID).ProcessName; $no = $false; try { [void](Invoke-GameCfg $c) } catch { $no = $true }; if (-not $no -or [IO.File]::ReadAllText($gf) -cne $fx[3]) { throw "new game page $($fx[0]): changed while running" }
+        } finally { Remove-Item $gf, "$gf.hypebak" -Force -ErrorAction SilentlyContinue }
+    }
+    # DirectX options in one string: each undo takes back only its own, in any order, also with a backup from before New-DxTweak
+    $k0 = $GpuPrefKey; $GpuPrefKey = "HKCU:\Software\HypeTweaksTest-dx$PID"
+    try {
+        $dx = { "$((Get-RegValue $GpuPrefKey 'DirectXUserGlobalSettings').Value)" }; $w = $Tweaks | Where-Object Id -eq 'windowedopt'; $r = $Tweaks | Where-Object Id -eq 'vrrwin'
+        $pw = & $w.Apply $w; $pr = & $r.Apply $r; if (-not (& $w.Check $w) -or -not (& $r.Check $r)) { throw "directx apply: $(& $dx)" }
+        & $w.Revert $pw $w; if ((& $dx) -ne 'VRROptimizeEnable=1;') { throw "directx undo 1: $(& $dx)" }; & $r.Revert $pr $r; if (Get-RegValue $GpuPrefKey 'DirectXUserGlobalSettings') { throw "directx undo 2: $(& $dx)" }
+        Set-RegValue $GpuPrefKey 'DirectXUserGlobalSettings' 'AutoHDREnable=1;SwapEffectUpgradeEnable=1;VRROptimizeEnable=1;' 'String'; & $w.Revert 'AutoHDREnable=1;SwapEffectUpgradeEnable=0;' $w
+        if ((& $dx) -ne 'AutoHDREnable=1;VRROptimizeEnable=1;SwapEffectUpgradeEnable=0;') { throw "directx old backup: $(& $dx)" }
+    } finally { Remove-Item $GpuPrefKey -Recurse -Force -ErrorAction SilentlyContinue; $GpuPrefKey = $k0 }
+    # catalogue: no id twice, no registry value in two tweaks; a too old Windows is refused before anything changes, and one-click sets leave such tweaks out
+    $dup = @($Tweaks | Group-Object { $_.Id } | Where-Object Count -gt 1) + @($Tweaks | ForEach-Object { foreach ($x in $_.Regs) { [pscustomobject]@{ K = "$($x.Path)|$($x.Name)" } } } | Group-Object K | Where-Object Count -gt 1); if ($dup) { throw "tweak twice: $($dup.Name -join ', ')" }
+    $old = @{ Id = 'st-old'; Title = 'x'; Min = 99999; Regs = @((Reg "HKCU:\Software\HypeTweaksTest-min$PID" 'x' 1)) }; $no = $false; try { Invoke-Tweak $old } catch { $no = $true }
+    if (-not $no -or (Test-Applicable $old) -or (Test-Path $old.Regs[0].Path) -or @($Tweaks | Where-Object { $_.Min -and $_.Rec })) { throw 'tweak for a newer Windows' }
+    "more tweaks: ok"
+    # design review: Undo only beside a tweak that is on, a search without hits, the power limit callback, Enter in warnings, busy bars
+    $uc = @{ T = @{ Id = 'stu'; Title = 'stu'; Regs = @((Reg 'HKCU:\Software\HypeTweaksTest-none' 'A' 1)) }; Sw = (New-Object Windows.Controls.Primitives.ToggleButton); Strip = (New-Object Windows.Controls.Border); Undo = (New-Object Windows.Controls.Button) }
+    & { foreach ($x in @($true, $true, 'Visible'), @($false, $true, 'Collapsed'), @($true, $false, 'Collapsed')) { $isOn = $x[0]; function Test-Tweak { $isOn }; Update-Card $uc $(if ($x[1]) { @{ stu = 1 } } else { @{} }); if ("$($uc.Undo.Visibility)" -ne $x[2]) { throw "undo button: on=$($x[0]) backup=$($x[1]) $($uc.Undo.Visibility)" } } }
+    Update-Search 'zzqqxx'; if ($ui.SearchList.Children.Count -ne 1 -or $ui.TxtSearchCount.Text -ne 'Found 0 tweaks for "zzqqxx"') { throw "empty search: $($ui.SearchList.Children.Count) $($ui.TxtSearchCount.Text)" }
+    Update-Search 'timer'; if ($ui.SearchList.Children.Count -lt 2) { throw 'search hits' }; Update-Search ''
+    $wait = { param($Until, $Ms) $script:TestStop = (Get-Date).AddMilliseconds($Ms); $script:TestUntil = $Until; $script:TestFrame = New-Object Windows.Threading.DispatcherFrame
+        $tt = New-Object Windows.Threading.DispatcherTimer; $tt.Interval = [TimeSpan]::FromMilliseconds(40); $tt.Add_Tick({ if ((& $script:TestUntil) -or (Get-Date) -gt $script:TestStop) { $this.Stop(); $script:TestFrame.Continue = $false } }); $tt.Start(); [Windows.Threading.Dispatcher]::PushFrame($script:TestFrame) }
+    $smi = Join-Path $env:TEMP 'hypetweaks-smi-test.cmd'; '@exit /b 0' | Set-Content $smi -Encoding ASCII; $old = @($NvSmi, $script:OcPl, ${function:Show-Oc}, ${function:Add-History}); $script:PlSeen = $null
+    try { $NvSmi = $smi; $script:OcPl = @(200, 100, 300); function Show-Oc { }; function Add-History($Id, $Title) { $script:PlSeen = $Title }; Set-GpuPowerLimit 150; & $wait { $script:PlSeen } 8000 }
+    finally { $NvSmi = $old[0]; $script:OcPl = $old[1]; ${function:Show-Oc} = $old[2]; ${function:Add-History} = $old[3]; Remove-Item $smi -ErrorAction SilentlyContinue }
+    if ($script:PlSeen -ne 'GPU power limit 150 W' -or $ui.TxtStatus.Text -notmatch 'set to 150 W') { throw "power limit text: $($script:PlSeen) / $($ui.TxtStatus.Text)" }
+    $script:TestWin = New-Object Windows.Window -Property @{ Left = -5000; Top = 0; Width = 600; Height = 500; WindowStartupLocation = 'Manual'; ShowInTaskbar = $false; ShowActivated = $false; Tag = $true }
+    $bar = New-Object Windows.Controls.ProgressBar -Property @{ Style = $Window.FindResource('Bar'); IsIndeterminate = $true }; $script:TestWin.Content = $bar; $script:TestWin.Show()
+    try {
+        $script:TestInd = $bar.Template.FindName('PART_Indicator', $bar); & $wait { $script:TestInd.Opacity -lt 0.9 } 3000; if ($script:TestInd.Opacity -ge 0.9) { throw 'busy bar does not pulse' }
+        foreach ($off in { $script:TestRest = 0.45; $script:TestWin.Tag = $false }, { $script:TestRest = 1; $script:TestWin.Tag = $true; & $wait { $script:TestInd.Opacity -gt 0.9 } 2000; $bar.Visibility = 'Collapsed' }, { $bar.Visibility = 'Visible'; $bar.IsIndeterminate = $false }) { & $off; & $wait { $script:TestInd.Opacity -eq $script:TestRest } 1000; & $wait { $script:TestInd.Opacity -ne $script:TestRest } 400; if ($script:TestInd.Opacity -ne $script:TestRest) { throw "busy bar keeps moving: $off" } }
+        # how: Enter on the focused button, or on the window when nothing has the focus
+        $ask = { param($Kind, $Buttons, $How) $script:TestHow = $How; $dt = New-Object Windows.Threading.DispatcherTimer; $dt.Interval = [TimeSpan]::FromMilliseconds(60)
+            $dt.Add_Tick({ if (-not $script:TestWin.OwnedWindows.Count) { return }; $dw = $script:TestWin.OwnedWindows[0]; $to = [Windows.Input.FocusManager]::GetFocusedElement($dw); if (-not $dw.IsLoaded -or -not $to) { return }; $this.Stop(); if ($script:TestHow -eq 'window') { $to = $dw }
+                $ke = New-Object Windows.Input.KeyEventArgs ([Windows.Input.Keyboard]::PrimaryDevice), ([Windows.PresentationSource]::FromVisual($dw)), 0, 'Return'; $ke.RoutedEvent = [Windows.Input.Keyboard]::KeyDownEvent; $to.RaiseEvent($ke) }); $dt.Start()
+            $Window = $script:TestWin; Show-Dialog 'Test' 'Test' $Buttons $Kind }
+        foreach ($how in 'button', 'window') {
+            $got = @((& $ask 'warn' @('End', 'Cancel') $how), (& $ask 'danger' @('Delete', 'Cancel') $how), (& $ask 'question' @('Optimize', 'Cancel') $how), (& $ask 'warn' @('OK') $how)) -join ','
+            if ($got -ne 'Cancel,Cancel,Optimize,OK') { throw "Enter in dialogs ($how): $got" }
+        }
+    } finally { $script:TestWin.Close() }
+    & { $script:asked = @(); function Show-Dialog($t, $x, $b) { $script:asked += $b -join '|'; 'Cancel' }; function Read-Backup { @{ $Tweaks[0].Id = 1 } }; function Undo-Tweak { throw 'reverted after Cancel' }
+        $ui.BtnRevertAll.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
+        function Stop-Process { throw 'ended after Cancel' }; Stop-Tasks 'HypeTweaksNone' 999999
+        if ($script:asked -join ',' -ne 'Revert|Cancel,End|Cancel') { throw "dialog buttons: $($script:asked -join ',')" } }
+    'design review: ok'
+    # duplicate finder: only real copies are listed; one always stays; what changed after the scan stays; everything deleted is in the Recycle Bin
+    $fd = Join-Path $env:TEMP 'hypetweaks-files-test'; [HT.Files]::Delete($fd); New-Item "$fd\a", "$fd\b", "$fd\e\e1\e2", "$fd\e\e3", "$fd\f\g", "$fd\node_modules\z" -ItemType Directory -Force | Out-Null; $bin = @()
+    try {
+        $rnd = New-Object Random 5; $big = New-Object byte[] 300000; $rnd.NextBytes($big); $big2 = $big.Clone(); $big2[299999] = $big2[299999] -bxor 1; $put = { param($n, $b) [IO.File]::WriteAllBytes("$fd\$n", $b) }; $txt = { param($s) , [Text.Encoding]::ASCII.GetBytes($s) }
+        & $put 'a\big.bin' $big; & $put 'b\big (1).bin' $big; & $put 'b\big ro.bin' $big; & $put 'a\near.bin' $big2; [IO.File]::SetAttributes("$fd\b\big ro.bin", 'ReadOnly')   # near.bin: same size, last byte differs
+        & $put 'a\zero1.txt' @(); & $put 'b\zero2.txt' @(); & $put 'a\s1.txt' (& $txt 'hello'); & $put 'a\s2.txt' (& $txt 'world')
+        & $put 'a\link1.txt' (& $txt 'linked file'); [void](New-Item -ItemType HardLink -Path "$fd\b\link2.txt" -Value "$fd\a\link1.txt"); & $put 'b\three.txt' (& $txt 'one two three'); [void](New-Item -ItemType HardLink -Path "$fd\b\three-link.txt" -Value "$fd\b\three.txt"); & $put 'a\three-own.txt' (& $txt 'one two three')
+        & $put 'a\chg1.txt' (& $txt 'change me'); & $put 'b\chg2.txt' (& $txt 'change me'); & $put 'a\all1.txt' (& $txt 'tick them all'); & $put 'b\all2.txt' (& $txt 'tick them all'); & $put 'a\p.dll' (& $txt 'a program part'); & $put 'b\p.dll' (& $txt 'a program part'); & $put 'node_modules\z\s1.txt' (& $txt 'hello')
+        [HT.Files]::Junction("$fd\jn", "$fd\a"); [HT.Files]::Junction("$fd\f\g\jn", "$fd\a")
+        $scan = { param($e) $f = New-Object 'HT.Files+Finder'; $f.Run($fd, [string[]]@(), $FindNames, $e); if ($f.Error -or -not $f.Done) { throw "file scan: $($f.Error)" }; $f }; $names = { param($g) @($g.Files | ForEach-Object { Split-Path $_.Path -Leaf }) -join ',' }
+        $f = & $scan $false; $got = @($f.Groups | ForEach-Object { & $names $_ }) -join ' / '
+        if ($f.Groups.Count -ne 4 -or $got -notlike 'big.bin,big ro.bin,big (1).bin / *' -or $got -notmatch 'three(-link)?\.txt,three-own\.txt' -or $got -match 'near|zero|link1|s1|p\.dll' -or $f.Groups[0].Waste -ne 600000) { throw "duplicates: $got" }
+        $lk = @($f.Groups | Where-Object { $_.Files[0].Linked }); if ($lk.Count -ne 1 -or $lk[0].Waste -ne 13) { throw 'duplicates: hard links' }
+        # deleting: every group ticked in full, one file changed (same size, same date) and one held open by a writer
+        foreach ($g in $f.Groups) { foreach ($x in $g.Files) { $x.Tick = $true } }; $of = { param($n) @($f.Groups | ForEach-Object { $_.Files } | Where-Object { $_.Path -like "*\$n" })[0] }
+        (& $of 'chg1.txt').Tick = $false; $was = [IO.File]::GetLastWriteTimeUtc("$fd\b\chg2.txt"); & $put 'b\chg2.txt' (& $txt 'change ME'); [IO.File]::SetLastWriteTimeUtc("$fd\b\chg2.txt", $was)
+        $w = [IO.File]::Open("$fd\b\big (1).bin", 'Open', 'ReadWrite', 'ReadWrite'); try { $r = New-Object 'HT.Files+Recycler'; $r.Run($f.Groups.ToArray(), [string[]]@()) } finally { $w.Close() }; $bin += $r.Bin
+        $gone = @($r.Gone | ForEach-Object { Split-Path $_ -Leaf } | Sort-Object) -join ','; if ($gone -notmatch '^all[12]\.txt,big ro\.bin,three-own\.txt$' -or $r.Bin.Count -ne 3) { throw "recycled: $gone, left: $($r.Left -join '; ')" }
+        foreach ($p in $r.Bin) { if ($p -notmatch '\$Recycle\.Bin' -or -not (Test-Path -LiteralPath $p)) { throw "not in the Recycle Bin: $p" } }
+        foreach ($n in 'a\big.bin', 'b\big (1).bin', 'a\near.bin', 'a\chg1.txt', 'b\chg2.txt', 'b\three.txt', 'b\three-link.txt') { if (-not (Test-Path -LiteralPath "$fd\$n")) { throw "deleted by mistake: $n" } }
+        if (-not ($r.Left -match 'chg2') -or -not ($r.Left -match 'last copy')) { throw "reasons: $($r.Left -join '; ')" }
+        # changed after the scan (new date), the copy that should stay is gone or different, a link in the path, no Recycle Bin: nothing is deleted
+        $f = & $scan $false; $g = $f.Groups[0]; $g.Files[1].Tick = $true; $try = { $r = New-Object 'HT.Files+Recycler'; $r.Run($f.Groups.ToArray(), [string[]]@()); $script:binx = @($r.Bin); $r.Gone.Count }; $k = $g.Files[0].Path; $v = $g.Files[1].Path
+        [IO.File]::SetLastWriteTimeUtc($v, [datetime]::UtcNow.AddMinutes(-3)); if (& $try) { throw 'a file with a new date was deleted' }
+        $f = & $scan $false; $g = $f.Groups[0]; $g.Files[1].Tick = $true; [IO.File]::Move($g.Files[0].Path, "$fd\moved.bin"); if (& $try) { throw 'deleted without another copy' }; [IO.File]::WriteAllBytes($g.Files[0].Path, $big2); if (& $try) { throw 'deleted next to a different file' }; Remove-Item -LiteralPath $g.Files[0].Path; [IO.File]::Move("$fd\moved.bin", $g.Files[0].Path)
+        [HT.BinSink]::Must = 0x40000000; try { if (& $try) { throw 'deleted without a Recycle Bin' } } finally { [HT.BinSink]::Must = 0x80 }; foreach ($x in $g.Files) { if (-not (Test-Path -LiteralPath $x.Path)) { throw 'gone without a Recycle Bin' } }
+        if ((& $try) -ne 1) { throw 'the normal case is not deleted' }; $bin += $script:binx
+        # empty folders: topmost ones only, links and skipped folders are not empty
+        $f = & $scan $true; $got = @($f.Empty | ForEach-Object { $_.Substring($fd.Length + 1) }) -join ','; if ($got -ne 'e') { throw "empty folders: $got" }
+        New-Item "$fd\h\i" -ItemType Directory | Out-Null; $f = & $scan $true; & $put 'h\i\new.txt' (& $txt 'x'); $r = New-Object 'HT.Files+Recycler'; $r.Run([HT.TwinGroup[]]@(), $f.Empty.ToArray()); $bin += $r.Bin
+        if (($r.Gone -join ',') -ne "$fd\e" -or (Test-Path "$fd\e") -or -not (Test-Path "$fd\h\i\new.txt")) { throw "empty folders deleted: $($r.Gone), $($r.Left)" }
+        $f = New-Object 'HT.Files+Finder'; $f.Cancel = $true; $f.Run($fd, [string[]]@(), $FindNames, $false); if ($f.Groups.Count) { throw 'scan not cancelled' }
+        # the page: the last untick is refused, "every extra copy" leaves the first one, and a refused place says so
+        & { function Set-Status { }; function Start-Process { }; $script:FindRoot = $fd; & $put 'b\again.bin' $big; $script:Find = & $scan $false; $script:FindEmpty = $false; Complete-Find; $ui.BtnFindTick.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Button]::ClickEvent)))
+            $left = @($script:Find.Groups | Where-Object { @($_.Files | Where-Object { -not $_.Tick }).Count -ne 1 }).Count; if ($left -or $ui.BtnFindDel.Content -notmatch '^Move \d+ to') { throw "tick extra copies: $left, $($ui.BtnFindDel.Content)" }
+            $c = @($ui.FindList.Children | Where-Object { $_ -is [Windows.Controls.DockPanel] } | ForEach-Object { $_.Children[1] } | Where-Object { -not $_.IsChecked -and $_.IsEnabled })[0]; $c.IsChecked = $true; $c.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))); if ($c.IsChecked -or $c.Tag.F.Tick) { throw 'every copy could be ticked' }
+            $n = $script:Find.Groups.Count; $script:BinJob = New-Object 'HT.Files+Recycler'; $script:BinJob.Run($script:Find.Groups.ToArray(), [string[]]@()); $script:Bins = @($script:BinJob.Bin); Complete-Bin; if ($script:Find.Groups.Count -ne 0 -or $ui.TxtFind.Text -notmatch '^Moved \d') { throw "after deleting: $($script:Find.Groups.Count) of $n, $($ui.TxtFind.Text)" } }
+        $bin += $script:Bins
+    } finally {
+        foreach ($p in $bin) { if ($p -match '\\\$R[^\\]+$') { [HT.Files]::Delete($p); [HT.Files]::Delete(($p -replace '\\\$R([^\\]+)$', '\$I$1')) } }; $script:Find = $script:FindRoot = $script:BinJob = $null; $ui.FindList.Children.Clear(); [HT.Files]::Delete($fd)
+    }
+    foreach ($p in $env:windir, "$env:windir\Temp", $env:ProgramFiles, "$env:ProgramFiles\x", $env:ProgramData, "$env:SystemDrive\", $env:LOCALAPPDATA, "$env:USERPROFILE\AppData\Roaming\x", 'D:\SteamLibrary\steamapps\common\x', '\\pc\share') { if (-not (Get-FindWhy $p)) { throw "file scan allowed in $p" } }
+    foreach ($p in (Get-FindPlaces).Values) { if ($p -and [HT.Files]::Kind($p) -eq 2) { $y = Get-FindWhy $p; if ($y) { throw "file scan refused in $p, $y" } } }
+    'file tools, duplicates and empty folders: ok'
+    # checksums (known values of "abc") and what people paste
+    $sf = Join-Path $env:TEMP 'hypetweaks-sum-test.txt'; [IO.File]::WriteAllText($sf, 'abc'); try { $s = @((& $SumWork @{ Path = $sf; Job = (New-Object HT.CopyJob) }) -split ' ') } finally { Remove-Item $sf }
+    if ($s[0] -ne 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' -or $s[1] -ne 'a9993e364706816aba3e25717850c26c9cd0d89d' -or $s[2] -ne '900150983cd24fb0d6963f7d28e17f72') { throw "checksums: $s" }
+    if ((Test-Sum "SHA256: $($s[0].ToUpper())  setup.exe" $s) -ne 'SHA-256' -or (Test-Sum $s[1] $s) -ne 'SHA-1' -or (Test-Sum "md5:$($s[2])" $s) -ne 'MD5' -or (Test-Sum ('0' * 64) $s) -ne 'no' -or (Test-Sum 'abc' $s) -ne 'odd' -or (Test-Sum "$($s[0])0" $s) -ne 'odd' -or (Test-Sum ' ' $s) -ne '') { throw 'checksum compare' }
+    if ((& $SumWork @{ Path = "$sf.gone"; Job = (New-Object HT.CopyJob) }) -notlike 'ERR *') { throw 'checksum of a missing file' }; 'checksums: ok'
+    # pictures: smaller, turned the right way, see-through parts white in a JPG and kept in a PNG, the originals and files with the same name untouched
+    $pd = Join-Path $env:TEMP 'hypetweaks-pic-test'; [HT.Files]::Delete($pd); [void](New-Item $pd -ItemType Directory)
+    try {
+        $px = New-Object byte[] (400 * 200 * 4); for ($y = 0; $y -lt 200; $y++) { for ($x = 0; $x -lt 200; $x++) { $i = ($y * 400 + $x) * 4; $px[$i + 2] = 255; $px[$i + 3] = 255 } }   # left half red, right half see-through
+        $src = [Windows.Media.Imaging.BitmapSource]::Create(400, 200, 96, 96, [Windows.Media.PixelFormats]::Bgra32, $null, $px, 1600); $save = { param($e, $fr, $n) $e.Frames.Add($fr); $s = [IO.File]::Create("$pd\$n"); $e.Save($s); $s.Close() }
+        & $save (New-Object Windows.Media.Imaging.PngBitmapEncoder) ([Windows.Media.Imaging.BitmapFrame]::Create($src)) 'half.png'
+        $md = New-Object Windows.Media.Imaging.BitmapMetadata 'jpg'; $md.SetQuery('/app1/ifd/{ushort=274}', [uint16]6); & $save (New-Object Windows.Media.Imaging.JpegBitmapEncoder) ([Windows.Media.Imaging.BitmapFrame]::Create([HT.Pictures]::Flat($src, $true), $null, $md, $null)) 'turned.jpg'
+        [IO.File]::WriteAllText("$pd\bad.png", 'no picture'); [IO.File]::WriteAllText("$pd\half - small.jpg", 'mine'); $before = (Get-FileHash "$pd\half.png").Hash
+        $go = { param($kind, $max, $list) & $PicWork @{ Files = @($list | ForEach-Object { "$pd\$_" }); Kind = $kind; Max = $max; Q = 90; Job = (New-Object HT.CopyJob) } | ConvertFrom-Json }; $load = { param($p) $s = [IO.File]::OpenRead($p); try { [Windows.Media.Imaging.BitmapFrame]::Create($s, 'None', 'OnLoad') } finally { $s.Close() } }
+        $dot = { param($p, $x, $y) $b = New-Object Windows.Media.Imaging.FormatConvertedBitmap $p, ([Windows.Media.PixelFormats]::Bgra32), $null, 0; $q = New-Object byte[] 4; $b.CopyPixels((New-Object Windows.Int32Rect $x, $y, 1, 1), $q, 4, 0); , $q }
+        $r = & $go 'JPG' 100 @('half.png', 'bad.png', 'turned.jpg'); if ($r.Made.Count -ne 2 -or $r.Bad.Count -ne 1 -or $r.Made[0] -ne "$pd\half - small (2).jpg") { throw "pictures: $($r | ConvertTo-Json -Compress)" }
+        $a = & $load $r.Made[0]; $b = & $load $r.Made[1]; $l = & $dot $a 20 25; $w = & $dot $a 80 25; if ($a.PixelWidth -ne 100 -or $a.PixelHeight -ne 50 -or $l[2] -lt 240 -or $l[0] -gt 15 -or $w[0] -lt 250 -or $w[2] -lt 250) { throw "picture to JPG: $($a.PixelWidth)x$($a.PixelHeight) $l $w" }
+        $l = & $dot $b 25 20; $w = & $dot $b 25 80; if ($b.PixelWidth -ne 50 -or $b.PixelHeight -ne 100 -or $l[2] -lt 240 -or $l[0] -gt 15 -or $w[0] -lt 250) { throw "turned picture: $($b.PixelWidth)x$($b.PixelHeight) $l $w" }
+        $r = & $go 'PNG' 0 'half.png'; $a = & $load $r.Made[0]; if ($a.PixelWidth -ne 400 -or (& $dot $a 300 50)[3] -ne 0 -or (& $dot $a 50 50)[2] -ne 255) { throw 'picture to PNG' }
+        if ((Get-FileHash "$pd\half.png").Hash -ne $before -or [IO.File]::ReadAllText("$pd\half - small.jpg") -ne 'mine') { throw 'a picture was overwritten' }
+        Show-PicResult ($r | ConvertTo-Json); if ($ui.TxtPic.Text -notlike 'New pictures: 1.*') { throw "picture result: $($ui.TxtPic.Text)" }; $ui.TxtPic.Visibility = $ui.BtnPicShow.Visibility = 'Collapsed'
+    } finally { [HT.Files]::Delete($pd) }; 'pictures: ok'
+    # color picker: the right pixel, HEX and RGB, newest first and no doubles; the overlay opens, reads and closes
+    $px = New-Object byte[] (20 * 20 * 4); $i = (7 * 20 + 13) * 4; $px[$i] = 0x33; $px[$i + 1] = 0x22; $px[$i + 2] = 0x11; $pic = [Windows.Media.Imaging.BitmapSource]::Create(20, 20, 96, 96, [Windows.Media.PixelFormats]::Bgr32, $null, $px, 80)
+    if ((Get-PicColor $pic 13 7) -ne '#112233' -or (Format-Rgb '#112233') -ne '17, 34, 51') { throw 'color picker pixel' }; $was = $AppSettings.EyeColors
+    & { function Set-AppSetting($n, $v) { $AppSettings[$n] = $v }; function Set-Status { }; function Set-Clipboard { }; $AppSettings.EyeColors = @('#AABBCC', '#112233'); $script:EyeState = $Window.WindowState
+        Open-Eye @{ Pic = $pic; Area = (New-Object Drawing.Rectangle -9000, 0, 40, 40) }; Set-EyeSpot 0.67 0.37; $h = $script:Eye.Hex; $e = $script:Eye; $e.Ok = $true; if (-not $e.Out) { $e.W.Close() }
+        if ($h -ne '#112233' -or $script:Eye -or (@($AppSettings.EyeColors) -join ',') -ne '#112233,#AABBCC' -or $ui.BtnEyeRgb.Content -ne 'rgb(17, 34, 51)' -or $ui.EyeList.Children.Count -ne 2) { throw "color picker: $h, $($AppSettings.EyeColors)" } }
+    $AppSettings.EyeColors = $was; $shot = Get-Shot; if ($shot.Pic.PixelWidth -ne $shot.Area.Width) { throw 'screen picture' }; $ui.BtnEye.IsEnabled = $true
+    # window tricks on a window of our own (another program's works the same way): each one is applied, undone alone, and all undone together
+    $tw = New-Object System.Windows.Forms.Form -Property @{ Text = 'Hype Tweaks window test'; StartPosition = 'Manual'; Left = -3000; Top = 100; Width = 300; Height = 200; ShowInTaskbar = $false }; $tw.Show(); $th = $tw.Handle
+    try {
+        $see = { $x = [HT.Wins]::Read($th, 't'); "$($x.Top) $($x.See) $($x.Bare) $($x.Changed)" }; $rect = { "$($tw.Bounds) $($tw.ClientSize)" }; $r0 = & $rect; if ((& $see) -ne 'False 100 False False') { throw "window: $(& $see)" }
+        if (-not [HT.Wins]::Try('Top', $th, 1, 1500) -or (& $see) -ne 'True 100 False True' -or -not [HT.Wins]::Try('Top', $th, 0, 1500) -or (& $see) -ne 'False 100 False False') { throw "window on top: $(& $see)" }
+        if (-not [HT.Wins]::Try('See', $th, 70, 1500) -or (& $see) -ne 'False 70 False True' -or -not [HT.Wins]::Try('See', $th, 100, 1500) -or (& $see) -ne 'False 100 False False') { throw "window see-through: $(& $see)" }
+        if (-not [HT.Wins]::Try('Bare', $th, 1, 1500) -or (& $see) -ne 'False 100 True True' -or (& $rect) -eq $r0) { throw "window borderless: $(& $see)" }
+        [void][HT.Wins]::Try('Top', $th, 1, 1500); [void][HT.Wins]::Try('See', $th, 50, 1500); [HT.Wins]::UndoAll(); if ((& $see) -ne 'False 100 False False' -or (& $rect) -ne $r0) { throw "window put back: $(& $see) $r0 $(& $rect)" }
+    } finally { $tw.Close(); $tw.Dispose() }
+    $sw = [Diagnostics.Stopwatch]::StartNew(); if (-not [HT.Wins]::Try('All', [IntPtr]::Zero, 0, 3000) -or $sw.ElapsedMilliseconds -gt 2000) { throw 'window worker' }
+    if (-not (Test-Strict 'C:\x\VALORANT-Win64-Shipping.exe') -or -not (Test-Strict 'C:\x\cs2.exe') -or -not (Test-Strict '') -or (Test-Strict "$env:windir\System32\notepad.exe") -or (Test-Strict 'C:\x\codium.exe')) { throw 'strict games' }
+    $sd = Join-Path $env:TEMP 'hypetweaks-strict-test'; [void](New-Item "$sd\EasyAntiCheat", "$sd\G\Binaries\Win64" -ItemType Directory -Force); try { if (-not (Test-Strict "$sd\G\Binaries\Win64\G-Win64-Shipping.exe")) { throw 'anti-cheat folder not seen' } } finally { [HT.Files]::Delete($sd) }
+    $wl = @([HT.Wins]::List()); Show-Wins; Show-HiddenTools; if ($ui.HiddenTools.Children.Count -lt 6 -or -not $ui.WinList.Children.Count) { throw 'toolbox lists' }; $ui.WinList.Children.Clear()
+    "toolbox: ok ($($wl.Count) windows, $($ui.HiddenTools.Children.Count) hidden tools)"
+    # second design review: game pages are translated, the marked choice is told and keeps the keyboard, "not for this PC" warns while on, crosshair presets show which one is on
+    foreach ($to in 'es', 'pt') { $m = Read-Lang $to; foreach ($n in $GameTune.Keys) { $g = $GameTune[$n]; foreach ($x in @($g.Groups.Keys) + @($g.Presets.Keys) + @($g.Groups.Values | ForEach-Object { $_ } | ForEach-Object { $_.T; $_.D })) { if (-not $m.ContainsKey($x)) { throw "game page $n, $($to): $x" } } } }
+    & {
+        $sf0 = $SettingsFile; $SettingsFile = Join-Path $env:TEMP "ht-review-$PID.json"; $old = @($ui.ProfBody, $ui.DeskRowPills | ForEach-Object { $_; $_.Parent; $_.Parent.Children.IndexOf($_) }); $cross = $script:Cross; $keep = @{}; foreach ($k in 'DeskRows', 'DeskSee') { $keep[$k] = $AppSettings[$k]; $AppSettings[$k] = $null }
+        $w = New-Object Windows.Window -Property @{ Left = -5000; Top = 0; Width = 600; Height = 500; WindowStartupLocation = 'Manual'; ShowInTaskbar = $false; ShowActivated = $false }; $sp = New-Object Windows.Controls.StackPanel; $w.Content = $sp
+        try {
+            $row = New-Object Windows.Controls.WrapPanel; foreach ($x in $row) { [void]$sp.Children.Add($x) }; foreach ($x in $old[0], $old[3]) { $x.Parent.Children.Remove($x); [void]$sp.Children.Add($x) }; $w.Show()
+            $press = { param($b) if (-not $b.Focus()) { throw "no focus on $($b.Content)" }; $b.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }; $at = { [Windows.Input.FocusManager]::GetFocusedElement($w) }
+            $script:TestRow = $row; Show-PillRow $row @('a', 'b') 'a' { Show-PillRow $script:TestRow @('a', 'b') $this.Tag { } }; & $press $row.Children[1]
+            $b = & $at; if ($b -ne $row.Children[1] -or [Windows.Automation.AutomationProperties]::GetHelpText($b) -ne 'Selected' -or [Windows.Automation.AutomationProperties]::GetHelpText($row.Children[0])) { throw "pill row: $($b.Content)" }
+            Show-Desk; $was = $ui.DeskRowPills.Children[2]; & $press $was; $b = & $at; if ($b -eq $was -or $b -ne $ui.DeskRowPills.Children[2]) { throw "widget rows: $($b.Content)" }
+            $n = @($Profiles.Keys)[0]; $c = @($Cards | Where-Object { $Profiles[$n].On -contains $_.T.Id })[0]; $wasOn = $c.Sw.IsChecked; $c.Sw.IsChecked = $true
+            try {
+                function Test-Applicable { $false }; Show-Prof $n; if (-not @($ui.ProfBody.Children[3].Child.Children[1].Children[0].Children | ForEach-Object { $_.Child.Text }).Contains('Not for this PC: turn it off')) { throw 'tag of a tweak that does not fit' }
+                & $wait { $false } 100; $was = @($ui.ProfBody.Children[3].FindName('Slot').Content)[0]; if (-not $was.Focus()) { throw 'no focus on the switch' }; Show-Prof $n
+                $script:TestAt = $at; $script:TestId = $c.T.Id; & $wait { (& $script:TestAt).Uid -eq $script:TestId } 3000; $b = & $at; if ($b -eq $was -or $b.Uid -ne $c.T.Id) { throw "profile page focus: $($b.Uid)" }
+            } finally { $c.Sw.IsChecked = $wasOn }
+            foreach ($k in 'Circle', 'Fortnite') { $script:Cross = Read-CrossCode "$($CrossPresets[$k])$($CrossGames[$k])"; Show-CrossLook; $x = @(@($ui.CrossPresets.Children) + @($ui.CrossGames.Children) | Where-Object { $_.Style -eq $Window.FindResource('Picked') }); if ($x.Count -ne 1 -or $x[0].Content -ne $k) { throw "crosshair preset: $($x.Content -join ', ')" } }
+            $AppSettings.DeskSee = '80'; if ((Get-DeskSee) -ne 40) { throw 'widget see-through limit' }
+        } finally {
+            foreach ($i in 0, 3) { $sp.Children.Remove($old[$i]); $old[$i + 1].Children.Insert($old[$i + 2], $old[$i]) }; $w.Close(); $script:Cross = $cross; Show-CrossLook; $CrossSave.Stop(); foreach ($k in $keep.Keys) { $AppSettings[$k] = $keep[$k] }; Show-Desk
+            $ui.PageProf.Visibility = 'Collapsed'; $SettingsFile = $sf0; Remove-Item (Join-Path $env:TEMP "ht-review-$PID.json") -ErrorAction SilentlyContinue
+        }
+    }
+    'second design review: ok'
     # predicted FPS: card matching (specific names first, laptops scaled) and the estimate rules
     $gs = @{ 'NVIDIA GeForce RTX 4070 Ti SUPER' = 68; 'NVIDIA GeForce RTX 4070' = 50; 'AMD Radeon RX 5700' = 21; 'AMD Radeon RX 7600 XT' = 32; 'NVIDIA GeForce GTX 1660 SUPER' = 16; 'NVIDIA GeForce RTX 4070 Laptop GPU' = 36 }
     foreach ($n in $gs.Keys) { if ([math]::Round((Get-GpuScore $n)) -ne $gs[$n]) { throw "gpu score $n = $(Get-GpuScore $n)" } }
@@ -17034,6 +19531,7 @@ if ($SelfTest) {
     Show-GpuDrv; $script:SetupDone = @{ On = @($Tweaks | Where-Object Rec | Select-Object -First 5); Failed = @() }; Show-Rec; if (-not $ui.RecDone.Children.Count -or $ui.RecDone.Children[0].Children[1].Children[0].Text -notmatch '^\S.*: \d+$') { throw 'what changed' }; $script:SetupDone = $null
     # new pages render
     Show-Rec; if (-not $ui.RecList.Children.Count -or $ui.RecGame.Children.Count -lt 6 -or $ui.RecHw.Children.Count -lt 5) { throw 'recommended page' }
+    $rg = @($ui.RecGame.Children | ForEach-Object { $_.Children[1].Children[0].Text }); if ($rg -notcontains 'Graphics preset' -or $rg -notcontains 'V-Sync') { throw "in-game advice: $($rg -join ' | ')" }
     Show-Mouse; Show-FilterKeys; if ($ui.FkPresets.Children.Count -ne $FkPresets.Count -or $ui.SlPtr.Value -lt 1) { throw 'mouse / keyboard page' }
     Show-BoostPresets; if ($ui.BoostPresets.Children.Count -ne $BoostGames.Count) { throw 'boost presets' }
     if (@($BoostGames.Values | ForEach-Object { $_ } | Where-Object { $_ -notmatch '^[A-Za-z0-9_\-\. ]+\.exe$' }).Count) { throw 'bad preset exe name' }
@@ -17317,7 +19815,7 @@ if ($SelfTest) {
             $g = $GameTune[$n]; $rows = @($g.Groups.Values | ForEach-Object { $_ } | Where-Object { -not $_.Flags }); $cf = (@($gc0 | Where-Object { $_.Name -eq $n })[0]).Clone(); if (-not $Profiles.Contains($g.Profile)) { throw "game page $n profile" }
             $sec = [ordered]@{}; foreach ($r in $rows) { foreach ($c in @($(if ($r.C) { $r.C.Values } else { "$($r.Min)" }))) { foreach ($k in (Get-TuneSet $r $c).Keys) { $s, $x = if ($k -match '/') { $k -split '/' } else { 'S', $k }; if (-not $sec[$s]) { $sec[$s] = [ordered]@{} }; $sec[$s][$x] = '?' } } }
             foreach ($p in $g.Presets.Values) { foreach ($k in $p.Keys) { $s, $x = if ($k -match '/') { $k -split '/' } else { 'S', $k }; if (-not $sec[$s] -or -not $sec[$s].Contains($x)) { throw "game page $n preset: $k is on no row" } } }
-            $txt = if ($cf.Fmt -eq 'xml') { @($sec.S.Keys | ForEach-Object { if ($_ -match '^(.+)\.X$') { "<Vector2 name=`"$($Matches[1])`"><X>1</X><Y>1</Y></Vector2>" } elseif ($_ -notmatch '\.Y$') { "<int name=`"$_`">?</int>" } }) -join "`r`n" } else { @($sec.Keys | ForEach-Object { "[$_]"; foreach ($x in $sec[$_].Keys) { "$x=?" } }) -join "`r`n" }
+            $txt = if ($cf.Fmt -eq 'xml') { @($sec.S.Keys | ForEach-Object { if ($_ -match '^(.+)\.X$') { "<Vector2 name=`"$($Matches[1])`"><X>1</X><Y>1</Y></Vector2>" } elseif ($_ -notmatch '\.Y$') { "<int name=`"$_`">?</int>" } }) -join "`r`n" } elseif ($cf.Fmt -eq 'quoted') { @($sec.S.Keys | ForEach-Object { "`t`"$_`"`t`t`"?`"" }) -join "`n" } elseif ($cf.Fmt -eq 'colon') { @($sec.S.Keys | ForEach-Object { "${_}:?" }) -join "`n" } else { @($sec.Keys | ForEach-Object { "[$_]"; foreach ($x in $sec[$_].Keys) { "$x=?" } }) -join "`r`n" }
             foreach ($r in $rows) { foreach ($c in @($(if ($r.C) { $r.C.Values } else { "$($r.Min)", "$($r.Max)" }))) { $t = (Set-CfgText $txt @{ Fmt = $cf.Fmt; Set = (Get-TuneSet $r $c) })[0]; if (-not (Test-TuneOn $t $cf.Fmt $r $c) -or ($r.C -and @($r.C.Values | Where-Object { Test-TuneOn $t $cf.Fmt $r $_ }).Count -ne 1)) { throw "game page $n, $($r.T): $c" } } }
             $tf = "$td\$n.txt"; [IO.File]::WriteAllText($tf, $txt); $cf.Files = [scriptblock]::Create("'$tf'"); $cf.Proc = 'zzz-no-such-game'; $GameCfgs = @($gc0 | Where-Object { $_.Name -ne $n }) + $cf; Show-Prof $n
             if ($ui.PageProf.Visibility -ne 'Visible' -or $ui.ProfBody.Children.Count -lt 8) { throw "game page $n did not open" }
@@ -17428,7 +19926,7 @@ if ($SelfTest) {
     if (-not $ui.NavMouse.ContextMenu) { throw 'sidebar menu' }
     if (([HT.Theme]::Parse("<TextBlock xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Text='a$([char]0)b'/>")).Text -ne 'ab') { throw 'NUL in XAML' }
     $sv2 = Convert-Sens 0.4 'Valorant' 'CS2'; if ([math]::Abs($sv2 - 1.2727) -gt 0.001 -or [math]::Abs((Get-Cm360 1 'CS2' 800) - 51.95) -gt 0.1) { throw "sensitivity: $sv2" }
-    $script:SensPick = $null; Show-Sens; if ($ui.SensFrom.Children.Count -ne $SensGames.Count -or $ui.TxtSensOut.Text -notmatch '^CS2: 1\.27') { throw "sensitivity page: $($ui.TxtSensOut.Text)" }
+    $script:SensPick = $null; $script:SensAll = $false; Show-Sens; if ($ui.SensFrom.Children.Count -ne 7 -or $ui.SensFrom.Children[6].Content -ne 'More') { throw 'sensitivity: short list' }; $script:SensAll = $true; Show-Sens; if ($ui.SensFrom.Children.Count -ne $SensGames.Count -or $ui.TxtSensOut.Text -notmatch '^CS2: 1\.27') { throw "sensitivity page: $($ui.TxtSensOut.Text)" }
     $AppSettings.GmGames = @('Valorant|off', 'A|B|on'); $AppSettings.GmOn = $true
     if ((Test-GmFor 'Valorant') -or -not (Test-GmFor 'A|B') -or -not (Test-GmFor 'CS2') -or (Get-GameOpt 'GmGames' 'A') -ne $null) { throw 'per-game game mode' }
     $AppSettings.GmOn = $false; $AppSettings.GmGames = $null
@@ -17622,7 +20120,7 @@ if ($SelfTest) {
     }
     # OLED strength, the clip hotkey, and a tour that only visits pages that exist
     $c = Get-OledColor 50; $f = Get-OledColor 100; if ($c.Vib -ne 60 -or $c.Gamma -ne 97 -or $f.Vib -ne 70 -or $f.Contrast -ne 6) { throw "oled strength: $($c | ConvertTo-Json -Compress)" }
-    if ((Format-Hotkey @(Get-Hotkey 24)) -and -not $HotkeyActs.Contains('24')) { throw 'clip hotkey' }
+    if ((Format-Hotkey @(Get-Hotkey 24)[0] @(Get-Hotkey 24)[1]) -and -not $HotkeyActs.Contains('24')) { throw 'clip hotkey' }
     & { $script:tour = @(); function Show-Dialog($t, $x, $b) { $script:tour += $t; $b[0] }; Show-Tour; if ($script:tour.Count -ne $TourSteps.Count -or -not $ui.NavDash.IsChecked) { throw 'tour' }; $script:tour = @(); function Show-Dialog($t) { $script:tour += $t; $null }; Show-Tour; if ($script:tour.Count -ne 1) { throw 'tour does not stop' } }
     # what the early thread read gives the same switches as asking Windows directly
     $nt = @($Tweaks | Where-Object { $_.Nic -or $_.Cat -eq 'Tcp' }); $script:NicCache = & $EarlyWork.Net; $n1 = @($nt | ForEach-Object { "$($_.Id)=$([bool](Test-Tweak $_))" }) -join ','; $script:NicCache = $null; $n2 = @($nt | ForEach-Object { "$($_.Id)=$([bool](Test-Tweak $_))" }) -join ','; if ($n1 -ne $n2) { throw "early network read: $n1 / $n2" }
@@ -17821,6 +20319,8 @@ if ($SelfTest) {
     foreach ($k in $CrossPresets.Keys) { if ((Get-CrossCode (Read-CrossCode " $($CrossPresets[$k].ToLower().Replace('htc1', 'HTC1')) ")) -cne $CrossPresets[$k]) { throw "crosshair code: $k" } }
     if ((Get-CrossCode (Read-CrossCode 'HTC1-d-9999-0-999-99-abcdef-0')) -cne 'HTC1-d-100-1-40-4-ABCDEF-10') { throw 'crosshair code not kept in range' }
     foreach ($bad in '', 'HTC1-', 'HT1-AAAA', 'HTC1-z-5-2-3-1-00FF66-100', 'HTC1-g-5-2-3-1-00FF6-100', 'HTC1-g--5-2-3-1-00FF66-100', 'HTC1-g-5-2-3-1-00FF66-100-1', 'HTC1-g-99999-2-3-1-00FF66-100', "HTC1-g-5-2-3-1-00FF66-100`nx", ('HTC1-' + 'g' * 9000)) { $r = try { Read-CrossCode $bad } catch { $null }; if ($r) { throw "bad crosshair code accepted: $bad" } }
+    if (@($CrossGames.Values | Select-Object -Unique).Count -ne $CrossGames.Count -or $ui.CrossGames.Children.Count -ne $CrossGames.Count) { throw 'crosshair game presets' }
+    foreach ($k in $CrossGames.Keys) { if ((Get-CrossCode (Read-CrossCode $CrossGames[$k])) -cne $CrossGames[$k] -or [math]::Sqrt((Get-CrossPixels (Read-CrossCode $CrossGames[$k])).Length) % 2) { throw "crosshair game preset not in the exact middle: $k" } }
     Show-Cross; if ($ui.CrossSliders.Children.Count -ne 5 -or $ui.CrossD1.Source.PixelWidth -ne [math]::Sqrt($script:CrossPx.Length) -or $ui.TxtCrossCode.Text -notmatch '^HTC1-') { throw 'crosshair page' }
     $AppSettings.CrossOn = $true; $AppSettings.CrossGame = $true; $gn = $script:GameNow; $script:GameNow = $null; Update-CrossWin; if ([HT.Cross]::Open) { throw 'crosshair without a game' }
     $script:GameNow = @{ Name = 'x'; Pending = $true }; Update-CrossWin; if ([HT.Cross]::Open) { throw 'crosshair while a game is only starting' }; $script:GameNow = $gn; $AppSettings.CrossOn = $false; $AppSettings.CrossGame = $false
@@ -17921,7 +20421,8 @@ if ($SelfTest) {
     foreach ($p in "$mt\g\Uni\Uni_Data\x", "$sh\AppData\LocalLow\ACME\Uni Game\s.dat", "$mt\g\Unr\Proj\Binaries\Win64\Proj-Win64-Shipping.exe", "$sl\Proj\Saved\SaveGames\a.sav", "$sr\StardewValley\Saves\farm\farm.xml", "$sd\My Games\Rocket  League\r.sav", "$sd\My Games\Other\r.sav", "$mt\steam\userdata\11\730\remote\c.sav", "$sr\.minecraft\saves\World\level.dat", "$sl\Packages\Acme.Box_8wekyb3d8bbwe\SystemAppData\wgs\1\c") { & $mk $p }; "ACME`r`nUni Game" | Set-Content "$mt\g\Uni\Uni_Data\app.info"
     $sg = @(@{ Name = 'Uni'; Dir = "$mt\g\Uni" }, @{ Name = 'Unr'; Dir = "$mt\g\Unr"; Exe = "$mt\g\Unr\Proj\Binaries\Win64\Proj-Win64-Shipping.exe" }, @{ Name = 'Stardew Valley'; Dir = "$mt\g\sv" }, @{ Name = "Rocket League$([char]0x2122)"; Dir = "$mt\g\rl" }, @{ Name = 'CS2'; Dir = "$mt\g\cs"; Launch = 'steam://rungameid/730' }, @{ Name = 'Box'; Dir = "$mt\g\box"; Launch = 'shell:AppsFolder\Acme.Box_8wekyb3d8bbwe!Game' }, @{ Name = 'Nothing Here'; Dir = "$mt\g\none" })
     $sa = @{ Op = 'scan'; Games = $sg; Added = @(); Known = $SaveKnown; Root = "$mt\backups"; Keep = 2; File = "$mt\restore.json"; Docs = $sd; Local = $sl; Roam = $sr; Home = $sh; Steam = "$mt\steam" }
-    $sRun = { param($more) $a = $sa.Clone(); foreach ($k in $more.Keys) { $a[$k] = $more[$k] }; & $SaveWork $a | ConvertFrom-Json }
+    $sWork = [scriptblock]::Create($SaveWork.ToString().Replace("'javaw', 'java'", "'ht-test-java'"))   # a real Minecraft that is open must not fail this
+    $sRun = { param($more) $a = $sa.Clone(); foreach ($k in $more.Keys) { $a[$k] = $more[$k] }; & $sWork $a | ConvertFrom-Json }
     $r1 = & $sRun @{}; $sf1 = (@($r1.Rows | ForEach-Object { "$($_.Name)=$($_.Dirs -join '+')" }) -join '; ').Replace($mt, '')
     if ($sf1 -ne "Uni=\home\AppData\LocalLow\ACME\Uni Game; Unr=\home\AppData\Local\Proj\Saved\SaveGames; Stardew Valley=\home\AppData\Roaming\StardewValley\Saves; Rocket League$([char]0x2122)=\home\Documents\My Games\Rocket  League; CS2=\steam\userdata\11\730\remote; Box=\home\AppData\Local\Packages\Acme.Box_8wekyb3d8bbwe\SystemAppData\wgs; Minecraft (Java)=\home\AppData\Roaming\.minecraft\saves" -or "$($r1.None)" -ne 'Nothing Here') { throw "save folders: $sf1, none: $($r1.None) $($r1.Msg)" }
     $r1 = & $sRun @{ Op = 'backup' }; if (-not $r1.Ok -or $r1.Msg -notmatch '^Saves of 7 game' -or @(Get-ChildItem "$mt\backups" -Recurse -Filter *.zip).Count -ne 7) { throw "back up all: $($r1.Msg)" }
@@ -17974,7 +20475,7 @@ if (-not $ScreenshotDir) {
 if ($ScreenshotDir) {
     $License = @{ Type = 'Week'; Expires = [DateTime]::UtcNow.AddDays(4.3) }
     # the key window, rendered off-screen with a sample (lifetime) key typed in
-    $kw = New-KeyWindow "Paste your license key to unlock $AppName." 'Quit'
+    $kw = New-KeyWindow "Enter your Discord username and license key to unlock $AppName." 'Quit'
     $KeyUi.TxtKey.Text = 'hypetweaks-482913-075521-936604-218847'
     $kw.WindowStartupLocation = 'Manual'; $kw.Left = -5000; $kw.Show()
     $kb = New-Object Windows.Media.Imaging.RenderTargetBitmap([int]$kw.ActualWidth, [int]$kw.ActualHeight, 96, 96, [Windows.Media.PixelFormats]::Pbgra32); $kb.Render($kw)
@@ -17982,10 +20483,11 @@ if ($ScreenshotDir) {
     $kf = [IO.File]::Create((Join-Path $ScreenshotDir 'KeyWindow.png')); $ke.Save($kf); $kf.Close(); $kw.Close()
     $Window.WindowStartupLocation = 'Manual'; $Window.Left = -5000; $Window.Top = 0
     $script:Shots = @('NavDash', 'NavAbout', 'NavPerf', 'NavMon', 'NavClean', 'NavSettings', 'NavDisplay', 'NavNet', 'NavPad', 'NavApps', 'NavTools', 'NavFixer', 'NavInput', 'NavProfiles', 'NavColor', 'NavTasks', 'NavBench', 'NavDebloat', 'NavFans', 'NavRec', 'NavMouse', 'NavKeys', 'NavBoost', 'NavGpu', 'NavAudio', 'NavSvc', 'NavStorage', 'NavSec', 'NavLib', 'NavFpsTool', 'NavHist', 'NavHwid', 'NavSpecs', 'NavStretch', 'NavOc', 'Tcp', 'GamePing', 'LibCfg', 'SetGen', 'Curves', 'Health', 'MonMore', 'CleanMore', 'Speed', 'Sys', 'Upd', 'Mac', 'FpsBa'); $script:ShotIdx = -1
-    $script:Shots += 'NavCross', 'NavAim', 'NavTime'
+    $script:Shots += 'NavCross', 'NavAim', 'NavTime', 'NavAch', 'Desk'
+    $script:Shots += 'NavFiles', 'NavToolbox'
     $ShotScroll = @{ Mac = 'NavNet', 'MacList'; SetGen = 'NavSettings', 'ThemeRow'; GamePing = 'NavNet', 'GamePingList'; LibCfg = 'NavLib', 'GameCfgList'; Tcp = 'NavNet', 'ListTcp'; Curves = 'NavPad', 'CurveLine'; Health = 'NavDash', 'HealthList'; MonMore = 'NavMon', 'BtnGpuBack'; CleanMore = 'NavClean', 'BtnCleanAll'; FpsBa = 'NavFpsTool', 'FpsRuns' }   # page, element scrolled into view
-    $ShotScroll.Board = 'NavBench', 'BtnBoardJoin'
-    $script:Shots += 'NavSaves', 'Board', 'NavRgb'
+    $ShotScroll.Desk = 'NavMon', 'SwDeskLock'; $ShotScroll.Board = 'NavBench', 'BtnBoardJoin'
+    $script:Shots += 'NavSaves', 'Board', 'NavRgb', 'NavTips'
     $script:Shots += 'NavCrash'; $ShotScroll.Mic = 'NavAudio', 'MicRow'; $ShotScroll.BigDrive = 'NavStorage', 'BigDrives'
     $st = New-Object Windows.Threading.DispatcherTimer; $st.Interval = [TimeSpan]::FromSeconds(4)
     $st.Add_Tick({

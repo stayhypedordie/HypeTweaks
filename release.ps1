@@ -20,7 +20,9 @@ if ($test -ne 0) { Write-Host 'Self-test failed; nothing was published.' -Foregr
 if ($web.ExitCode -ne 0) { Write-Host 'The website could not be updated (see above); nothing was published.' -ForegroundColor Red; exit 1 }
 $ErrorActionPreference = 'Continue'   # git writes harmless warnings (line endings) to stderr, which Stop would treat as a failure
 git add -A
-git commit -q -m "v$v - $Notes"
+$msg = Join-Path $env:TEMP 'hypetweaks-notes.txt'; [IO.File]::WriteAllText($msg, "v$v - $Notes")   # from a file: PowerShell 5.1 breaks -m when the notes have double quotes
+git commit -q -F $msg
+if ($LASTEXITCODE -ne 0) { Write-Host 'Commit failed (see above); nothing was published.' -ForegroundColor Red; exit 1 }
 git push -q
 if ($LASTEXITCODE -ne 0) { Write-Host 'Push failed. Check your internet connection and try again.' -ForegroundColor Red; exit 1 }
 Write-Host "Pushed v$v. GitHub builds and publishes it in about 2 minutes: https://github.com/stayhypedordie/HypeTweaks/actions" -ForegroundColor Green
