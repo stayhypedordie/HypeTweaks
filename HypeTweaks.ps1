@@ -10,7 +10,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '2.1'                           # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '2.2'                           # bump for each release; the GitHub release tag must be v<this>
 $WinBuild   = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber   # not OSVersion: Windows tells the .exe it is an old version (no Windows 10/11 entry in its manifest)
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DiscordUrl = 'https://discord.gg/DPeFnvBUHM'
@@ -5168,6 +5168,7 @@ $Xaml = @'
             <TextBlock x:Name="TxtGpuName" FontSize="20" FontWeight="SemiBold" Foreground="White"/>
             <TextBlock x:Name="TxtGpuDrv" Style="{StaticResource Small}" Margin="0,2,0,0"/>
             <UniformGrid x:Name="GpuGrid" Columns="4" Margin="-5,14,-5,0"/>
+            <TextBlock x:Name="TxtRebar" Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,6,0,0"/>
             <TextBlock x:Name="TxtGpuNote" Style="{StaticResource Small}" Margin="0,6,0,0" Visibility="Collapsed"/>
           </StackPanel></Border>
           <TextBlock Text="Tuning tools" Style="{StaticResource H2}"/>
@@ -6485,7 +6486,8 @@ $Xaml = @'
             </StackPanel>
             <StackPanel Grid.Column="2" Margin="20,0,0,0">
               <Button x:Name="BtnAppUpdCheck" Content="Check for updates" Style="{StaticResource Btn}" Margin="0,0,0,8"/>
-              <Button x:Name="BtnChangelog" Content="All releases" Style="{StaticResource Ghost}" Margin="0"/>
+              <Button x:Name="BtnChangelog" Content="All releases" Style="{StaticResource Ghost}" Margin="0,0,0,8"/>
+              <Button x:Name="BtnGoBack" Content="Go back a version" Style="{StaticResource Ghost}" Margin="0"/>
             </StackPanel>
           </Grid></Border>
 
@@ -7606,6 +7608,15 @@ Pauses Spotify after a while.	Pausa Spotify después de un rato.	Pausa o Spotify
 Quieter music while gaming	Música más baja al jugar	Música mais baixa ao jogar
 Turns Spotify down when a game starts and back up when it closes, so you hear footsteps over the music.	Baja Spotify cuando empieza un juego y lo sube al cerrarlo, para que oigas los pasos.	Abaixa o Spotify quando um jogo começa e aumenta ao fechar, para você ouvir os passos.
 Works with the Spotify desktop app, no login needed. The volume here is Spotify's own, separate from your other apps. Hotkeys for play / pause, next and previous are in Settings, and the FPS overlay can show the song.	Funciona con la app de escritorio de Spotify, sin iniciar sesión. El volumen es el propio de Spotify. Los atajos para pausa, siguiente y anterior están en Ajustes, y el overlay de FPS puede mostrar la canción.	Funciona com o app de desktop do Spotify, sem login. O volume é o do próprio Spotify. Os atalhos para pausar, próxima e anterior ficam nas Configurações, e o overlay de FPS pode mostrar a música.
+Go back a version	Volver a la versión anterior	Voltar uma versão
+If an update causes trouble, install the version before it with one click.	Si una actualización da problemas, instala la versión anterior con un clic.	Se uma atualização der problema, instale a versão anterior com um clique.
+Resizable BAR check	Comprobar Resizable BAR	Verificar Resizable BAR
+See if your NVIDIA card uses it, and what to switch on in the BIOS if not.	Mira si tu tarjeta NVIDIA lo usa y qué activar en la BIOS si no.	Veja se sua placa NVIDIA usa e o que ativar na BIOS se não.
+Weekly cloud backup	Copia semanal en la nube	Backup semanal na nuvem
+After your first backup, your tweaks and settings are saved online every week by themselves.	Tras tu primera copia, tus ajustes se guardan en línea solos cada semana.	Depois do primeiro backup, seus ajustes são salvos online sozinhos toda semana.
+Resizable BAR is on. Nothing to do.	Resizable BAR está activado. No hay nada que hacer.	Resizable BAR está ligado. Nada a fazer.
+Resizable BAR is off. With an RTX 30 card or newer you can turn it on in the BIOS: switch on Above 4G Decoding and Re-Size BAR Support. Some games run a little faster with it.	Resizable BAR está desactivado. Con una RTX 30 o más nueva puedes activarlo en la BIOS: activa Above 4G Decoding y Re-Size BAR Support. Algunos juegos van un poco más rápido.	Resizable BAR está desligado. Com uma RTX 30 ou mais nova você pode ligar na BIOS: ative Above 4G Decoding e Re-Size BAR Support. Alguns jogos ficam um pouco mais rápidos.
+Resizable BAR can only be read here on NVIDIA cards. GPU-Z (below) shows it for every card.	Aquí Resizable BAR solo se puede leer en tarjetas NVIDIA. GPU-Z (abajo) lo muestra en todas.	Aqui o Resizable BAR só pode ser lido em placas NVIDIA. O GPU-Z (abaixo) mostra em todas.
 Check for updates	Buscar actualizaciones	Buscar atualizações
 What's new	Novedades	Novidades
 Report a problem	Informar de un problema	Relatar um problema
@@ -9268,7 +9279,7 @@ Restore from the cloud	Restaurar de la nube	Restaurar da nuvem
 Restore the backup from {1}? Your Hype Tweaks settings are replaced, then you pick which tweaks to apply.	¿Restaurar la copia de {1}? Se cambian tus ajustes de Hype Tweaks y luego eliges qué aplicar.	Restaurar o backup de {1}? Suas opções do Hype Tweaks são trocadas e depois você escolhe o que aplicar.
 Settings restored	Ajustes restaurados	Opções restauradas
 Restart Hype Tweaks to use the restored colors, size and layout?	¿Reiniciar Hype Tweaks para usar los colores, el tamaño y el diseño restaurados?	Reiniciar o Hype Tweaks para usar as cores, o tamanho e o layout restaurados?
-Saves your tweaks and settings online with your key. Last backup: {1}.	Guarda tus ajustes en línea con tu clave. Última copia: {1}.	Salva seus ajustes online com sua chave. Último backup: {1}.
+Saves your tweaks and settings online with your key. Last backup: {1}. A new one is made every week.	Guarda tus ajustes en línea con tu clave. Última copia: {1}. Se hace una nueva cada semana.	Salva seus ajustes online com sua chave. Último backup: {1}. Um novo é feito toda semana.
 This needs a key. It does not work in the free trial.	Esto necesita una clave. No funciona en la prueba gratis.	Isto precisa de uma chave. Não funciona no teste grátis.
 Could not reach the server. Check your connection and try again.	No se llegó al servidor. Revisa tu conexión y prueba otra vez.	Não foi possível falar com o servidor. Verifique sua conexão e tente de novo.
 The leaderboard could not be loaded. Check your connection and open this page again.	No se pudo cargar la clasificación. Revisa tu conexión y abre la página otra vez.	Não foi possível carregar o ranking. Verifique sua conexão e abra a página de novo.
@@ -13334,14 +13345,18 @@ $OnlineWork = {
     $l = if ($o.Key) { & ([scriptblock]::Create($o.LockWork)) $o } else { '' }
     @{ P = "$p"; L = "$l" } | ConvertTo-Json -Compress
 }
+function Use-Policy([string]$Text) {   # a newer signed policy: keep it and show its announcement
+    $new = if ($Text) { Read-Policy $Text }
+    if ($new -and $new.serial -ge [int]$Policy.serial) { $script:Policy = $new; Set-Content $PolicyFile $Text; Show-Note }
+}
 function Update-LicenseOnline {
     if (-not $License -or $SelfTest -or $ScreenshotDir) { return }
-    if ($License.Type -eq 'Trial') { Invoke-Bg $LockWork @{ Url = $LockUrl; Pc = Get-PcId; Ver = $AppVersion; Who = $AppUser } { param($out) $t = Read-Trial $out; if ($t -and $License.Type -eq 'Trial') { $script:License = $t } }; return }
+    if ($License.Type -eq 'Trial') { Invoke-Bg $LockWork @{ Url = $LockUrl; Pc = Get-PcId; Ver = $AppVersion; Who = $AppUser } { param($out) $t = Read-Trial $out; if ($t -and $License.Type -eq 'Trial') { $script:License = $t } }
+        Invoke-Bg $AnnWork "https://gist.githubusercontent.com/stayhypedordie/$PolicyGist/raw/hypetweaks-licenses.json" { param($out) Use-Policy $out }; return }
     Invoke-Bg $OnlineWork @{ Gist = $PolicyGist; Url = $LockUrl; Key = $(if ($LockOn) { $License.Canon }); Ver = $AppVersion; Pc = Get-PcId; Who = $AppUser; LockWork = $LockWork.ToString() } {
         param($out)
         $r = try { $out | ConvertFrom-Json -ErrorAction Stop } catch { return }
-        $new = if ($r.P) { Read-Policy $r.P }
-        if ($new -and $new.serial -ge [int]$Policy.serial) { $script:Policy = $new; Set-Content $PolicyFile $r.P }
+        Use-Policy $r.P
         if ($r.L) { [void](Save-LockReply $r.L $License) }   # offline: the saved proof keeps working
         $script:License = Test-LicenseKey $License.Canon   # picks up revokes, time changes and invite days
     }
@@ -14938,6 +14953,17 @@ function Show-GpuResult([string]$Line) {
     }
     $ui.TxtGpuNote.Visibility = if ($ui.TxtGpuNote.Text) { 'Visible' } else { 'Collapsed' }
 }
+# Resizable BAR: the window the processor sees of the card's memory (BAR1) is 256 MB without it, and about all of the memory with it
+$RebarWork = {   # like $GpuWork: started directly it would flash a console window
+    param($smi)
+    $psi = New-Object Diagnostics.ProcessStartInfo($smi, '-q -d MEMORY'); $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true
+    $p = [Diagnostics.Process]::Start($psi); $o = $p.StandardOutput.ReadToEnd(); $p.WaitForExit(); $o
+}
+function Get-RebarText([string]$Out) {
+    if ($Out -notmatch 'BAR1 Memory Usage\s+Total\s*:\s*(\d+) MiB') { return 'Resizable BAR can only be read here on NVIDIA cards. GPU-Z (below) shows it for every card.' }
+    if ([int]$Matches[1] -gt 256) { 'Resizable BAR is on. Nothing to do.' }
+    else { 'Resizable BAR is off. With an RTX 30 card or newer you can turn it on in the BIOS: switch on Above 4G Decoding and Re-Size BAR Support. Some games run a little faster with it.' }
+}
 $GpuTimer = New-Object Windows.Threading.DispatcherTimer; $GpuTimer.Interval = [TimeSpan]::FromSeconds(2)
 $GpuTimer.Add_Tick({
     if ($ui.PageGpu.Visibility -ne 'Visible') { $this.Stop(); return }
@@ -14954,6 +14980,7 @@ function Show-Gpu {
         $links['Display Driver Uninstaller (clean driver reinstall)'] = 'https://www.guru3d.com/download/display-driver-uninstaller-download/'
         foreach ($k in $links.Keys) { $b = New-Object Windows.Controls.Button; $b.Content = $k; $b.Tag = $links[$k]; $b.Style = $Window.FindResource('Ghost'); $b.Margin = '0,0,8,8'; $b.Add_Click({ Start-Process explorer.exe "`"$($this.Tag)`"" }); [void]$ui.GpuTools.Children.Add($b) }
     }
+    if ($NvSmi) { Invoke-Bg $RebarWork $NvSmi { param($out) $ui.TxtRebar.Text = Get-RebarText $out } } else { $ui.TxtRebar.Text = Get-RebarText '' }
     $script:GpuBusy = $false; $GpuTimer.Start(); $GpuTimer.Interval = [TimeSpan]::FromSeconds(2)
     if ($NvSmi) { $script:GpuBusy = $true; Invoke-Bg $GpuWork $NvSmi { param($out) $script:GpuBusy = $false; Show-GpuResult $out } } else { Show-GpuResult '' }
 }
@@ -17083,7 +17110,7 @@ $ui.BtnDropClear.Add_Click({ if ((Show-Dialog 'Clear the drop log?' 'Every drop 
 if ($null -eq $AppSettings.Alerts) { $AppSettings.Alerts = $true }
 $ui.SwAlerts.Add_Click({ Set-AppSetting 'Alerts' ([bool]$ui.SwAlerts.IsChecked); Set-Tray ([bool]$ui.SwAlerts.IsChecked) })
 
-# ---------------------------------------------------------------- announcements (a text file in the GitHub repo; empty = nothing shown)
+# ---------------------------------------------------------------- announcements: written in the keygen (part of the signed policy), else a text file in the GitHub repo; empty = nothing shown
 $AnnWork = {
     param($u)
     try {
@@ -17096,6 +17123,8 @@ function Show-Announcement([string]$Text) {
     if (-not $t -or $t -eq "$($AppSettings.AnnHidden)") { $ui.AnnBar.Visibility = 'Collapsed'; return }
     $ui.TxtAnn.Text = $t; $ui.AnnBar.Visibility = 'Visible'
 }
+$AnnFile = ''
+function Show-Note { Show-Announcement $(if ($Policy.note) { $Policy.note } else { $AnnFile }) }
 $ui.BtnAnnClose.Add_Click({ Set-AppSetting 'AnnHidden' $ui.TxtAnn.Text; $ui.AnnBar.Visibility = 'Collapsed' })
 
 # ---------------------------------------------------------------- setup codes: a short text to share a setup with a friend
@@ -17398,7 +17427,8 @@ $ui.BtnLookReset.Add_Click({ $AppSettings.LookDim = $null; Set-Look (Get-Look $n
 $Window.Add_ContentRendered({ Invoke-AfterIntro {
     if ($SelfTest -or $ScreenshotDir) { return }
     if ($AppSettings.Alerts) { Set-Tray $true }
-    Invoke-Bg $AnnWork "https://raw.githubusercontent.com/$UpdateRepo/main/announcement.txt" { param($out) Show-Announcement $out }
+    if (Test-CloudDue ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())) { Save-Cloud -Quiet }
+    Invoke-Bg $AnnWork "https://raw.githubusercontent.com/$UpdateRepo/main/announcement.txt" { param($out) $script:AnnFile = "$out"; Show-Note }
 } })
 $Window.Add_Closed({ Stop-Overlay; if ($script:Tray) { $script:Tray.Visible = $false; $script:Tray.Dispose(); $script:Tray = $null } })   # also when quit from the tray while hidden: no ghost icon
 
@@ -20404,19 +20434,22 @@ $CloudWork = {
 function Get-CloudMessage([string]$Out) {
     switch -Regex ($Out) { '^ERR:404' { 'Cloud backup is not switched on yet on the server. Try again after the next update.'; break } '^ERR:403' { 'Cloud backup only works on the PC your key is locked to.'; break } '^ERR:4' { 'The server refused the backup (it may be too big).'; break } '^ERR' { 'Could not reach the server. Check your connection.' } }
 }
-function Start-Cloud([string]$Op, $Data, [scriptblock]$Done) {
+function Start-Cloud([string]$Op, $Data, [scriptblock]$Done, [switch]$Quiet) {
     if (-not $LockOn -or -not $License.Canon) { Set-Status 'Cloud backup needs an activated key.' $true; return }
     $ui.BtnCloudPut.IsEnabled = $false; $ui.BtnCloudGet.IsEnabled = $false
-    $script:CloudDone = $Done
+    $script:CloudDone = $Done; $script:CloudQuiet = [bool]$Quiet
     Invoke-Bg $CloudWork @{ Url = $LockUrl; Op = $Op; Key = $License.Canon; Pc = Get-PcId; Data = $Data } { param($out)
         $ui.BtnCloudPut.IsEnabled = $true; $ui.BtnCloudGet.IsEnabled = $true
-        $err = Get-CloudMessage "$out"; if ($err) { Set-Status $err $true; return }
+        $err = Get-CloudMessage "$out"; if ($err) { if (-not $script:CloudQuiet) { Set-Status $err $true }; return }
         & $script:CloudDone "$out" }
 }
-$ui.BtnCloudPut.Add_Click({
+function Save-Cloud([switch]$Quiet) {
     $set = @{}; foreach ($k in $CloudKeys) { if ($null -ne $AppSettings[$k]) { $set[$k] = $AppSettings[$k] } }
-    Start-Cloud 'put' (@{ v = 1; code = Get-SetupCode; settings = $set; date = (Get-Date).ToString('s') } | ConvertTo-Json -Depth 4 -Compress) { param($out) Set-AppSetting 'CloudDate' (Get-Date).ToString('g'); $ui.TxtCloud.Text = "Backed up $($AppSettings.CloudDate)."; Set-Status 'Tweaks and settings backed up to the cloud.' }
-})
+    Start-Cloud 'put' (@{ v = 1; code = Get-SetupCode; settings = $set; date = (Get-Date).ToString('s') } | ConvertTo-Json -Depth 4 -Compress) -Quiet:$Quiet { param($out) Set-AppSetting 'CloudDate' (Get-Date).ToString('g'); Set-AppSetting 'CloudT' ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()); $ui.TxtCloud.Text = "Backed up $($AppSettings.CloudDate)."; Set-Status 'Tweaks and settings backed up to the cloud.' }
+}
+$ui.BtnCloudPut.Add_Click({ Save-Cloud })
+# only after a first backup by hand: right after a Windows reinstall this PC has nothing yet, and must not overwrite the good backup before it is restored
+function Test-CloudDue([long]$Now) { [bool]($AppSettings.CloudDate -and $LockOn -and $License.Canon -and $Now - [long]$AppSettings.CloudT -ge 604800) }
 $ui.BtnCloudGet.Add_Click({
     Start-Cloud 'get' '' { param($out)
         $d = try { (($out | ConvertFrom-Json).data | ConvertFrom-Json) } catch { $null }
@@ -20427,7 +20460,7 @@ $ui.BtnCloudGet.Add_Click({
         if ((Show-Dialog 'Settings restored' 'Restart Hype Tweaks to use the restored colors, size and layout?' @('Restart now', 'Later') 'success') -eq 'Restart now') { Restart-App }
     }
 })
-if ($AppSettings.CloudDate) { $ui.TxtCloud.Text = "Saves your tweaks and settings online with your key. Last backup: $($AppSettings.CloudDate)." }
+if ($AppSettings.CloudDate) { $ui.TxtCloud.Text = "Saves your tweaks and settings online with your key. Last backup: $($AppSettings.CloudDate). A new one is made every week." }
 
 # ---------------------------------------------------------------- invites and leaderboard (license server, only with a key)
 $ServerWork = {
@@ -22222,6 +22255,9 @@ $ui.BtnUpdManual.Add_Click({ Start-Process explorer.exe $(if ($script:UpdInfo.Pa
 # ---------------------------------------------------------------- what's new: opens by itself once after an update, later from About. One line each: Title | what it does | page (NavX) or Quick
 # To add one: put a line at the top. People see each line once, so old ones can stay. A line for a page that does not exist is caught by the self-test.
 $NewsText = @'
+Go back a version | If an update causes trouble, install the version before it with one click. | NavSettings
+Resizable BAR check | See if your NVIDIA card uses it, and what to switch on in the BIOS if not. | NavGpu
+Weekly cloud backup | After your first backup, your tweaks and settings are saved online every week by themselves. | NavSettings
 Ready to play check | One click finds what costs FPS or causes lag right now, with a button to fix it or look into it. | NavLib
 Did it help? | Pick a game and see its FPS before and after you switched tweaks. | NavSess
 PC health | Drive health, battery wear, uptime and a waiting restart in one place, in plain words. | NavCrash
@@ -22295,6 +22331,7 @@ $ui.BtnUpdNow.Add_Click({
     if (-not $r.Url -or $exe -match '\\(powershell|pwsh)\.exe$') { Start-Process explorer.exe $r.Page; Hide-UpdatePopup; return }   # running the .ps1: the release page has the exe
     if ($script:MoveJob) { Set-Status 'A game is being moved. Install the update when that is finished.' $true; return }
     if (Test-AppBusy) { Set-Status 'Something is still running in the app. Install the update when it is finished.' $true; return }
+    if ($r.Top) { Set-Content $UpdTriedFile $r.Top }   # going back: or the older version would update itself again right away
     $script:UpdExe = $exe; $script:UpdNew = "$exe.new"
     $ui.BtnUpdNow.IsEnabled = $false; $ui.BtnUpdLater.IsEnabled = $false; $ui.TxtUpdNow.Text = 'Downloading...'
     $ui.UpdProgBox.Visibility = 'Visible'; $ui.UpdProg.Value = 0; $ui.UpdProgTxt.Text = 'Starting download...'
@@ -22312,6 +22349,32 @@ $ui.BtnUpdNow.Add_Click({
         try { [void](Start-SwapHelper $PID $script:UpdNew $script:UpdExe) } catch { Show-UpdateFailed $_.Exception.Message; return }
         $script:UpdExit = $true   # end the process for sure (see the last line): the helper cannot swap the exe while it runs
         $t = New-Object Windows.Threading.DispatcherTimer; $t.Interval = [TimeSpan]::FromMilliseconds(700); $t.Add_Tick({ $this.Stop(); $Window.Close() }); $t.Start()
+    }
+})
+
+# ---------------------------------------------------------------- go back a version: installs the newest release older than this one, the same way as an update
+$ReleasesWork = {
+    param($repo)
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $l = Invoke-RestMethod "https://api.github.com/repos/$repo/releases?per_page=30" -TimeoutSec 15 -Headers @{ 'User-Agent' = 'HypeTweaks-Updater' }
+        ConvertTo-Json -Compress @(foreach ($r in $l) { $a = @($r.assets | Where-Object { $_.name -like '*.exe' })[0]; if ($a.digest -and -not $r.draft -and -not $r.prerelease) { @{ Tag = $r.tag_name; Url = $a.browser_download_url; Digest = $a.digest; Page = $r.html_url; Size = [long]$a.size; Notes = "$($r.body)" } } })
+    } catch { '' }
+}
+function Get-GoBack($List, [string]$Current) {   # -> the release to go back to, and the newest tag there is
+    $l = @($List | Where-Object { $_ -and (Test-NewerVersion $_.Tag '0.0') } | Sort-Object { [version]$_.Tag.TrimStart('v', 'V') } -Descending)
+    @($l | Where-Object { [version]$_.Tag.TrimStart('v', 'V') -lt [version]$Current })[0], $l[0].Tag
+}
+$ui.BtnGoBack.Add_Click({
+    if (Test-AppBusy) { Set-Status 'Something is still running in the app. Try again when it is finished.' $true; return }
+    $ui.BtnGoBack.IsEnabled = $false; Set-Status 'Looking for the version before this one...'
+    Invoke-Bg $ReleasesWork $UpdateRepo { param($out)
+        $ui.BtnGoBack.IsEnabled = $true
+        $old, $top = Get-GoBack $(try { $out | ConvertFrom-Json | ForEach-Object { $_ } } catch { }) $AppVersion
+        if (-not $old) { Set-Status 'No older version could be found. Check your connection and try again.' $true; return }
+        if ((Show-Dialog "Go back to $($old.Tag)?" "Hype Tweaks downloads $($old.Tag) and restarts. Your key, tweaks and settings stay. It does not install $top by itself again, only the version after that. You can still update by hand." @('Go back', 'Cancel') 'question') -ne 'Go back') { Set-Status 'Nothing was changed.'; return }
+        $script:UpdInfo = $old | Add-Member Top $top -PassThru; Show-UpdatePopup
+        $ui.BtnUpdNow.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Button]::ClickEvent)))
     }
 })
 
@@ -23716,7 +23779,20 @@ if ($SelfTest) {
     "nvidia: $(if ($NvOk) { "driver settings readable, vibrance $([HT.Native]::GetVibrance())%" } else { 'not present' })"
     # updater: version compare, and the release lookup does not throw
     if (-not (Test-NewerVersion 'v1.4' '1.3') -or (Test-NewerVersion 'v1.3' '1.3') -or (Test-NewerVersion 'v1.10' '1.9') -eq $false -or (Test-NewerVersion 'junk' '1.3')) { throw 'version compare failed' }
+    $rl = 'v1.9', 'v2.1', 'junk', 'v1.10', 'v2.0' | ForEach-Object { [pscustomobject]@{ Tag = $_ } }
+    foreach ($v in @('2.1', 'v2.0'), @('2.0', 'v1.10'), @('1.10', 'v1.9')) { $g = Get-GoBack $rl $v[0]; if ($g[0].Tag -ne $v[1] -or $g[1] -ne 'v2.1') { throw "go back from $($v[0]): $($g[0].Tag)" } }
+    if ((Get-GoBack $rl '1.9')[0] -or (Get-GoBack $null '2.1')[0]) { throw 'go back without an older version' }
+    if ((Get-RebarText "BAR1 Memory Usage`r`n        Total                : 16384 MiB") -notlike '*is on*' -or (Get-RebarText "BAR1 Memory Usage`n Total : 256 MiB") -notlike '*is off*' -or (Get-RebarText '') -notlike '*only be read*') { throw 'resizable bar' }
+    & {
+        $AppSettings = @{}; $LockOn = $true; $License = @{ Canon = 'x' }; if (Test-CloudDue 9e8) { throw 'cloud backup before the first one by hand' }
+        $AppSettings.CloudDate = 'x'; if (-not (Test-CloudDue 9e8)) { throw 'cloud backup not due' }; $AppSettings.CloudT = 9e8 - 604799; if (Test-CloudDue 9e8) { throw 'cloud backup too early' }
+        $Policy = [pscustomobject]@{ note = 'From the keygen' }; $AnnFile = 'From the file'; Show-Note; if ($ui.TxtAnn.Text -ne 'From the keygen') { throw 'announcement from the policy' }
+        $Policy = [pscustomobject]@{ serial = 1 }; Show-Note; if ($ui.TxtAnn.Text -ne 'From the file') { throw 'announcement from the file' }
+        $AnnFile = ''; Show-Note; if ($ui.AnnBar.Visibility -ne 'Collapsed') { throw 'empty announcement shown' }
+    }
+    if ($NvSmi -and (Get-RebarText (& $RebarWork $NvSmi)) -like '*only be read*') { throw 'resizable bar: nvidia-smi output not understood' }
     "latest release: $(& $UpdateCheckWork $UpdateRepo)"
+    $rl = @(& $ReleasesWork $UpdateRepo | ConvertFrom-Json | ForEach-Object { $_ }); "go back: $($rl.Count) releases, from v$AppVersion to $((Get-GoBack $rl $AppVersion)[0].Tag)"
     # updater download: the real release file passes its checksum, a wrong checksum is caught and the file removed
     $rel = (& $UpdateCheckWork $UpdateRepo) | ConvertFrom-Json; $df = Join-Path $env:TEMP 'hypetweaks-dl-test.exe'
     if ((& $UpdateDownloadWork @{ Url = $rel.Url; Digest = $rel.Digest; Dest = $df }) -ne 'OK') { throw 'update download failed' }
