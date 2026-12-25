@@ -10,7 +10,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '2.2'                           # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '2.3'                           # bump for each release; the GitHub release tag must be v<this>
 $WinBuild   = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber   # not OSVersion: Windows tells the .exe it is an old version (no Windows 10/11 entry in its manifest)
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DiscordUrl = 'https://discord.gg/DPeFnvBUHM'
@@ -4148,6 +4148,7 @@ $Xaml = @'
       <RadioButton x:Name="NavDash" Style="{StaticResource Nav}" Tag="&#xE80F;" Content="Dashboard" IsChecked="True"/>
       <RadioButton x:Name="NavRec" Style="{StaticResource Nav}" Tag="&#xE734;" Content="Recommended"/>
       <RadioButton x:Name="NavProfiles" Style="{StaticResource Nav}" Tag="&#xE8FD;" Content="Game Profiles"/>
+      <RadioButton x:Name="NavPotato" Style="{StaticResource Nav}" Tag="&#xEC48;" Content="Potato Graphics"/>
       <RadioButton x:Name="NavMon" Style="{StaticResource Nav}" Tag="&#xE7F4;" Content="Monitor"/>
       <RadioButton x:Name="NavBench" Style="{StaticResource Nav}" Tag="&#xE9D9;" Content="Benchmark"/>
       <RadioButton x:Name="NavTips" Style="{StaticResource Nav}" Tag="&#xE82F;" Content="Tips"/>
@@ -4968,6 +4969,17 @@ $Xaml = @'
           <StackPanel x:Name="ProfileList"/>
           <Border Style="{StaticResource Card}" Background="#121214" BorderBrush="#2A2A2F"><TextBlock Style="{StaticResource Small}" Foreground="#C9C9CF"
             Text="Click a profile to see and switch every tweak in it. Tweaks your PC has no hardware for (for example Wi-Fi on a desktop) are skipped."/></Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- POTATO GRAPHICS -->
+      <ScrollViewer x:Name="PagePotato" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,24,32,28">
+          <TextBlock Text="Potato Graphics" Style="{StaticResource H1}"/>
+          <TextBlock Text="The lowest graphics your games can go, for the most FPS. One click per game, and one click back." Style="{StaticResource Sub}" Margin="0,4,0,14"/>
+          <Border Style="{StaticResource Card}" Background="#121214" BorderBrush="#2A2A2F"><TextBlock Style="{StaticResource Small}" Foreground="#C9C9CF"
+            Text="Close the game first. Only its settings file is changed, never the game itself. Turn off puts your own graphics back; sensitivity, keys and sound are not touched."/></Border>
+          <StackPanel x:Name="PotatoList"/>
         </StackPanel>
       </ScrollViewer>
 
@@ -7608,6 +7620,22 @@ Pauses Spotify after a while.	Pausa Spotify después de un rato.	Pausa o Spotify
 Quieter music while gaming	Música más baja al jugar	Música mais baixa ao jogar
 Turns Spotify down when a game starts and back up when it closes, so you hear footsteps over the music.	Baja Spotify cuando empieza un juego y lo sube al cerrarlo, para que oigas los pasos.	Abaixa o Spotify quando um jogo começa e aumenta ao fechar, para você ouvir os passos.
 Works with the Spotify desktop app, no login needed. The volume here is Spotify's own, separate from your other apps. Hotkeys for play / pause, next and previous are in Settings, and the FPS overlay can show the song.	Funciona con la app de escritorio de Spotify, sin iniciar sesión. El volumen es el propio de Spotify. Los atajos para pausa, siguiente y anterior están en Ajustes, y el overlay de FPS puede mostrar la canción.	Funciona com o app de desktop do Spotify, sem login. O volume é o do próprio Spotify. Os atalhos para pausar, próxima e anterior ficam nas Configurações, e o overlay de FPS pode mostrar a música.
+Potato Graphics	Gráficos patata	Gráficos batata
+Potato	Patata	Batata
+Extreme potato	Patata extrema	Batata extrema
+Turn off	Desactivar	Desativar
+The lowest graphics your games can go, for the most FPS. One click per game, and one click back.	Los gráficos más bajos posibles en tus juegos, para tener más FPS. Un clic por juego y otro para volver.	Os gráficos mais baixos possíveis nos seus jogos, para ter mais FPS. Um clique por jogo e outro para voltar.
+Close the game first. Only its settings file is changed, never the game itself. Turn off puts your own graphics back; sensitivity, keys and sound are not touched.	Cierra el juego primero. Solo se cambia su archivo de ajustes, nunca el juego. Desactivar devuelve tus gráficos; la sensibilidad, las teclas y el sonido no se tocan.	Feche o jogo primeiro. Só o arquivo de opções dele é alterado, nunca o jogo. Desativar traz seus gráficos de volta; sensibilidade, teclas e som não são alterados.
+Lowest graphics level, plain textures, no grass and a gray sky.	Nivel gráfico más bajo, texturas simples, sin hierba y con cielo gris.	Nível gráfico mais baixo, texturas simples, sem grama e com céu cinza.
+Potato: the lowest graphics, still sharp. Extreme potato: a lower 3D resolution too, so blurry but fastest.	Patata: los gráficos más bajos, pero nítidos. Patata extrema: también una resolución 3D menor, borrosa pero lo más rápido.	Batata: os gráficos mais baixos, mas nítidos. Batata extrema: também uma resolução 3D menor, borrada mas a mais rápida.
+The lowest graphics the game has.	Los gráficos más bajos que tiene el juego.	Os gráficos mais baixos que o jogo tem.
+No supported game found yet	Aún no se encontró ningún juego compatible	Nenhum jogo compatível encontrado ainda
+Install the game, start it once and change any setting in it. Then it shows up here.	Instala el juego, inícialo una vez y cambia cualquier ajuste. Después aparecerá aquí.	Instale o jogo, abra uma vez e mude qualquer opção. Depois ele aparece aqui.
+Valorant keeps its graphics in your Riot account, so set them in the game: Settings, Video, Graphics Quality, everything on Low.	Valorant guarda sus gráficos en tu cuenta de Riot, así que cámbialos en el juego: Ajustes, Vídeo, Calidad de gráficos, todo en Bajo.	O Valorant guarda os gráficos na sua conta Riot, então mude no jogo: Configurações, Vídeo, Qualidade gráfica, tudo em Baixo.
+{1}: your own graphics are back.	{1}: tus gráficos han vuelto.	{1}: seus gráficos voltaram.
+{1} potato graphics	Gráficos patata de {1}	Gráficos batata de {1}
+The lowest graphics for Fortnite, Rainbow Six Siege, Roblox, Counter-Strike 2, Apex Legends, PUBG, Rust and more, with one click and one click back.	Los gráficos más bajos para Fortnite, Rainbow Six Siege, Roblox, Counter-Strike 2, Apex Legends, PUBG, Rust y más, con un clic y otro para volver.	Os gráficos mais baixos para Fortnite, Rainbow Six Siege, Roblox, Counter-Strike 2, Apex Legends, PUBG, Rust e mais, com um clique e outro para voltar.
+The lowest graphics in Siege, Fortnite, Roblox and 20 more games with one click, and your own graphics back with another.	Los gráficos más bajos en Siege, Fortnite, Roblox y 20 juegos más con un clic, y los tuyos de vuelta con otro.	Os gráficos mais baixos em Siege, Fortnite, Roblox e mais 20 jogos com um clique, e os seus de volta com outro.
 Go back a version	Volver a la versión anterior	Voltar uma versão
 If an update causes trouble, install the version before it with one click.	Si una actualización da problemas, instala la versión anterior con un clic.	Se uma atualização der problema, instale a versão anterior com um clique.
 Resizable BAR check	Comprobar Resizable BAR	Verificar Resizable BAR
@@ -15089,7 +15117,7 @@ $LibWork = {
         foreach ($e in (Get-Props $k)) {
             $st = switch -Regex ("$($e.Publisher)") { '^Blizzard' { 'Battle.net' } '^Electronic Arts' { 'EA' } '^Ubisoft' { 'Ubisoft' } '^Rockstar Games' { 'Rockstar' } default { $null } }
             if ("$($e.UninstallString)" -match 'Amazon Game Remover\.exe') { $st = 'Amazon' }
-            if ($st -and $e.InstallLocation -and "$($e.DisplayName)" -notmatch 'Battle\.net|EA app|Origin|Ubisoft Connect|Launcher|Social Club|Uplay') {
+            if ($st -and $e.InstallLocation -and "$($e.DisplayName)" -notmatch 'Battle\.net|EA app|Origin|Ubisoft Connect|Launcher|Social Club|Uplay|Anti-?Cheat') {
                 $go = $null
                 if ($st -eq 'Ubisoft' -and $e.PSChildName -match '^Uplay Install (\d+)$') { $go = "uplay://launch/$($Matches[1])/0" }
                 elseif ($st -eq 'Amazon' -and $e.UninstallString -match '-p\s+"?([\w.\-]+)') { $go = "amazon-games://play/$($Matches[1])" }
@@ -15786,7 +15814,8 @@ function Get-CfgRx([string]$Fmt, [string]$Key) {   # three groups: before, value
     $sec = ''; if ($Fmt -eq 'ini' -and $Key -match '^(\w+)/(.+)$') { $Key = $Matches[2]; $sec = "(?<=^\[$($Matches[1])\][ \t]*\r?\n(?:(?!\[)[^\n]*\n)*)" }   # "SECTION/Key": only in that section
     $ek = [regex]::Escape($Key)
     switch ($Fmt) {
-        'ini' { "(?m)$sec^([ \t]*$ek[ \t]*=[ \t]*)([^\r\n]*)()" } 'quoted' { "(?m)^([ \t]*`"$ek`"[ \t]+`")([^`"\r\n]*)(`")" } 'ow' { "(?m)^([ \t]*$ek[ \t]*=[ \t]*`")([^`"\r\n]*)(`")" } 'colon' { "(?m)^(${ek}:)([^\r\n]*)()" } 'attr' { "(<$ek value=`")([^`"<>]*)(`")" }
+        'ini' { "(?m)$sec^([ \t]*$ek[ \t]*=[ \t]*)([^\r\n]*)()" } 'quoted' { "(?m)^([ \t]*`"$ek`"[ \t]+`")([^`"\r\n]*)(`")" } 'ow' { "(?m)^([ \t]*$ek[ \t]*=[ \t]*`")([^`"\r\n]*)(`")" } 'colon' { "(?m)^(${ek}:)([^\r\n]*)()" } 'attr' { "(<$ek(?: value=`"|>))([^`"<>]*)(`"|</)" } 'cfg' { "(?m)^($ek[ \t]+`")([^`"\r\n]*)(`")" } 'space' { "(?m)^($ek[ \t]+)([^\r\n]*)()" }
+        'json' { if ($Key[0] -eq '"') { "($ek\s*:\s*`")([^`"]*)(`")" } else { "(`"$ek`"\s*:\s*)([\w.+-]+)()" } }   # a key in quotes: its value is text
         'xml' { if ($Key -match '^(\w+)\.([XY])$') { "(<Vector2 name=`"$($Matches[1])`">(?:(?!</Vector2>)[\s\S])*?<$($Matches[2])>)([^<]*)(</)" } else { "(<\w+ name=`"$ek`">)([^<]*)(</)" } }
     }
 }
@@ -15807,6 +15836,11 @@ function Read-TextKeep([string]$Path) {   # text plus the exact encoding (BOM or
     $pre = $enc.GetPreamble().Length
     @($enc.GetString($b, $pre, $b.Length - $pre), $enc)
 }
+function Write-CfgFile([string]$File, [string]$Text, $Enc) {   # a read-only file stays read-only
+    $item = Get-Item -LiteralPath $File; $ro = $item.IsReadOnly; if ($ro) { $item.IsReadOnly = $false }
+    [IO.File]::WriteAllText($File, $Text, $Enc)
+    if ($ro) { (Get-Item -LiteralPath $File).IsReadOnly = $true }
+}
 function Invoke-GameCfg($C) {
     if (@(Get-Process -Name $C.Proc -ErrorAction SilentlyContinue).Count) { throw "Close $($C.Name) first: it saves its own settings over these when it exits." }
     $files = Get-CfgFiles $C; if (-not $files) { throw "No settings file found. Start $($C.Name) once and change any setting." }
@@ -15814,10 +15848,8 @@ function Invoke-GameCfg($C) {
     foreach ($f in $files) {
         $t = Read-TextKeep $f; $r = Set-CfgText $t[0] $C
         if (-not $r[1]) { continue }
-        if (-not (Test-Path -LiteralPath "$f.hypebak")) { Copy-Item -LiteralPath $f "$f.hypebak" -Force }
-        $item = Get-Item -LiteralPath $f; $ro = $item.IsReadOnly; if ($ro) { $item.IsReadOnly = $false }
-        [IO.File]::WriteAllText($f, $r[0], $t[1])
-        if ($ro) { (Get-Item -LiteralPath $f).IsReadOnly = $true }
+        $bak = "$f.$(if ($C.Bak) { $C.Bak } else { 'hypebak' })"; if (-not (Test-Path -LiteralPath $bak)) { Copy-Item -LiteralPath $f $bak -Force }
+        Write-CfgFile $f $r[0] $t[1]
         $tot += $r[1]
     }
     $tot
@@ -16327,6 +16359,126 @@ function New-ProfTile([string]$Name) {   # a game at the top of Game Profiles
     $b.Tag = $Name; [Windows.Automation.AutomationProperties]::SetName($b, "$Name settings"); $b.Add_Click({ Show-Prof $this.Tag }); $b
 }
 $ui.BtnProfBack.Add_Click({ $ui.PageProf.Visibility = 'Collapsed'; $ui.PageProfiles.Visibility = 'Visible'; Show-Profiles })
+
+# ---------------------------------------------------------------- potato graphics: the lowest a game goes. "$file.hypepotato" is the settings file as it was before; turning off puts back only the
+# graphics values from it, so controls and sound changed in the meantime stay. More = on top of the Max FPS preset of the game's page, Low = everything for a game without a page, Extreme = a lower 3D
+# resolution (only where the file is known to have one). Keys a file does not have are skipped.
+function Get-SgLow($More) {   # Unreal Engine games share these
+    $s = [ordered]@{}; foreach ($k in 'ViewDistance', 'AntiAliasing', 'Shadow', 'GlobalIllumination', 'Reflection', 'PostProcess', 'Texture', 'Effects', 'Foliage', 'Shading', 'Landscape', 'Animation') { $s["sg.${k}Quality"] = '0' }
+    $s.bUseVSync = 'False'; $s.bMotionBlur = 'False'; if ($More) { foreach ($k in $More.Keys) { $s[$k] = $More[$k] } }; $s
+}
+function Get-BfLow($More) {   # Battlefield
+    $s = [ordered]@{}; foreach ($k in 'AmbientOcclusion', 'AnisotropicFilter', 'ChromaticAberration', 'DxREnabled', 'EffectsQuality', 'FilmGrain', 'LensDistortion', 'LightingQuality', 'MeshQuality', 'MotionBlurEnabled', 'PostProcessQuality', 'RaytraceReflectionQuality', 'ShadowQuality', 'TerrainQuality', 'TextureFiltering', 'TextureQuality', 'TransparentShadows', 'UndergrowthQuality', 'VSyncEnabled', 'Vignette', 'WeaponDOF') { $s["GstRender.$k"] = '0' }
+    if ($More) { foreach ($k in $More.Keys) { $s[$k] = $More[$k] } }; $s
+}
+function Get-SteamUserFiles([string]$Rest) { $sp = Get-SteamDir; if ($sp) { Get-ChildItem (Join-Path $sp "userdata\*\$Rest") -ErrorAction SilentlyContinue | ForEach-Object FullName } }
+function Get-LibraryFiles([string]$Rest) { foreach ($r in Get-GameRoots) { Join-Path $r $Rest } }   # a settings file inside the game folder
+function Get-WildFiles([string]$Path) { Get-ChildItem $Path -ErrorAction SilentlyContinue | ForEach-Object FullName }
+$GtaPotato = @{ More = [ordered]@{ AnisotropicFiltering = '0'; CityDensity = '0'; LodScale = '0' } }
+$PotatoGames = [ordered]@{
+    'Fortnite' = @{ Extreme = [ordered]@{ 'sg.ResolutionQuality' = '50'; PotentiallyUpscaledResolutionQuality = '50'; NeverUpscaledResolutionQuality = '50' } }
+    'Rainbow Six Siege' = @{ More = [ordered]@{ 'CUSTOM_QUALITY/Texture' = '0'; 'CUSTOM_QUALITY/TextureFiltering' = '0'; 'CUSTOM_QUALITY/Atmospheric' = '-1' }
+        Extreme = [ordered]@{ 'CUSTOM_QUALITY/AntiAliasing' = '0'; 'CUSTOM_QUALITY/AdaptiveRenderScalingTargetFPS' = '0'; 'CUSTOM_QUALITY/RenderScalingFactor' = '2' } }   # 35%: the game starts at 5 = 50%. AntiAliasing 0 = T-AA: DLSS and FSR have a scale of their own
+    'Roblox' = @{ }
+    'Counter-Strike 2' = @{ More = [ordered]@{ 'setting.r_csgo_cmaa_enable' = '0'; 'setting.videocfg_parallax_detail' = '0' }; Extreme = [ordered]@{ 'setting.videocfg_fsr_detail' = '4' } }
+    'Apex Legends' = @{ More = [ordered]@{ 'setting.stream_memory' = '0'; 'setting.dynamic_streaming_budget' = '0'; 'setting.mat_forceaniso' = '1'; 'setting.mat_mip_linear' = '0'; 'setting.ssao_enabled' = '0'; 'setting.ssao_quality' = '0'; 'setting.shadow_enable' = '0'; 'setting.shadow_maxdynamic' = '0'; 'setting.mat_depthfeather_enable' = '0'
+            'setting.cl_gib_allow' = '0'; 'setting.cl_ragdoll_maxcount' = '0'; 'setting.cl_ragdoll_self_collision' = '0'; 'setting.particle_cpu_level' = '0'; 'setting.volumetric_fog' = '0'; 'setting.map_detail_level' = '0' } }
+    'Rocket League' = @{ More = $(
+        $s = [ordered]@{}; foreach ($k in 'StaticDecals', 'DynamicLights', 'LightEnvironmentShadows', 'CompositeDynamicLights', 'SHSecondaryLighting', 'DirectionalLightmaps', 'bAllowLightShafts', 'Distortion', 'FilteredDistortion', 'SpeedTreeLeaves', 'SpeedTreeFronds', 'FogVolumes', 'AllowRadialBlur', 'AllowImageReflections', 'AllowImageReflectionShadowing', 'bAllowHighQualityMaterials') { $s["SystemSettings/$k"] = 'False' }
+        $s['SystemSettings/DetailMode'] = '0'; $s['SystemSettings/ParticleLODBias'] = '1'; $s['SystemSettings/MaxAnisotropy'] = '0'; $s['SystemSettings/MaxMultiSamples'] = '1'; $s) }
+    'Overwatch 2' = @{ More = [ordered]@{ EffectsQuality = '1'; ShaderQuality = '1'; PhysicsQuality = '1'; LocalFogDetail = '1'; DirectionalShadowDetail = '0'; TranslucentShadowDetail = '0'; RefractionDetail = '0'; SSAODetail = '0'; SSLRDetailLevel = '0'; MaxExtraQualityAnisotropy = '1' } }
+    'Marvel Rivals' = @{ }
+    'GTA V' = $GtaPotato
+    'FiveM' = $GtaPotato
+    'Minecraft (Java)' = @{ More = [ordered]@{ renderDistance = '4'; ao = 'false'; vignette = 'false' } }
+    'PUBG' = @{ Proc = 'TslGame'; Fmt = 'ini'; Files = { Get-WildFiles "$env:LOCALAPPDATA\TslGame\Saved\Config\*\GameUserSettings.ini" }; Low = (Get-SgLow); Extreme = [ordered]@{ 'sg.ResolutionQuality' = '70'; ScreenScale = '70' } }   # 70 is the lowest the game takes
+    'Dead by Daylight' = @{ Proc = 'DeadByDaylight*'; Fmt = 'ini'; Files = { Get-WildFiles "$env:LOCALAPPDATA\DeadByDaylight\Saved\Config\*\GameUserSettings.ini" }; Low = (Get-SgLow); Extreme = [ordered]@{ 'sg.ResolutionQuality' = '50'; ScreenResolution = '50' } }
+    'THE FINALS' = @{ Proc = 'Discovery*'; Fmt = 'ini'; Files = { Get-WildFiles "$env:LOCALAPPDATA\Discovery\Saved\Config\*\GameUserSettings.ini" }; Low = (Get-SgLow) }
+    'ARC Raiders' = @{ Proc = 'PioneerGame*'; Fmt = 'ini'; Files = { Get-WildFiles "$env:LOCALAPPDATA\PioneerGame\Saved\Config\*\GameUserSettings.ini" }; Low = (Get-SgLow) }
+    'ARK: Survival Ascended' = @{ Proc = 'ArkAscended*'; Fmt = 'ini'; Files = { Get-LibraryFiles 'ARK Survival Ascended\ShooterGame\Saved\Config\Windows\GameUserSettings.ini' }; Low = (Get-SgLow); Extreme = [ordered]@{ 'sg.ResolutionQuality' = '50' } }
+    'Rust' = @{ Proc = 'RustClient'; Fmt = 'cfg'; Files = { Get-LibraryFiles 'Rust\cfg\client.cfg' }
+        Low = [ordered]@{ 'graphics.shadowquality' = '0'; 'graphics.shadowcascades' = '1'; 'graphics.shadowdistance' = '100'; 'graphics.shadowlights' = '0'; 'graphics.contactshadows' = 'False'; 'graphics.grassshadows' = 'False'; 'graphics.impostorshadows' = 'False'; 'graphics.parallax' = '0'; 'graphics.af' = '1'; 'graphics.dof' = 'False'; 'graphics.vsync' = '0'; 'graphics.drawdistance' = '1000'
+            'effects.antialiasing' = '0'; 'effects.ao' = 'False'; 'effects.bloom' = 'False'; 'effects.lensdirt' = 'False'; 'effects.motionblur' = 'False'; 'effects.shafts' = 'False'; 'effects.vignet' = 'False'; 'effects.maxgibs' = '0'
+            'particle.quality' = '0'; 'mesh.quality' = '50'; 'tree.quality' = '50'; 'tree.meshes' = '10'; 'terrain.quality' = '0'; 'grass.quality' = '0'; 'grass.displacement' = 'False'; 'decor.quality' = '0'; 'water.quality' = '0'; 'water.reflections' = '0' }
+        Extreme = [ordered]@{ 'graphics.dlss' = '-1'; 'graphics.renderscale' = '0.5' } }
+    'Dota 2' = @{ Proc = 'dota2'; Fmt = 'quoted'; Files = { Get-SteamUserFiles '570\local\cfg\video.txt' }
+        Low = $(
+            $s = [ordered]@{ 'setting.useadvanced' = '1'; 'setting.dota_cheap_water' = 'true'; 'setting.mat_vsync' = '0'; 'setting.shaderquality' = '0'; 'setting.r_grass_quality' = '0'; 'setting.cl_globallight_shadow_mode' = '0'; 'setting.r_depth_of_field' = '0'; 'setting.r_texture_stream_mip_bias' = '2' }
+            foreach ($k in 'r_deferred_height_fog', 'r_ssao', 'r_dota_fxaa', 'r_deferred_additive_pass', 'dota_portrait_animate', 'r_deferred_specular_bloom', 'r_deferred_specular', 'dota_ambient_creatures', 'dota_ambient_cloth', 'r_dota_normal_maps', 'r_dashboard_render_quality', 'r_dota_allow_wind_on_trees', 'r_dota_allow_parallax_mapping') { $s["setting.$k"] = 'false' }; $s)
+        Extreme = [ordered]@{ 'setting.mat_viewportscale' = '0.5' } }
+    'Red Dead Redemption 2' = @{ Proc = 'RDR2'; Fmt = 'attr'; Files = { "$Docs\Rockstar Games\Red Dead Redemption 2\Settings\system.xml" }
+        Low = $(
+            $s = [ordered]@{ locked = 'false'; anisotropicFiltering = '0'; msaa = '0'; reflectionMSAA = '0'; motionBlur = 'false'; waterReflectionSSR = 'false'; waterSimulationQuality = '0'; shadowParticleShadows = 'false'; shadowLongShadows = 'false'; worldHeightShadowQuality = '0.33'; treeTessellationEnabled = 'false'; lodScale = '0.75'; grassLod = '0.5'; vSync = '0' }
+            foreach ($k in 'tessellation', 'shadowQuality', 'farShadowQuality', 'reflectionQuality', 'mirrorQuality', 'ssao', 'textureQuality', 'particleQuality', 'waterQuality', 'volumetricsQuality', 'lightingQuality', 'ambientLightingQuality', 'shadowSoftShadows', 'particleLightingQuality', 'waterRefractionQuality', 'waterReflectionQuality', 'waterLightingQuality', 'furDisplayQuality', 'shadowGrassShadows', 'scatteringVolumeQuality', 'volumetricsRaymarchQuality', 'volumetricsLightingQuality', 'terrainShadowQuality', 'decalQuality', 'POMQuality', 'treeQuality', 'deepsurfaceQuality') { $s[$k] = 'kSettingLevel_Low' }; $s)
+        Extreme = [ordered]@{ scalingMode = 'kSettingScale_Mode1o2' } }
+    'Escape from Tarkov' = @{ Proc = 'EscapeFromTarkov'; Fmt = 'json'; Files = { "$env:APPDATA\Battlestate Games\Escape from Tarkov\Settings\Graphics.ini" }   # a key in quotes is text in the file
+        Low = [ordered]@{ ShadowsQuality = '0'; TextureQuality = '0'; VSync = 'false'; OverallVisibility = '1000.0'; LodBias = '2.0'; GrassShadow = 'false'; ChromaticAberrations = 'false'; Noise = 'false'; ZBlur = 'false'; HighQualityColor = 'false'; HighQualityFog = 'false'; SdTarkovStreets = 'true'; '"SuperSampling"' = 'Off'; '"AnisotropicFiltering"' = 'Disable'; '"Ssao"' = 'Off'; '"SSR"' = 'Off'; '"CloudsQuality"' = 'Low'; '"VolumetricLight"' = 'Low' } }
+    'Battlefield 6' = @{ Proc = 'bf6'; Fmt = 'space'; Files = { "$Docs\Battlefield 6\settings", "$Docs\Battlefield 6\settings\*" | ForEach-Object { Get-WildFiles "$_\PROFSAVE*_profile" } }   # 6 = custom in this one
+        Low = (Get-BfLow ([ordered]@{ 'GstRender.OverallGraphicsQuality' = '6'; 'GstRender.VSyncMode' = '0'; 'GstRender.SunShadowQuality' = '0'; 'GstRender.LocalLightShadowQuality' = '0'; 'GstRender.ShadowFiltering' = '0'; 'GstRender.VolumetricQuality' = '0'; 'GstRender.ReflectionQuality' = '0'; 'GstRender.ScreenSpaceReflections' = '0'; 'GstRender.RaytracingAmbientOcclusion' = '0'; 'GstRender.MotionBlurWorld' = '0'; 'GstRender.MotionBlurWeapon' = '0' })) }
+    'Battlefield 2042' = @{ Proc = 'BF2042'; Fmt = 'space'; Files = { "$Docs\Battlefield 2042\settings\PROFSAVE_profile" }; Low = (Get-BfLow @{ 'GstRender.OverallGraphicsQuality' = '5' }) }
+    'Battlefield V' = @{ Proc = 'bfv'; Fmt = 'space'; Files = { "$Docs\Battlefield V\settings\PROFSAVE_profile" }; Low = (Get-BfLow @{ 'GstRender.OverallGraphicsQuality' = '5' }); Extreme = [ordered]@{ 'GstRender.ResolutionScale' = '0.5' } }   # 5 = custom
+    'Battlefield 1' = @{ Proc = 'bf1'; Fmt = 'space'; Files = { "$Docs\Battlefield 1\settings\PROFSAVE_profile" }; Low = (Get-BfLow @{ 'GstRender.OverallGraphicsQuality' = '5' }); Extreme = [ordered]@{ 'GstRender.ResolutionScale' = '0.5' } }
+}
+$PotatoFlags = @{}; foreach ($x in @('Textures', 'Lowest'), @('Edge smoothing (MSAA)', 'Off'), @('Grass', 'Off'), @('Light updates', 'Paused'), @('Sky', 'Gray'), @('Objects far away', 'Low detail')) { $v = @($GameTune.Roblox.Groups['Fast flags'] | Where-Object { $_.T -eq $x[0] })[0].Flags[$x[1]]; foreach ($k in $v.Keys) { $PotatoFlags[$k] = $v[$k] } }
+function Get-PotatoCfg([string]$Name) { $c = if ($PotatoGames[$Name].Files) { $PotatoGames[$Name].Clone() } else { (Get-GameCfg $Name).Clone() }; $c.Name = $Name; $c }
+function Get-PotatoSet([string]$Name, [string]$Level) {   # Potato or Extreme
+    $p = $PotatoGames[$Name]; $s = [ordered]@{}
+    foreach ($h in $(if ($p.Low) { $p.Low } else { $GameTune[$Name].Presets['Max FPS'] }), $p.More, $(if ($Level -eq 'Extreme') { $p.Extreme })) { if ($h) { foreach ($k in $h.Keys) { $s[$k] = $h[$k] } } }; $s
+}
+function Test-PotatoOn([string]$Text, [string]$Fmt, $Set) {   # every key the file has is at this level
+    $n = 0; foreach ($k in $Set.Keys) { $v = Get-CfgValue $Text $Fmt $k; if ($null -ne $v) { $n++; if (-not (Test-SameValue $v $Set[$k])) { return $false } } }; $n -gt 0
+}
+function Restore-Potato([string]$File, [string]$Fmt, $Keys) {   # only these keys, each place in the file on its own
+    if (-not (Test-Path -LiteralPath "$File.hypepotato")) { return }
+    $old = (Read-TextKeep "$File.hypepotato")[0]; $t = Read-TextKeep $File; $text = $t[0]
+    foreach ($k in $Keys) {
+        $rx = Get-CfgRx $Fmt $k; $was = [regex]::Matches($old, $rx); $now = [regex]::Matches($text, $rx)
+        for ($i = [math]::Min($was.Count, $now.Count) - 1; $i -ge 0; $i--) { $g = $now[$i].Groups[2]; $text = $text.Remove($g.Index, $g.Length).Insert($g.Index, $was[$i].Groups[2].Value) }   # from the end, so the places before it stay right
+    }
+    Write-CfgFile $File $text $t[1]; Remove-Item -LiteralPath "$File.hypepotato" -Force
+}
+function Set-PotatoFlags([bool]$On, [string[]]$Files = (Get-RbxFlagFiles)) {   # Roblox: RbxPotato keeps the flags from before
+    if (-not $Files -or (-not $On -and -not $AppSettings.RbxPotato)) { return }
+    $s = @{}; foreach ($k in $PotatoFlags.Keys) { $s[$k] = if ($On) { $PotatoFlags[$k] } else { $null } }
+    if (-not $On) { foreach ($x in @($AppSettings.RbxPotato)) { $k, $v = "$x" -split '=', 2; if ($s.ContainsKey($k)) { $s[$k] = $v } } }
+    elseif (-not $AppSettings.RbxPotato) { $h = Read-RbxFlags $Files[0]; Set-AppSetting 'RbxPotato' (@('on') + @($s.Keys | Where-Object { $null -ne $h[$_] } | ForEach-Object { "$_=$($h[$_])" })) }
+    Set-RbxFlags $s $Files
+    Set-AppSetting 'RbxFlags' (@(@($AppSettings.RbxFlags) | Where-Object { $_ -and -not $s.ContainsKey(("$_" -split '=')[0]) }) + @($s.Keys | Where-Object { $null -ne $s[$_] } | ForEach-Object { "$_=$($s[$_])" }))
+    if (-not $On) { Set-AppSetting 'RbxPotato' '' }
+}
+function Set-Potato([string]$Name, [string]$Level) {   # '' turns it off
+    $c = Get-PotatoCfg $Name
+    if (@(Get-Process -Name $c.Proc -ErrorAction SilentlyContinue).Count) { throw "Close $Name first: it saves its own settings over these when it exits." }
+    $files = Get-CfgFiles $c; if (-not $files) { throw "No settings file found. Start $Name once and change any setting." }
+    $all = @((Get-PotatoSet $Name 'Extreme').Keys)
+    if ($Level -and -not @($files | Where-Object { $t = (Read-TextKeep $_)[0]; @($all | Where-Object { $null -ne (Get-CfgValue $t $c.Fmt $_) }).Count }).Count) { throw "No settings file found. Start $Name once and change any setting." }
+    if ($Name -eq 'Roblox') { Set-PotatoFlags ([bool]$Level) }
+    foreach ($f in $files) { Restore-Potato $f $c.Fmt $all }   # also between the two levels: Potato has the old 3D resolution
+    if ($Level) { $c.Bak = 'hypepotato'; $c.Set = Get-PotatoSet $Name $Level; [void](Invoke-GameCfg $c) }
+}
+function Show-Potato {
+    $body = $ui.PotatoList; if ($body.IsKeyboardFocusWithin) { $script:ProfKey = [Windows.Input.Keyboard]::FocusedElement.Uid }; $body.Children.Clear(); $no = @()
+    foreach ($n in $PotatoGames.Keys) {
+        $c = Get-PotatoCfg $n; $files = @(Get-CfgFiles $c); if (-not $files) { $no += $n; continue }
+        $text = (Read-TextKeep $files[0])[0]; $x = $PotatoGames[$n].Extreme; $canX = $x -and @($x.Keys | Where-Object { $null -ne (Get-CfgValue $text $c.Fmt $_) }).Count
+        $saved = @($files | Where-Object { Test-Path -LiteralPath "$_.hypepotato" }).Count -or ($n -eq 'Roblox' -and $AppSettings.RbxPotato)
+        $lvl = if ($canX -and (Test-PotatoOn $text $c.Fmt (Get-PotatoSet $n 'Extreme'))) { 'Extreme' } elseif (Test-PotatoOn $text $c.Fmt (Get-PotatoSet $n 'Potato')) { 'Potato' } else { '' }
+        $sp = New-Object Windows.Controls.StackPanel -Property @{ Orientation = 'Horizontal' }
+        $bs = [ordered]@{ 'Potato' = 'Potato' }; if ($canX) { $bs['Extreme potato'] = 'Extreme' }; if ($saved) { $bs['Turn off'] = '' }
+        foreach ($k in $bs.Keys) {
+            $p = New-Pill $k ($bs[$k] -and $bs[$k] -eq $lvl) @($n, $bs[$k]) {
+                $n, $l = $this.Tag
+                try { Set-Potato $n $l; Add-History "potato-$n" "$n potato graphics" $(if ($l) { 'Applied' } else { 'Undone' }); Set-Status $(if ($l) { "${n}: saved. Start the game to use it." } else { "${n}: your own graphics are back." }) } catch { Set-Status $_.Exception.Message $true }
+                Show-Potato }
+            [Windows.Automation.AutomationProperties]::SetName($p, "${n}: $([HT.Live]::Of($k))"); Set-TuneKey $p "potato|$n|$k"; [void]$sp.Children.Add($p)
+        }
+        $sp.Children[$sp.Children.Count - 1].Margin = '0'
+        [void]$body.Children.Add((New-Card $n $(if ($n -eq 'Roblox') { 'Lowest graphics level, plain textures, no grass and a gray sky.' } elseif ($canX) { 'Potato: the lowest graphics, still sharp. Extreme potato: a lower 3D resolution too, so blurry but fastest.' } else { 'The lowest graphics the game has.' }) @($(if ($saved) { 'Active' })) $sp))
+    }
+    if (-not $body.Children.Count) { [void]$body.Children.Add((New-Card 'No supported game found yet' 'Install the game, start it once and change any setting in it. Then it shows up here.' @() $null)) }
+    if ($no) { [void]$body.Children.Add((New-Card 'Not set up on this PC' ($no -join ', ') @() $null)) }
+    [void]$body.Children.Add((New-Card 'Valorant' 'Valorant keeps its graphics in your Riot account, so set them in the game: Settings, Video, Graphics Quality, everything on Low.' @() $null))
+}
 
 # ---------------------------------------------------------------- PresentMon: real FPS (overlay and frame test)
 $PmPath = Join-Path $DataDir 'PresentMon.exe'
@@ -19027,6 +19179,7 @@ $Pages.NavTime = 'PageTime'; $PageWords.NavTime = 'sleep timer shutdown shut dow
 $Pages.NavRoutines = 'PageRoutines'; $PageWords.NavRoutines = 'routine routines automation automatic automate rule rules when then trigger schedule scheduled idle battery charger hot temperature start close program dim mute plan'
 $PageWords.NavMon += ' temperature history graph heat days'; $PageWords.NavAudio += ' mute mic hotkey swap switch output device headset speakers'; $PageWords.NavDisplay += ' screen setup display profile save switch position main hdr second monitor dim dimmer darken other screens'; $PageWords.NavSettings += ' language idioma espanol spanish portuguese portugues matrix theme rain'
 $Pages.NavRgb = 'PageRgb'; $PageWords.NavRgb = 'rgb lighting lights led color keyboard mouse headset openrgb dynamic lighting rainbow breathing wave'; $PageWords.NavProfiles = 'fortnite overwatch marvel rivals gta v fivem rainbow six siege r6 roblox fast flags fps limit unlock graphics settings per game competitive'
+$Pages.NavPotato = 'PagePotato'; $PageWords.NavPotato = 'potato graphics low end lowest settings ultra low blurry more fps boost siege r6 fortnite roblox cs2 apex pubg rust tarkov battlefield dota rdr2 minecraft'
 $Pages.NavTips = 'PageTips'; $PageWords.NavTips = 'tips tricks help advice how to more fps lower ping delay shortcuts upgrade ideas for your pc'
 $Pages.NavSaves = 'PageSaves'; $PageWords.NavSaves = 'game saves save backup restore progress savegame minecraft worlds cloud copy'
 $Pages.NavSess = 'PageSess'; $PageWords.NavSess = 'game sessions log history playtime hours played average fps 1% low temperature trend graph export csv did it help tweaks compare before after'
@@ -19059,7 +19212,7 @@ foreach ($n in $Pages.Keys) {
             'NavRgb' { if (-not $ScreenshotDir) { Show-Rgb } else { Show-RgbLook } } 'NavProfiles' { Show-Profiles } 'NavColor' { Show-Color } 'NavSpotify' { Update-Spotify; Show-SpOptions; $SpTimer.Start() } 'NavAbout' { Show-About } 'NavMacro' { Show-Macro; $MacroTimer.Start() } 'NavTasks' { $Tasks.Refresh(); Update-TaskStats; $TaskTimer.Start() }
             'NavAch' { Show-Ach } 'NavMon' { Show-TempHist; Show-Desk; if (-not $script:UpdChecked) { $script:UpdChecked = $true; Start-UpdateCheck } }
             'NavDrivers' { Show-Dbk } 'NavWin' { Show-UpdPause } 'NavRec' { Show-Rec } 'NavMouse' { Show-Mouse; Show-Sens } 'NavKeys' { Show-FilterKeys } 'NavPerf' { Show-Fps }
-            'NavTips' { Show-Tips } 'NavSess' { Show-Sessions } 'NavSound' { Show-Sounds } 'NavCross' { Show-Cross } 'NavAim' { Show-Aim } 'NavFiles' { Show-FindRoot; Show-Pic; Show-Ren } 'NavToolbox' { Show-Snips; Show-Clips; Show-Eye; Show-Wins; Show-HiddenTools } 'NavCtx' { if (-not $script:CtxRows) { Start-Ctx } } 'NavTime' { Show-Time } 'NavDisplay' { Show-Dim; Show-ScreenSets }
+            'NavPotato' { Show-Potato } 'NavTips' { Show-Tips } 'NavSess' { Show-Sessions } 'NavSound' { Show-Sounds } 'NavCross' { Show-Cross } 'NavAim' { Show-Aim } 'NavFiles' { Show-FindRoot; Show-Pic; Show-Ren } 'NavToolbox' { Show-Snips; Show-Clips; Show-Eye; Show-Wins; Show-HiddenTools } 'NavCtx' { if (-not $script:CtxRows) { Start-Ctx } } 'NavTime' { Show-Time } 'NavDisplay' { Show-Dim; Show-ScreenSets }
             'NavGpu' { Show-Gpu } 'NavAudio' { Show-Audio; Show-Mixer; Show-Eq; Show-AudKeys } 'NavStorage' { if (-not $script:DiskShown) { $script:DiskShown = $true; Show-Storage } } 'NavSec' { if (-not $script:SecShown) { $script:SecShown = $true; Show-Security } }
             'NavLib' { if (-not $ScreenshotDir -and -not (Test-Path -LiteralPath $FoundFile)) { Start-LibScan -Deep } elseif ($null -eq $script:LibGames) { Start-LibScan } else { Show-Lib }; Start-SteamUpd; if (-not $script:CapsShown) { $script:CapsShown = $true; Start-CapScan } } 'NavFpsTool' { Show-FpsTool } 'NavHist' { Show-History } 'NavHwid' { if (-not $script:HwidItems) { Show-Hwid } } 'NavSpecs' { Show-Specs } 'NavStretch' { Show-Stretch } 'NavOc' { Show-Oc }
         }
@@ -21305,6 +21458,7 @@ $AboutInfo.NavCtx = 'Switch the entries that programs added to the Windows right
 $AboutInfo.NavAim = 'A reaction test and an aim test that keep your results, so you can see if a mouse or tweak change helped.'
 $AboutInfo.NavAch = 'Achievements, levels and a rank for how you use the app and your PC, and pictures of your rank and your PC to share.'
 $AboutInfo.NavRgb = 'One color or effect for your keyboard, mouse, headset and other lights, through Windows or OpenRGB, and a button that puts your old lighting back.'
+$AboutInfo.NavPotato = 'The lowest graphics for Fortnite, Rainbow Six Siege, Roblox, Counter-Strike 2, Apex Legends, PUBG, Rust and more, with one click and one click back.'
 $AboutInfo.NavTips = 'Short tips on FPS, input delay, network, display, sound, Windows shortcuts and upgrades, and what stands out on your own PC.'
 $AboutInfo.NavSaves = 'Finds where your games keep their saves, makes dated backups (also by itself when a game closes) and puts them back when you need them.'
 $AboutInfo.NavSound = 'Play your own wav and mp3 files with a click or a hotkey, each with its own volume, on the output device you pick.'
@@ -22255,6 +22409,7 @@ $ui.BtnUpdManual.Add_Click({ Start-Process explorer.exe $(if ($script:UpdInfo.Pa
 # ---------------------------------------------------------------- what's new: opens by itself once after an update, later from About. One line each: Title | what it does | page (NavX) or Quick
 # To add one: put a line at the top. People see each line once, so old ones can stay. A line for a page that does not exist is caught by the self-test.
 $NewsText = @'
+Potato Graphics | The lowest graphics in Siege, Fortnite, Roblox and 20 more games with one click, and your own graphics back with another. | NavPotato
 Go back a version | If an update causes trouble, install the version before it with one click. | NavSettings
 Resizable BAR check | See if your NVIDIA card uses it, and what to switch on in the BIOS if not. | NavGpu
 Weekly cloud backup | After your first backup, your tweaks and settings are saved online every week by themselves. | NavSettings
@@ -24058,7 +24213,7 @@ if ($SelfTest) {
     $ga.Deep = $false; if (@((& $LibWork $ga | ConvertFrom-Json) | ForEach-Object { $_ } | Where-Object { $_.Dir -like "$gr*" }).Count -ne 5) { throw 'found games not remembered' }
     $AppSettings.HiddenGames = @('Godot One'); Set-LibGames; Show-Lib; if (@($script:LibGames | Where-Object { $_.Name -eq 'Godot One' }).Count -or $ui.BtnLibHidden.Visibility -ne 'Visible') { throw 'hide game' }
     $AppSettings.Remove('HiddenGames'); Remove-Item $gr -Recurse -Force; $script:LibFound = @($script:LibFound | Where-Object { $_.Dir -notlike "$gr*" }); Set-LibGames; Show-Lib
-    if (@($script:LibGames | Where-Object { -not $_.Name -or -not $_.Dir -or -not ($_.Launch -or $_.Exe) }).Count) { throw 'game without a way to start it' }
+    $bad = @($script:LibGames | Where-Object { -not $_.Name -or -not $_.Dir -or -not ($_.Launch -or $_.Exe) }); if ($bad) { throw "game without a way to start it: $(@($bad | ForEach-Object { "$($_.Name) [$($_.Dir)]" }) -join ', ')" }
     if ((ConvertTo-Mac '02-1a-2b-3c-4d-5e') -ne '021A2B3C4D5E' -or (ConvertTo-Mac '01-00-5E-00-00-01') -or (ConvertTo-Mac 'xyz') -or (ConvertTo-Mac '00:00:00:00:00:00')) { throw 'mac parse' }
     foreach ($i in 1..50) { $m = New-RandomMac; if (-not (ConvertTo-Mac $m) -or "$($m[1])" -notmatch '[26AE]') { throw "random mac $m" } }
     if ((Format-Mac '021A2B3C4D5E') -ne '02-1A-2B-3C-4D-5E') { throw 'mac format' }
@@ -25100,6 +25255,38 @@ exit 87
             }
         } finally { $script:GameExes = $gx; foreach ($k in $keep.Keys) { $AppSettings[$k] = $keep[$k] }; Remove-Item -LiteralPath $SettingsFile, $ScreenUndoFile -Force -ErrorAction SilentlyContinue; $SettingsFile = $sf0; $ScreenUndoFile = $uf0 }
     }
+    & {
+        # potato graphics: every game with a made-up file holding all its keys; on, extreme, off gives the same file back, and a setting changed in between stays
+        $pg0 = $PotatoGames; $gc0 = $GameCfgs; $keep = @{}; foreach ($k in 'RbxPotato', 'RbxFlags') { $keep[$k] = $AppSettings[$k]; $AppSettings[$k] = $null }; $sf0 = $SettingsFile; $pd = Join-Path $env:TEMP "ht-potato-$PID"; [void](New-Item $pd -ItemType Directory -Force); $SettingsFile = "$pd\settings.json"; $DataDir = $pd
+        try {
+            function Get-RbxFlagFiles { "$pd\flags\ClientAppSettings.json" }; $GameCfgs = @($gc0 | ForEach-Object { $_.Clone() }); $PotatoGames = [ordered]@{}; foreach ($n in $pg0.Keys) { $PotatoGames[$n] = $pg0[$n].Clone() }
+            foreach ($n in $PotatoGames.Keys) {
+                $c = Get-PotatoCfg $n; $f = "$pd\$($n -replace '\W').txt"; $src = if ($PotatoGames[$n].Files) { $PotatoGames[$n] } else { Get-GameCfg $n }; $src.Files = [scriptblock]::Create("'$f'"); $src.Proc = 'zzz-no-such-game'
+                $sec = [ordered]@{}; foreach ($k in (Get-PotatoSet $n 'Extreme').Keys) { $a, $b = if ($k -match '/') { $k -split '/' } else { 'S', $k }; if (-not $sec[$a]) { $sec[$a] = @() }; $sec[$a] += $b }; $i = 90
+                $line = { param($k, $v) switch ($c.Fmt) { 'ini' { "$k=$v" } 'quoted' { "`t`"$k`"`t`t`"$v`"" } 'ow' { "$k = `"$v`"" } 'colon' { "${k}:$v" } 'attr' { if ("$v" -match '5$') { "  <$k>$v</$k>" } else { "  <$k value=`"$v`" />" } } 'xml' { "<int name=`"$k`">$v</int>" } 'cfg' { "$k `"$v`"" } 'space' { "$k $v" } 'json' { if ($k -match '^"') { "  ${k}: `"$v`"," } else { "  `"$k`": $v," } } } }
+                $txt = (@(foreach ($a in $sec.Keys) { "[$a]"; foreach ($k in $sec[$a]) { & $line $k ($i++) } }) + (& $line 'MyOwnKey' '7')) -join "`r`n"; [IO.File]::WriteAllText($f, $txt)
+                $now = { [IO.File]::ReadAllText($f) }; $lvl = { param($l) Test-PotatoOn (& $now) $c.Fmt (Get-PotatoSet $n $l) }
+                if ((& $lvl 'Potato') -or (& $lvl 'Extreme')) { throw "potato ${n}: on before it was" }
+                Set-Potato $n 'Extreme'; if (-not (& $lvl 'Extreme') -or -not (Test-Path "$f.hypepotato") -or (Test-Path "$f.hypebak")) { throw "potato ${n}: extreme" }
+                Set-Potato $n 'Potato'; if (-not (& $lvl 'Potato')) { throw "potato ${n}: potato" }
+                if ($PotatoGames[$n].Extreme) { if (& $lvl 'Extreme') { throw "potato ${n}: 3D resolution not back" } }
+                [IO.File]::WriteAllText($f, (& $now).Replace((& $line 'MyOwnKey' '7'), (& $line 'MyOwnKey' '8'))); Set-Potato $n ''
+                if ((& $now) -cne $txt.Replace((& $line 'MyOwnKey' '7'), (& $line 'MyOwnKey' '8')) -or (Test-Path "$f.hypepotato")) { throw "potato ${n}: off: $(& $now)" }
+                $src.Proc = (Get-Process -Id $PID).ProcessName; $no = $false; try { Set-Potato $n 'Potato' } catch { $no = $true }; $src.Proc = 'zzz-no-such-game'; if (-not $no -or (Test-Path "$f.hypepotato")) { throw "potato ${n}: changed while running" }
+            }
+            # the same key in two places gets its own value back; a file with none of the keys is refused
+            $f = "$pd\two.txt"; $PotatoGames.PUBG.Files = [scriptblock]::Create("'$f'"); [IO.File]::WriteAllText($f, "[A]`nbUseVSync=True`n[B]`nbUseVSync=False`n"); Set-Potato 'PUBG' 'Potato'; if ([IO.File]::ReadAllText($f) -match 'True') { throw 'potato: second place' }; Set-Potato 'PUBG' ''; if ([IO.File]::ReadAllText($f) -cne "[A]`nbUseVSync=True`n[B]`nbUseVSync=False`n") { throw 'potato: two places' }
+            [IO.File]::WriteAllText($f, "[A]`nx=1`n"); $no = $false; try { Set-Potato 'PUBG' 'Potato' } catch { $no = $true }; if (-not $no) { throw 'potato: file without the keys' }
+            # Roblox flags: one of your own with the same name comes back, the others go
+            $rf = Get-RbxFlagFiles; Set-RbxFlags @{ DFIntTextureQualityOverride = '3'; Mine = '7' } @($rf); Set-Potato 'Roblox' 'Potato'; if ((Read-RbxFlags $rf).DFIntTextureQualityOverride -ne '0' -or -not (Get-SavedRbxFlags).Count) { throw 'potato: flags on' }
+            Set-Potato 'Roblox' ''; $h = Read-RbxFlags $rf; if ($h.Count -ne 2 -or $h.DFIntTextureQualityOverride -ne '3' -or $h.Mine -ne '7' -or $AppSettings.RbxPotato) { throw "potato: flags off: $($h | ConvertTo-Json -Compress)" }
+            # the page: a click on every kind of button
+            $ui.NavPotato.IsChecked = $true; if ($ui.PagePotato.Visibility -ne 'Visible' -or $ui.PotatoList.Children.Count -ne $PotatoGames.Count + 1) { throw "potato page: $($ui.PotatoList.Children.Count)" }
+            $press = { param($i) $ui.PotatoList.Children[0].FindName('Slot').Content.Children[$i].RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }; $pills = { @($ui.PotatoList.Children[0].FindName('Slot').Content.Children | ForEach-Object { "$($_.Content)$(if ($_.Style -eq $Window.FindResource('Picked')) { '*' })" }) -join ',' }
+            $see = @(& $pills); & $press 1; $see += & $pills; & $press 0; $see += & $pills; & $press 2; $see += & $pills; if (($see -join ' | ') -ne 'Potato,Extreme potato | Potato,Extreme potato*,Turn off | Potato*,Extreme potato,Turn off | Potato,Extreme potato') { throw "potato buttons: $($see -join ' | ')" }
+        } finally { $PotatoGames = $pg0; $GameCfgs = $gc0; $SettingsFile = $sf0; foreach ($k in $keep.Keys) { $AppSettings[$k] = $keep[$k] }; Remove-Item $pd -Recurse -Force -ErrorAction SilentlyContinue; $ui.NavDash.IsChecked = $true }
+        "potato graphics: ok ($($PotatoGames.Count) games)"
+    }
     'game tests: ok'
     # END TEST game
     # TEST core
@@ -25414,7 +25601,7 @@ if ($ScreenshotDir) {
     $Window.WindowStartupLocation = 'Manual'; $Window.Left = -5000; $Window.Top = 0
     $script:Shots = @('NavDash', 'NavAbout', 'NavPerf', 'NavMon', 'NavClean', 'NavSettings', 'NavDisplay', 'NavNet', 'NavPad', 'NavApps', 'NavTools', 'NavFixer', 'NavInput', 'NavProfiles', 'NavColor', 'NavTasks', 'NavBench', 'NavDebloat', 'NavFans', 'NavRec', 'NavMouse', 'NavKeys', 'NavBoost', 'NavGpu', 'NavAudio', 'NavSvc', 'NavStorage', 'NavSec', 'NavLib', 'NavFpsTool', 'NavHist', 'NavHwid', 'NavSpecs', 'NavStretch', 'NavOc', 'Tcp', 'GamePing', 'LibCfg', 'SetGen', 'Curves', 'Health', 'MonMore', 'CleanMore', 'Speed', 'Sys', 'Upd', 'Mac', 'FpsBa'); $script:ShotIdx = -1
     $script:Shots += 'NavCross', 'NavAim', 'NavTime', 'NavAch', 'Desk'
-    $script:Shots += 'NavFiles', 'NavToolbox'; $script:Shots += 'NavNetTools', 'WifiTool'
+    $script:Shots += 'NavPotato', 'NavFiles', 'NavToolbox'; $script:Shots += 'NavNetTools', 'WifiTool'
     $script:Shots += 'NavRoutines', 'Quick', 'News', 'NavCtx', 'Rename', 'Shred', 'Clips'
     $ShotScroll = @{ Mac = 'NavNet', 'MacList'; SetGen = 'NavSettings', 'ThemeRow'; GamePing = 'NavNet', 'GamePingList'; LibCfg = 'NavLib', 'GameCfgList'; Tcp = 'NavNet', 'ListTcp'; Curves = 'NavPad', 'CurveLine'; Health = 'NavDash', 'HealthList'; MonMore = 'NavMon', 'BtnGpuBack'; CleanMore = 'NavClean', 'BtnCleanAll'; FpsBa = 'NavFpsTool', 'FpsRuns' }   # page, element scrolled into view
     $ShotScroll.WifiTool = 'NavNetTools', 'WifiOut'

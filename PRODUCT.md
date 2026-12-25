@@ -13,7 +13,7 @@ Website: static HTML/CSS in `docs/`, served by GitHub Pages from this repository
 PC gamers on Windows 10/11 who want higher, steadier FPS and lower input and network latency without hunting through registry guides, forum posts and a dozen separate tools. They download a small exe, get a key by messaging stayhypedornun on Discord, and tune their PC in one sitting.
 
 ## Product Purpose
-Hype Tweaks is a Windows performance, latency and network tweaker. It applies 174 tweaks across 58 pages (FPS and scheduler, GPU, overclocking, fans, input and mouse, display and stretched resolutions, network and DNS, privacy and debloat, cleanup, storage, security), plus gaming tools (Game Hub launcher, FPS overlay and test, benchmark, macros, Spotify widget). Success: a player opens it, presses Optimize Now, and their PC is measurably snappier, with nothing they can't undo.
+Hype Tweaks is a Windows performance, latency and network tweaker. It applies 174 tweaks across 59 pages (FPS and scheduler, GPU, overclocking, fans, input and mouse, display and stretched resolutions, network and DNS, privacy and debloat, cleanup, storage, security), plus gaming tools (Game Hub launcher, FPS overlay and test, benchmark, macros, Spotify widget). Success: a player opens it, presses Optimize Now, and their PC is measurably snappier, with nothing they can't undo.
 
 ## Positioning
 Every change is backed up and can be undone, one by one or all at once, with a History of everything applied. Tweaks are picked for the user's own hardware (Recommended page), the app predicts FPS for popular games on their GPU, and it updates itself from GitHub releases. All in one app instead of a pile of scripts.
@@ -35,7 +35,7 @@ Users find it through Discord and word of mouth, download `Hype.Tweaks.exe` from
 
 ## Evidence on Hand
 - Real app screenshots can be rendered at any time (`HypeTweaks.ps1 -ScreenshotDir <dir>`); a set exists for every page.
-- Real numbers from the app: 174 tweaks, 58 pages, every tweak with its own Undo.
+- Real numbers from the app: 174 tweaks, 59 pages, every tweak with its own Undo.
 - No testimonials, user counts, benchmarks or press exist. Do not fabricate them.
 
 ## Product Principles
