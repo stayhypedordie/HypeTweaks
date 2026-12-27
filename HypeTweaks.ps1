@@ -10,7 +10,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '2.4'                           # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '3.0'                           # bump for each release; the GitHub release tag must be v<this>
 $WinBuild   = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber   # not OSVersion: Windows tells the .exe it is an old version (no Windows 10/11 entry in its manifest)
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DiscordUrl = 'https://discord.gg/DPeFnvBUHM'
@@ -3881,11 +3881,11 @@ $Xaml = @'
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
         <Grid Background="Transparent">
           <Border x:Name="Bd" CornerRadius="7" Margin="2,8,2,9" Background="Transparent"/>
-          <StackPanel Orientation="Horizontal" Margin="14,15,14,17" VerticalAlignment="Center">
-            <TextBlock x:Name="Ico" Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" FontFamily="{StaticResource Icons}" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="#8E8E96"/>
+          <StackPanel Orientation="Horizontal" Margin="12,15,12,17" VerticalAlignment="Center">
+            <TextBlock x:Name="Ico" Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" FontFamily="{StaticResource Icons}" FontSize="13" VerticalAlignment="Center" Margin="0,0,7,0" Foreground="#8E8E96"/>
             <ContentPresenter VerticalAlignment="Center"/>
           </StackPanel>
-          <Border x:Name="Line" Height="2" CornerRadius="1" VerticalAlignment="Bottom" Margin="12,0" Background="{StaticResource AccentBrush}" RenderTransformOrigin="0.5,0.5"><Border.RenderTransform><ScaleTransform ScaleX="0"/></Border.RenderTransform></Border>
+          <Border x:Name="Line" Height="2" CornerRadius="1" VerticalAlignment="Bottom" Margin="10,0" Background="{StaticResource AccentBrush}" RenderTransformOrigin="0.5,0.5"><Border.RenderTransform><ScaleTransform ScaleX="0"/></Border.RenderTransform></Border>
         </Grid>
         <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#141417"/><Setter Property="Foreground" Value="#E6E6EA"/></Trigger>
@@ -4147,6 +4147,7 @@ $Xaml = @'
       <TextBlock Tag="OVERVIEW" Style="{StaticResource Label}" Margin="22,0,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
       <RadioButton x:Name="NavDash" Style="{StaticResource Nav}" Tag="&#xE80F;" Content="Dashboard" IsChecked="True"/>
       <RadioButton x:Name="NavRec" Style="{StaticResource Nav}" Tag="&#xE734;" Content="Recommended"/>
+      <RadioButton x:Name="NavTune" Style="{StaticResource Nav}" Tag="&#xE9F5;" Content="Auto Tune"/>
       <RadioButton x:Name="NavProfiles" Style="{StaticResource Nav}" Tag="&#xE8FD;" Content="Game Profiles"/>
       <RadioButton x:Name="NavPotato" Style="{StaticResource Nav}" Tag="&#xEC48;" Content="Potato Graphics"/>
       <RadioButton x:Name="NavMon" Style="{StaticResource Nav}" Tag="&#xE7F4;" Content="Monitor"/>
@@ -4356,6 +4357,31 @@ $Xaml = @'
           <WrapPanel x:Name="TipCats" Margin="0,0,0,8"/>
           <TextBlock x:Name="TxtTipNone" Style="{StaticResource Small}" Margin="0,8,0,0" Visibility="Collapsed"/>
           <StackPanel x:Name="TipList"/>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- AUTO TUNE -->
+      <ScrollViewer x:Name="PageTune" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,24,32,28">
+          <TextBlock Text="Auto Tune" Style="{StaticResource H1}"/>
+          <TextBlock Text="A plan for your PC, and a test in your own game that shows which tweaks really give you FPS." Style="{StaticResource Sub}" Margin="0,4,0,8"/>
+          <TextBlock Text="1. Your plan" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}" Margin="0,0,0,10"><StackPanel>
+            <TextBlock Text="WHAT DO YOU PLAY?" Style="{StaticResource Label}" Margin="0,0,0,6"/><WrapPanel x:Name="PlanGames"/>
+            <TextBlock Text="WHAT MATTERS MOST?" Style="{StaticResource Label}" Margin="0,8,0,6"/><WrapPanel x:Name="PlanGoals"/>
+            <TextBlock x:Name="TxtPlan" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,10,0,0"/>
+            <StackPanel x:Name="PlanList"/>
+            <Button x:Name="BtnPlan" Content="Apply this plan" Style="{StaticResource Btn}" HorizontalAlignment="Left" Margin="0,14,0,0"/>
+          </StackPanel></Border>
+          <TextBlock x:Name="HeadTune" Text="2. Test it in your game" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}" Margin="0,0,0,10"><StackPanel>
+            <TextBlock x:Name="TxtTuneHead" FontSize="20" FontWeight="Bold" Foreground="White" TextWrapping="Wrap"/>
+            <TextBlock x:Name="TxtTune" Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+            <StackPanel x:Name="TunePick"><TextBlock Text="GAME" Style="{StaticResource Label}" Margin="0,12,0,6"/><WrapPanel x:Name="TuneGames"/></StackPanel>
+            <ProgressBar x:Name="TuneBar" Style="{StaticResource Bar}" Height="4" Margin="0,12,0,0" Visibility="Collapsed"/>
+            <WrapPanel x:Name="TuneBtns" Margin="0,14,0,-8"/>
+          </StackPanel></Border>
+          <StackPanel x:Name="TuneLog"/>
         </StackPanel>
       </ScrollViewer>
 
@@ -5516,8 +5542,9 @@ $Xaml = @'
                 <WrapPanel MaxWidth="262">
                   <Button x:Name="BtnAboutTour" Content="Take the tour" Style="{StaticResource Ghost}" Margin="0,0,8,8"/>
                   <Button x:Name="BtnAboutDiscord" Content="Join our Discord" Style="{StaticResource Ghost}" Margin="0,0,0,8"/>
-                  <Button x:Name="BtnAboutNews" Content="What's new" Style="{StaticResource Ghost}" Margin="0,0,8,0"/>
-                  <Button x:Name="BtnAboutBug" Content="Report a problem" Style="{StaticResource Ghost}" Margin="0"/></WrapPanel>
+                  <Button x:Name="BtnAboutNews" Content="What's new" Style="{StaticResource Ghost}" Margin="0,0,8,8"/>
+                  <Button x:Name="BtnAboutBug" Content="Report a problem" Style="{StaticResource Ghost}" Margin="0,0,0,8"/>
+                  <Button x:Name="BtnAboutReport" Content="Copy support report" Style="{StaticResource Ghost}" Margin="0"/></WrapPanel>
               </StackPanel>
             </Grid>
           </Border>
@@ -5795,6 +5822,7 @@ $Xaml = @'
               <Button x:Name="BtnFpsProcs" Content="Refresh list" Style="{StaticResource Ghost}" HorizontalAlignment="Right" Margin="0" Padding="10,4"/></Grid>
             <WrapPanel x:Name="FpsProcs"/>
             <TextBlock Text="LENGTH" Style="{StaticResource Label}" Margin="0,8,0,6"/>
+            <WrapPanel x:Name="FpsTimes"/>
             <Grid><WrapPanel x:Name="FpsDur"/>
               <Button x:Name="BtnFpsRun" Content="Start test" Style="{StaticResource Btn}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0"/></Grid>
             <ProgressBar x:Name="FpsRunBar" Style="{StaticResource Bar}" Height="4" Margin="0,10,0,0" Visibility="Collapsed"/>
@@ -5816,6 +5844,9 @@ $Xaml = @'
             <StackPanel x:Name="LagList" Margin="0,4,0,0"/>
           </StackPanel></Border>
           <TextBlock Text="Results" Style="{StaticResource H2}"/>
+          <Border x:Name="FpsCmp" Style="{StaticResource Card}" Margin="0,0,0,10" Visibility="Collapsed"><Grid>
+            <TextBlock x:Name="TxtFpsCmp" TextWrapping="Wrap" Margin="0,0,250,0"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center"><Button x:Name="BtnCmpShare" Content="Share as picture" Style="{StaticResource Ghost}" Margin="0,0,8,0"/><Button x:Name="BtnCmpClose" Content="Close" Style="{StaticResource Ghost}" Margin="0"/></StackPanel></Grid></Border>
           <StackPanel x:Name="FpsRuns"/>
         </StackPanel>
       </ScrollViewer>
@@ -6699,6 +6730,10 @@ $Xaml = @'
         </StackPanel>
       </Border>
     </Grid>
+    <Border x:Name="TryBar" Grid.ColumnSpan="2" Grid.RowSpan="3" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="20,0,20,44" MaxWidth="760" CornerRadius="10" Background="#141416" BorderBrush="#FF2E4A" BorderThickness="1" Padding="18,12">
+      <DockPanel><StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="18,0,0,0" VerticalAlignment="Center"><Button x:Name="BtnTryKeep" Content="Keep it" Style="{StaticResource Btn}"/><Button x:Name="BtnTryUndo" Content="Undo now" Style="{StaticResource Ghost}" Margin="0"/></StackPanel>
+        <TextBlock x:Name="TxtTry" TextWrapping="Wrap" VerticalAlignment="Center"/></DockPanel>
+    </Border>
     <Grid x:Name="NewsOverlay" Grid.ColumnSpan="2" Grid.RowSpan="3" Visibility="Collapsed" Background="#C0000000" KeyboardNavigation.TabNavigation="Cycle">
       <Border Width="600" MaxHeight="620" Margin="20,40" HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="10" Background="#111113" BorderBrush="#3A3A40" BorderThickness="1" Padding="28,24">
         <DockPanel>
@@ -9383,7 +9418,6 @@ Stop the tour	Parar la visita	Parar o tour
 Welcome to {1}	Te damos la bienvenida a {1}	Boas-vindas ao {1}
 Press Optimize Now for the recommended tweaks. It asks first, and every change can be undone. Want every page and setting? Pick All pages at the bottom right.	Pulsa Optimizar ahora para los ajustes recomendados. Pregunta antes, y todo se puede deshacer. ¿Quieres todas las páginas? Elige Todas las páginas abajo a la derecha.	Aperte Otimizar agora para os ajustes recomendados. Ele pergunta antes, e tudo pode ser desfeito. Quer todas as páginas? Escolha Todas as páginas embaixo à direita.
 Show me all pages	Ver todas las páginas	Ver todas as páginas
-Press Optimize Now on the Dashboard for the safe, recommended tweaks; every change can be undone. The tour shows you the main pages in a minute.	Pulsa Optimizar ahora en el Panel para los ajustes seguros y recomendados; todo se puede deshacer. La visita te enseña las páginas principales en un minuto.	Aperte Otimizar agora no Painel para os ajustes seguros e recomendados; tudo pode ser desfeito. O tour mostra as páginas principais em um minuto.
 Show me around	Enséñame la app	Me mostre o app
 Could not find the driver settings for {1}.	No se encontraron los ajustes del controlador de {1}.	Não foi possível achar as opções do driver de {1}.
 Changing the MAC address of {1} (it reconnects in a few seconds)...	Cambiando la dirección MAC de {1} (se reconecta en unos segundos)...	Mudando o endereço MAC de {1} (reconecta em alguns segundos)...
@@ -11431,6 +11465,124 @@ Purple	Morado	Roxo
 Orange	Naranja	Laranja
 Pink	Rosa	Rosa
 Blue	Azul	Azul
+Auto Tune	Ajuste automático	Ajuste automático
+A plan for your PC, and a test in your own game that shows which tweaks really give you FPS.	Un plan para tu PC y una prueba en tu propio juego que muestra qué ajustes te dan FPS de verdad.	Um plano para o seu PC e um teste no seu próprio jogo que mostra quais ajustes dão FPS de verdade.
+1. Your plan	1. Tu plan	1. Seu plano
+2. Test it in your game	2. Pruébalo en tu juego	2. Teste no seu jogo
+WHAT DO YOU PLAY?	¿A QUÉ JUEGAS?	O QUE VOCÊ JOGA?
+WHAT MATTERS MOST?	¿QUÉ ES LO MÁS IMPORTANTE?	O QUE MAIS IMPORTA?
+Shooters	Shooters	Jogos de tiro
+Battle royale	Battle royale	Battle royale
+MMO and MOBA	MMO y MOBA	MMO e MOBA
+Big single-player games	Juegos grandes de un jugador	Jogos grandes para um jogador
+A bit of everything	Un poco de todo	Um pouco de tudo
+Highest FPS	Máximos FPS	Máximo de FPS
+Lowest delay	Mínimo retraso	Menor atraso
+Quiet and cool	Silencioso y fresco	Silencioso e frio
+Apply this plan	Aplicar este plan	Aplicar este plano
+Your plan turns on {1} tweaks. Every one is backed up and has its own Undo.	Tu plan activa {1} ajustes. Cada uno tiene copia y su propio Deshacer.	Seu plano liga {1} ajustes. Cada um tem backup e seu próprio Desfazer.
+Everything in this plan is already on.	Todo lo de este plan ya está activado.	Tudo neste plano já está ligado.
+Windows game settings	Ajustes de juego de Windows	Configurações de jogo do Windows
+Power	Energía	Energia
+NVIDIA driver	Controlador NVIDIA	Driver NVIDIA
+Background work	Trabajo en segundo plano	Trabalho em segundo plano
+GPU scheduling	Programación de la GPU	Agendamento da GPU
+Power throttling	Limitación de energía	Limitação de energia
+Getting PresentMon first (1 MB). Press Start again in a moment.	Primero se descarga PresentMon (1 MB). Pulsa Empezar otra vez en un momento.	Baixando o PresentMon primeiro (1 MB). Aperte Iniciar de novo daqui a pouco.
+You are trying a tweak right now. Keep it or undo it first.	Ahora mismo estás probando un ajuste. Consérvalo o deshazlo primero.	Você está testando um ajuste agora. Mantenha ou desfaça primeiro.
+There is nothing to test on this PC: no tweak that changes FPS fits it.	No hay nada que probar en este PC: ningún ajuste que cambie los FPS le sirve.	Não há nada para testar neste PC: nenhum ajuste que muda o FPS serve nele.
+Start {1} first.	Abre primero {1}.	Abra {1} primeiro.
+The test is done. Go back to Hype Tweaks.	La prueba terminó. Vuelve a Hype Tweaks.	O teste terminou. Volte ao Hype Tweaks.
+Something caps your FPS	Algo limita tus FPS	Algo limita seu FPS
+Your FPS sits at your monitor's {1} Hz, so no tweak can show a gain. Turn off V-Sync and FPS caps in the game, then test again.	Tus FPS se quedan en los {1} Hz de tu monitor, así que ningún ajuste puede mostrar mejora. Quita V-Sync y los límites de FPS del juego y prueba otra vez.	Seu FPS fica nos {1} Hz do seu monitor, então nenhum ajuste consegue mostrar ganho. Desligue o V-Sync e os limites de FPS no jogo e teste de novo.
+Test again	Probar otra vez	Testar de novo
+Go on anyway	Seguir igualmente	Continuar mesmo assim
+Skipped {1}: {2}	Se omitió {1}: {2}	{1} foi pulado: {2}
+Not everything went back: {1}	No todo volvió atrás: {1}	Nem tudo voltou: {1}
+Everything Auto Tune changed is back to how it was. Restart to fully apply.	Todo lo que cambió el ajuste automático está como antes. Reinicia para aplicarlo del todo.	Tudo o que o ajuste automático mudou voltou ao que era. Reinicie para aplicar por completo.
+First, how it runs now	Primero, cómo va ahora	Primeiro, como está agora
+Open {1} and go to a spot you can repeat, like the same training map. Press Start test and play the same way for about two minutes: it measures 3 times 30 seconds.	Abre {1} y ve a un lugar que puedas repetir, como el mismo mapa de entrenamiento. Pulsa Iniciar prueba y juega igual unos dos minutos: mide 3 veces 30 segundos.	Abra {1} e vá a um lugar que você possa repetir, como o mesmo mapa de treino. Aperte Iniciar teste e jogue do mesmo jeito por uns dois minutos: ele mede 3 vezes 30 segundos.
+Finished	Terminado	Terminado
+{1} FPS, {2} 1% low	{1} FPS, {2} 1% bajo	{1} FPS, {2} 1% low
+{1}: {2} to {3} FPS. {4} of {5} changes kept.	{1}: de {2} a {3} FPS. {4} de {5} cambios conservados.	{1}: de {2} a {3} FPS. {4} de {5} mudanças mantidas.
+Step {1} of {2}: {3}	Paso {1} de {2}: {3}	Etapa {1} de {2}: {3}
+Now on: {1}.	Ahora activado: {1}.	Agora ligado: {1}.
+Now off for the test: {1}.	Ahora desactivado para la prueba: {1}.	Agora desligado para o teste: {1}.
+That is faster.	Eso es más rápido.	Ficou mais rápido.
+That is slower.	Eso es más lento.	Ficou mais lento.
+Too close to call: tests of the same settings differ this much too.	Demasiado igualado: las pruebas con los mismos ajustes también varían tanto.	Perto demais para dizer: testes com as mesmas configurações também variam assim.
+Before: {1} FPS, 1% low {2}.	Antes: {1} FPS, 1% bajo {2}.	Antes: {1} FPS, 1% low {2}.
+Now: {1} FPS, 1% low {2}.	Ahora: {1} FPS, 1% bajo {2}.	Agora: {1} FPS, 1% low {2}.
+This one needs a restart. Restart your PC, open Hype Tweaks and come back to this page. It remembers where you were.	Este necesita un reinicio. Reinicia el PC, abre Hype Tweaks y vuelve a esta página. Recuerda dónde estabas.	Este precisa de um reinício. Reinicie o PC, abra o Hype Tweaks e volte a esta página. Ele lembra onde você estava.
+Go to the same spot in {1} and test again.	Ve al mismo lugar en {1} y prueba otra vez.	Vá ao mesmo lugar em {1} e teste de novo.
+Find out what helps in your game	Descubre qué ayuda en tu juego	Descubra o que ajuda no seu jogo
+It switches {1} groups of tweaks one by one and measures your FPS each time. You decide what stays, and everything can go back. Takes about {2} minutes.	Cambia {1} grupos de ajustes uno a uno y mide tus FPS cada vez. Tú decides qué se queda, y todo puede volver atrás. Tarda unos {2} minutos.	Ele troca {1} grupos de ajustes um por um e mede seu FPS a cada vez. Você decide o que fica, e tudo pode voltar. Leva uns {2} minutos.
+Keep it on	Dejarlo activado	Manter ligado
+Leave it off	Dejarlo desactivado	Deixar desligado
+Turn it off again	Desactivarlo otra vez	Desligar de novo
+Turn it back on	Volver a activarlo	Ligar de novo
+Undo all of it	Deshacer todo	Desfazer tudo isso
+Undo everything Auto Tune changed?	¿Deshacer todo lo que cambió el ajuste automático?	Desfazer tudo o que o ajuste automático mudou?
+Every tweak it switched goes back to how it was before the test.	Cada ajuste que cambió vuelve a como estaba antes de la prueba.	Cada ajuste que ele trocou volta a como estava antes do teste.
+New test	Prueba nueva	Novo teste
+Stop Auto Tune?	¿Detener el ajuste automático?	Parar o ajuste automático?
+The group you are testing goes back to how it was. What you already kept stays.	El grupo que estás probando vuelve a como estaba. Lo que ya conservaste se queda.	O grupo que você está testando volta ao que era. O que você já manteve fica.
+Could not be switched on this PC.	No se pudo cambiar en este PC.	Não foi possível trocar neste PC.
+{1}% FPS, {2}% 1% low while on.	{1}% FPS, {2}% 1% bajo estando activado.	{1}% FPS, {2}% 1% low quando ligado.
+{1}% FPS, {2}% 1% low while off.	{1}% FPS, {2}% 1% bajo estando desactivado.	{1}% FPS, {2}% 1% low quando desligado.
+Kept	Conservado	Mantido
+Tested in {1}: no clear difference.	Probado en {1}: sin diferencia clara.	Testado em {1}: sem diferença clara.
+Tested in {1}: {2} FPS, {3} 1% low.	Probado en {1}: {2} FPS, {3} 1% bajo.	Testado em {1}: {2} FPS, {3} 1% low.
+Tested together with {1} more.	Probado junto con {1} más.	Testado junto com mais {1}.
+Try it for 15 minutes	Probarlo 15 minutos	Testar por 15 minutos
+This tweak needs a restart or sign-out, so it cannot be tried for a few minutes.	Este ajuste necesita reiniciar o cerrar sesión, así que no se puede probar unos minutos.	Este ajuste precisa reiniciar ou sair da conta, então não dá para testar por alguns minutos.
+This tweak is already on.	Este ajuste ya está activado.	Este ajuste já está ligado.
+Auto Tune is running. Finish or stop it first.	El ajuste automático está en marcha. Termínalo o detenlo primero.	O ajuste automático está em andamento. Termine ou pare primeiro.
+Could not put back: {1}	No se pudo devolver: {1}	Não foi possível devolver: {1}
+Kept. You can still undo it any time.	Conservado. Puedes deshacerlo cuando quieras.	Mantido. Você ainda pode desfazer quando quiser.
+The tweak you tried is back to how it was.	El ajuste que probaste está como antes.	O ajuste que você testou voltou ao que era.
+Trying: {1}. Goes back in {2} min.	Probando: {1}. Vuelve atrás en {2} min.	Testando: {1}. Volta em {2} min.
+Keep it	Conservarlo	Manter
+Undo now	Deshacer ahora	Desfazer agora
+Auto Tune is waiting	El ajuste automático te espera	O ajuste automático está esperando
+You were in the middle of a test. Go on where you stopped, or stop it there.	Estabas en medio de una prueba. Sigue donde lo dejaste o detenla ahí.	Você estava no meio de um teste. Continue de onde parou ou pare por lá.
+Open Auto Tune	Abrir ajuste automático	Abrir ajuste automático
+Lower FPS in {1}	Menos FPS en {1}	Menos FPS em {1}
+Your last 2 sessions ran at {1} FPS, before that it was usually {2}. A driver, a Windows update, a game update or other graphics settings can do that.	Tus 2 últimas sesiones fueron a {1} FPS, antes solían ser {2}. Puede ser un controlador, una actualización de Windows o del juego, u otros ajustes gráficos.	Suas 2 últimas sessões ficaram em {1} FPS, antes costumava ser {2}. Pode ser um driver, uma atualização do Windows ou do jogo, ou outras configurações gráficas.
+See what changed	Ver qué cambió	Ver o que mudou
+Copy support report	Copiar informe de soporte	Copiar relatório de suporte
+Support report copied. Paste it in your message. It has your PC parts, tweaks, last changes and FPS tests, but not your key or name.	Informe copiado. Pégalo en tu mensaje. Lleva las piezas de tu PC, ajustes, últimos cambios y pruebas de FPS, pero no tu clave ni tu nombre.	Relatório copiado. Cole na sua mensagem. Tem as peças do seu PC, ajustes, últimas mudanças e testes de FPS, mas não sua chave nem seu nome.
+3 times (steadier)	3 veces (más fiable)	3 vezes (mais confiável)
+Reading the results...	Leyendo los resultados...	Lendo os resultados...
+Stutters: {1}	Tirones: {1}	Travadas: {1}
+Middle one of {1} tests, {2}% apart	El del medio de {1} pruebas, {2}% de diferencia	O do meio de {1} testes, {2}% de diferença
+Frame times of this test: a flat line is smooth, a spike is a stutter.	Tiempos de fotograma de esta prueba: una línea plana es fluida, un pico es un tirón.	Tempos de quadro deste teste: uma linha reta é fluida, um pico é uma travada.
+Compare	Comparar	Comparar
+Picked. Now press Compare on a second test of the same game.	Elegida. Ahora pulsa Comparar en otra prueba del mismo juego.	Escolhido. Agora aperte Comparar em outro teste do mesmo jogo.
+Those tests are from different games, so they cannot be compared.	Esas pruebas son de juegos distintos, así que no se pueden comparar.	Esses testes são de jogos diferentes, então não dá para comparar.
+{1}: {2} average FPS, {3} 1% low	{1}: {2} FPS de media, {3} 1% bajo	{1}: {2} FPS médio, {3} 1% low
+Older test: {1} FPS, 1% low {2}, {3}.	Prueba anterior: {1} FPS, 1% bajo {2}, {3}.	Teste mais antigo: {1} FPS, 1% low {2}, {3}.
+Newer test: {1} FPS, 1% low {2}, {3}.	Prueba más nueva: {1} FPS, 1% bajo {2}, {3}.	Teste mais novo: {1} FPS, 1% low {2}, {3}.
+Undo this day	Deshacer este día	Desfazer este dia
+Undo {1} tweaks from {2}?	¿Deshacer {1} ajustes del {2}?	Desfazer {1} ajustes de {2}?
+Undone: {1} tweaks from that day.	Deshechos: {1} ajustes de ese día.	Desfeitos: {1} ajustes daquele dia.
+Set up my PC	Preparar mi PC	Preparar meu PC
+Answer two questions and get a plan for your PC. Or press Optimize Now on the Dashboard for the safe, recommended tweaks. Every change can be undone.	Responde dos preguntas y obtén un plan para tu PC. O pulsa Optimizar ahora en el Panel para los ajustes seguros y recomendados. Todo se puede deshacer.	Responda duas perguntas e receba um plano para o seu PC. Ou aperte Otimizar agora no Painel para os ajustes seguros e recomendados. Tudo pode ser desfeito.
+Answer two questions for a plan, then test in your own game which tweaks really help.	Responde dos preguntas para tener un plan y luego prueba en tu juego qué ajustes ayudan de verdad.	Responda duas perguntas para ter um plano e depois teste no seu jogo quais ajustes ajudam de verdade.
+Makes a plan from two questions, then switches groups of tweaks one by one and measures your FPS in your own game, so you keep only what helps.	Hace un plan con dos preguntas y luego cambia grupos de ajustes uno a uno y mide tus FPS en tu propio juego, para que conserves solo lo que ayuda.	Faz um plano com duas perguntas e depois troca grupos de ajustes um por um e mede seu FPS no seu próprio jogo, para você manter só o que ajuda.
+Tests groups of tweaks one by one in your own game, shows your FPS before and after, and you keep only what helps.	Prueba grupos de ajustes uno a uno en tu propio juego, muestra tus FPS antes y después, y conservas solo lo que ayuda.	Testa grupos de ajustes um por um no seu próprio jogo, mostra seu FPS antes e depois, e você mantém só o que ajuda.
+Setup plan	Plan de ajuste	Plano de ajuste
+Two questions about what you play, and you get a list of tweaks for your PC to apply in one go.	Dos preguntas sobre a qué juegas y tienes una lista de ajustes para tu PC que se aplica de una vez.	Duas perguntas sobre o que você joga e você recebe uma lista de ajustes para o seu PC, aplicada de uma vez.
+Try a tweak	Probar un ajuste	Testar um ajuste
+Right-click a tweak and try it for 15 minutes. It goes back by itself unless you keep it.	Haz clic derecho en un ajuste y pruébalo 15 minutos. Vuelve atrás solo si no lo conservas.	Clique com o botão direito em um ajuste e teste por 15 minutos. Ele volta sozinho se você não mantiver.
+Undo a whole day	Deshacer un día entero	Desfazer um dia inteiro
+History is sorted by day, and one button undoes every tweak you turned on that day.	El historial va por días, y un botón deshace todos los ajustes que activaste ese día.	O histórico é separado por dia, e um botão desfaz todos os ajustes que você ligou naquele dia.
+Better frame tests	Mejores pruebas de FPS	Testes de FPS melhores
+Run a test 3 times in a row, see the stutters in a graph, and compare any two tests.	Repite una prueba 3 veces seguidas, mira los tirones en un gráfico y compara dos pruebas cualesquiera.	Rode um teste 3 vezes seguidas, veja as travadas em um gráfico e compare dois testes quaisquer.
+FPS drop alert	Aviso de bajada de FPS	Alerta de queda de FPS
+Hype Tweaks tells you when a game suddenly runs much slower than it used to, and what changed on your PC.	Hype Tweaks te avisa cuando un juego va de repente mucho más lento que antes, y qué cambió en tu PC.	O Hype Tweaks avisa quando um jogo de repente roda bem mais devagar que antes, e o que mudou no seu PC.
+Support report	Informe de soporte	Relatório de suporte
+Need help? Copy one text with your PC parts, tweaks and FPS tests. Your key and name are not in it.	¿Necesitas ayuda? Copia un texto con las piezas de tu PC, ajustes y pruebas de FPS. Tu clave y tu nombre no van en él.	Precisa de ajuda? Copie um texto com as peças do seu PC, ajustes e testes de FPS. Sua chave e seu nome não vão nele.
 '@
 $Langs = [ordered]@{ '' = 'English'; es = "Espa$([char]0xF1)ol"; pt = "Portugu$([char]0xEA)s" }
 function Read-Lang([string]$To) {   # English -> translation
@@ -11459,6 +11611,7 @@ $AxNames.SwAwake = 'Keep the PC awake'; $AxNames.SwRecap = 'Weekly recap'; $AxNa
 $AxNames.SwRtBack = 'Put it back afterwards'; $AxNames.TxtRtTime = 'At a time of day'; $AxNames.TxtRtMsg = 'Your message'; $AxNames.TxtQuick = 'Type a page, tweak, game or action'; $AxNames.BtnQuick = 'Quick actions'
 $AxNames.BtnLookBase = 'Pick the back color'; $AxNames.BtnLookInk = 'Pick the text color'; $AxNames.BtnLookBaseNo = 'Normal back color'; $AxNames.BtnLookInkNo = 'Normal text color'
 $AxNames.WifiBusy = 'Wi-Fi scan progress'
+$AxNames.TuneBar = 'Test progress'
 $AxNames.FindBusy = 'Scan progress'; $AxNames.SumBusy = 'Check progress'; $AxNames.PicBusy = 'Picture progress'; $AxNames.TxtSumWant = 'Checksum from the website'; $AxNames.TxtSums = 'Checksums of the file'; $AxNames.SlPicQ = 'Picture quality'
 $AxNames.PcBusy = 'Health check progress'; $AxNames.ReadyBusy = 'Test progress'; $AxNames.ChgBusy = 'Search progress'; $AxNames.BnBar = 'Test progress'; $AxNames.DbkBar = 'Backup progress'
 $AxNames.TxtRenFind = 'Find'; $AxNames.TxtRenWith = 'Replace with'; $AxNames.TxtRenFront = 'Add in front'; $AxNames.TxtRenBack = 'Add at the end'; $AxNames.TxtRenName = 'New name for all (empty keeps the old ones)'; $AxNames.TxtRenFrom = 'First number'; $AxNames.RenBusy = 'Rename progress'
@@ -11569,7 +11722,7 @@ $BtRegs  = Get-UsbPowerRegs ($PnpDevs | Where-Object Use -eq 'Bt' | ForEach-Obje
 $MsiRegs = @($PnpDevs | Where-Object { $_.Class -eq 'Display' -and $_.InstanceId -like 'PCI\*' } | ForEach-Object {
     Reg "HKLM:\SYSTEM\CurrentControlSet\Enum\$($_.InstanceId)\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" 'MSISupported' 1 })
 foreach ($t in $Tweaks) { switch ($t.Id) { 'msimode' { $t.Regs = @($MsiRegs) } 'padpower' { $t.Regs = @($PadRegs) } 'padbt' { $t.Regs = @($BtRegs) } } }
-$CardMenu = New-SharedMenu ([ordered]@{ 'Turn on' = { Invoke-CardAction $this.Tag $true }; 'Undo (put my old setting back)' = { Invoke-CardAction $this.Tag $false }
+$CardMenu = New-SharedMenu ([ordered]@{ 'Turn on' = { Invoke-CardAction $this.Tag $true }; 'Undo (put my old setting back)' = { Invoke-CardAction $this.Tag $false }; 'Try it for 15 minutes' = { Start-Try $this.Tag }
     '-1' = $null; 'Copy name' = { if (Copy-Quiet $this.Tag.T.Title) { Set-Status 'Copied.' } } })
 foreach ($t in $Tweaks) {
     $tags = @($(if ($t.Rec) { 'Recommended' }), $(if ($t.Level -eq 'Advanced') { 'Advanced' }), $t.Restart)
@@ -14201,17 +14354,28 @@ function Show-History {
     $ui.HistList.Children.Clear()
     $h = @(Read-History); [array]::Reverse($h)
     if (-not $h.Count) { [void]$ui.HistList.Children.Add((New-Card 'Nothing here yet' 'Every tweak you apply or undo from now on is listed here.' @() $null)); return }
-    $b = Read-Backup; $seen = @{}; $byId = @{}; foreach ($t in $Tweaks) { $byId[$t.Id] = $t }
+    $b = Read-Backup; $seen = @{}; $byId = @{}; $day = $null; foreach ($t in $Tweaks) { $byId[$t.Id] = $t }
     foreach ($e in ($h | Select-Object -First 150)) {
-        $t = $byId["$($e.Id)"]; $ctl = $null
+        $t = $byId["$($e.Id)"]; $ctl = $null; $at = [datetime]::MinValue; [void][datetime]::TryParse("$($e.Time)", [ref]$at)
+        if ($null -eq $day -or $at.Date -ne $day) {   # a line per day, with one button for the tweaks of that day that are still on
+            $day = $at.Date; $head = New-Object Windows.Controls.Grid -Property @{ Margin = '0,8,0,8' }; $dayText = $day.ToString('D'); [void]$head.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = $dayText; Style = $Window.FindResource('Label'); VerticalAlignment = 'Center' }))
+            $dayBtn = New-Pill 'Undo this day' $false @{ Set = @(); Day = $dayText } { Undo-Day $this.Tag.Set $this.Tag.Day }; $dayBtn.HorizontalAlignment = 'Right'; $dayBtn.Margin = '0'; $dayBtn.Visibility = 'Collapsed'; [Windows.Automation.AutomationProperties]::SetName($dayBtn, "$([HT.Live]::Of('Undo this day')): $dayText")
+            [void]$head.Children.Add($dayBtn); [void]$ui.HistList.Children.Add($head)
+        }
         if ($t -and -not $seen.ContainsKey($e.Id) -and $e.Action -eq 'Applied' -and $b.ContainsKey($e.Id)) {   # only the latest entry of a tweak that is still on
-            $ctl = New-Object Windows.Controls.Button; $ctl.Content = 'Undo'; $ctl.Style = $Window.FindResource('Ghost'); $ctl.Tag = $t; $ctl.Margin = '0'
+            $ctl = New-Object Windows.Controls.Button; $ctl.Content = 'Undo'; $ctl.Style = $Window.FindResource('Ghost'); $ctl.Tag = $t; $ctl.Margin = '0'; $dayBtn.Tag.Set += $t; $dayBtn.Visibility = 'Visible'
             $ctl.Add_Click({ try { Undo-Tweak $this.Tag; Set-Status "Undone: $($this.Tag.Title)" } catch { Set-Status $_.Exception.Message $true }; Update-AllSwitches; Show-History })
         }
         $seen["$($e.Id)"] = 1
         $when = try { ([datetime]$e.Time).ToString('g') } catch { "$($e.Time)" }
         [void]$ui.HistList.Children.Add((New-Card "$($e.Title)" $when @("$($e.Action)") $ctl))
     }
+}
+function Undo-Day($Set, [string]$Day) {
+    $ids = @($Set | ForEach-Object { $_.Id }); $l = @($Tweaks | Where-Object { $_.Id -in $ids }); [array]::Reverse($l)   # the power plan itself goes back last
+    if ((Show-Dialog "Undo $($l.Count) tweaks from $($Day)?" ((@($l | Select-Object -First 15 | ForEach-Object { "$([char]0x2022) $([HT.Live]::Of($_.Title))" }) -join "`n") + $(if ($l.Count -gt 15) { "`n..." })) @('Undo', 'Cancel') 'question') -ne 'Undo') { return }
+    $fail = @(foreach ($t in $l) { try { [void](Undo-Tweak $t) } catch { $t.Title } }); Update-AllSwitches; Show-History
+    if ($fail) { Set-Status "Could not put back: $($fail -join ', ')" $true } else { Set-Status "Undone: $($l.Count) tweaks from that day." }
 }
 $ui.BtnHistClear.Add_Click({
     if ((Show-Dialog 'Clear the history list?' 'Only the list is cleared. Your tweaks and their backups stay, and Undo on each tweak still works.' @('Clear', 'Cancel') 'question') -ne 'Clear') { return }
@@ -14723,15 +14887,14 @@ function Show-CrashResult([string]$Out) {
         [void]$ui.CrashList.Children.Add($card)
     }
 }
+function Hide-Names([string]$Text) {
+    foreach ($n in @(@($env:USERNAME, $env:COMPUTERNAME, (Split-Path "$env:USERPROFILE" -Leaf)) | Where-Object { "$_".Length -ge 3 })) { $Text = $Text -replace "(?<![A-Za-z0-9])$([regex]::Escape($n))(?![A-Za-z0-9])", '[removed]' }
+    $Text
+}
 function Get-CrashText($R) {   # for asking help: no file paths, and the user and PC name are taken out should a program carry them
     $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
     $l = @("Crash report, last 30 days (Hype Tweaks $AppVersion)", "Windows build $($os.CurrentBuild).$($os.UBR), $($ui.TxtCpuName.Text)", "$($ui.TxtCrash.Text). $($R.Sum)", '')
-    $names = @(@($env:USERNAME, $env:COMPUTERNAME, (Split-Path "$env:USERPROFILE" -Leaf)) | Where-Object { "$_".Length -ge 3 })
-    foreach ($c in @($R.Rows | Where-Object { $_ })) {
-        $x = "- $($c.Title): $(Format-CrashCount $c). $($c.Tech)"
-        foreach ($n in $names) { $x = $x -replace "(?<![A-Za-z0-9])$([regex]::Escape($n))(?![A-Za-z0-9])", '[removed]' }
-        $l += $x
-    }
+    foreach ($c in @($R.Rows | Where-Object { $_ })) { $l += Hide-Names "- $($c.Title): $(Format-CrashCount $c). $($c.Tech)" }
     $l -join "`r`n"
 }
 function Show-Crash {
@@ -15646,7 +15809,7 @@ function Complete-Session($S) {
         $t = @(Read-FpsRuns | Where-Object { $d = [datetime]::MinValue; (Get-GameLabel "$($_.Game)") -eq $S.Name -and [datetime]::TryParse("$($_.Date)", [ref]$d) -and $d -ge $S.Start.AddMinutes(-1) })
         if ($t) { $r = ConvertTo-Session @{ G = $r.G; S = $r.S; Sec = $r.Sec; Fps = $t[-1].Avg; Low = $t[-1].Low1; Min = $t[-1].Sec / 60; Cpu = $r.Cpu; Gpu = $r.Gpu } }
     }
-    $S.Rec = $r; Add-Session $r; Remove-Item -LiteralPath (Get-SessFile 'session-now.json') -Force -ErrorAction SilentlyContinue
+    $S.Rec = $r; Add-Session $r; if ($r -and $r.Fps) { Test-FpsDrop $r.G }; Remove-Item -LiteralPath (Get-SessFile 'session-now.json') -Force -ErrorAction SilentlyContinue
     if ($ui.PageSess.Visibility -eq 'Visible') { Show-Sessions }
 }
 function Read-Sessions {   # oldest first
@@ -16829,7 +16992,23 @@ function Get-FrameStats([string]$Csv) {
     $sum = 0.0; foreach ($x in $ft) { $sum += $x }
     $sorted = $ft.ToArray(); [array]::Sort($sorted); [array]::Reverse($sorted)   # slowest frames first
     $low = { param($frac) $n = [math]::Max(1, [int][math]::Floor($ft.Count * $frac)); $s2 = 0.0; for ($i = 0; $i -lt $n; $i++) { $s2 += $sorted[$i] }; [math]::Round(1000 * $n / $s2, 1) }
-    [pscustomobject]@{ Avg = [math]::Round(1000 * $ft.Count / $sum, 1); Low1 = & $low 0.01; Low01 = & $low 0.001; Frames = $ft.Count }
+    $mid = $sorted[[int][math]::Floor($ft.Count / 2)]; $stut = 0; foreach ($x in $sorted) { if ($x -le 2.5 * $mid -or $x -le $mid + 8) { break }; $stut++ }
+    $step = [int][math]::Ceiling($ft.Count / 160); $line = @(for ($i = 0; $i -lt $ft.Count; $i += $step) { $top = 0.0; for ($j = $i; $j -lt $ft.Count -and $j -lt $i + $step; $j++) { if ($ft[$j] -gt $top) { $top = $ft[$j] } }; [math]::Round($top, 1) })   # the slowest frame of each part: spikes stay visible
+    [pscustomobject]@{ Avg = [math]::Round(1000 * $ft.Count / $sum, 1); Low1 = & $low 0.01; Low01 = & $low 0.001; Frames = $ft.Count; Stutters = $stut; Line = $line }
+}
+$FrameRunsWork = {   # the frame test N times in a row, answered as JSON. Read here too, so a long recording does not freeze the window
+    param($o)
+    $test = [scriptblock]::Create($o.Test); ${function:Get-FrameStats} = $o.Stats; $base = $o.Csv; $files = @()
+    try {
+        for ($i = 1; $i -le $o.N; $i++) { $o.Csv = "$base.$i"; $files += $o.Csv; if ($i -gt 1) { $o.Wait = 0 }; $r = "$(& $test $o)"; if ($r -ne 'OK') { return $r } }
+        $st = @(foreach ($f in $files) { Get-FrameStats $f }) | Where-Object { $_ }
+        if (@($st).Count -ne $files.Count) { return 'ERROR: Too few frames were recorded. Keep the game in front (not minimized) during the test.' }
+        ConvertTo-Json @($st) -Depth 3 -Compress
+    } catch { "ERROR: $($_.Exception.Message)" } finally { Remove-Item -LiteralPath $files -Force -ErrorAction SilentlyContinue }
+}
+function Get-MedianRun($Runs) {   # the middle one, and how far apart they were in percent
+    $l = @($Runs | Sort-Object { [double]$_.Avg }); $m = $l[[int][math]::Floor($l.Count / 2)]
+    $m | Select-Object *, @{ n = 'N'; e = { $l.Count } }, @{ n = 'Spread'; e = { [math]::Round(100 * ($l[-1].Avg - $l[0].Avg) / [math]::Max(1, $m.Avg)) } }
 }
 function Read-FpsRuns { $f = Join-Path $DataDir 'fps-tests.json'; if (Test-Path $f) { @(try { (Get-Content $f -Raw | ConvertFrom-Json) | ForEach-Object { $_ } } catch { }) } else { @() } }
 function Show-FpsRuns {
@@ -16838,21 +17017,46 @@ function Show-FpsRuns {
     for ($i = $runs.Count - 1; $i -ge 0; $i--) {
         $r = $runs[$i]; $prev = $null; for ($j = $i - 1; $j -ge 0; $j--) { if ($runs[$j].Game -eq $r.Game) { $prev = $runs[$j]; break } }
         $cmp = if ($prev -and $prev.Avg) { $d = [math]::Round(100 * ($r.Avg - $prev.Avg) / $prev.Avg); "   $(if ($d -ge 0) { '+' })$d% average, $(if ($r.Low1 -ge $prev.Low1) { '+' })$([math]::Round(100 * ($r.Low1 - $prev.Low1) / [math]::Max(1, $prev.Low1)))% 1% lows vs the test before" }
-        [void]$ui.FpsRuns.Children.Add((New-Card "$(Get-GameLabel $r.Game): $($r.Avg) FPS average" "1% low $($r.Low1)  ·  0.1% low $($r.Low01)  ·  $($r.Sec) s, $($r.Frames) frames  ·  $($r.Date)$cmp" @() $null))
+        $b = New-Pill 'Compare' ($r -eq $script:CmpPick) $r { Select-FpsCmp $this.Tag }; $b.Margin = '0'; [Windows.Automation.AutomationProperties]::SetName($b, "$([HT.Live]::Of('Compare')): $(Get-GameLabel $r.Game), $($r.Date)")
+        $c = New-Card "$(Get-GameLabel $r.Game): $($r.Avg) FPS average" "1% low $($r.Low1)  ·  0.1% low $($r.Low01)  ·  $($r.Sec) s, $($r.Frames) frames  ·  $($r.Date)$cmp" @() $b
+        if (@($r.Line).Count -gt 1) {
+            $p = New-Object Windows.Controls.StackPanel; $x = @("Stutters: $($r.Stutters)"); if ($r.N -gt 1) { $x += "Middle one of $($r.N) tests, $($r.Spread)% apart" }
+            foreach ($t in $x) { [void]$p.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = $t; Style = $Window.FindResource('Small'); Margin = '0,3,0,0' })) }
+            $pts = New-Object Windows.Media.PointCollection; $n = 0; foreach ($v in $r.Line) { $pts.Add((New-Object Windows.Point ($n++), (-[double]$v))) }
+            [void]$p.Children.Add((New-Object Windows.Shapes.Polyline -Property @{ Points = $pts; Height = 36; Stretch = 'Fill'; Stroke = $Window.FindResource('AccentBrush'); StrokeThickness = 1.5; StrokeLineJoin = 'Round'; Margin = '0,8,0,0'; ToolTip = 'Frame times of this test: a flat line is smooth, a spike is a stutter.' }))
+            [void]$c.Child.Children[1].Children.Add($p)
+        }
+        [void]$ui.FpsRuns.Children.Add($c)
     }
 }
+function Select-FpsCmp($R) {   # the first click picks one, the second compares
+    $a = $script:CmpPick; $script:CmpPick = $null
+    if (-not $a) { $script:CmpPick = $R; Set-Status 'Picked. Now press Compare on a second test of the same game.' }
+    elseif ($a -ne $R) {
+        if ($a.Game -ne $R.Game) { Set-Status 'Those tests are from different games, so they cannot be compared.' $true }
+        else { $l = @($ui.FpsRuns.Children | ForEach-Object { $_.FindName('Slot').Content.Tag }); if ([array]::IndexOf($l, $a) -lt [array]::IndexOf($l, $R)) { $a, $R = $R, $a }; Show-FpsCmp $a $R }   # the list is newest first
+    }
+    foreach ($c in $ui.FpsRuns.Children) { $b = $c.FindName('Slot').Content; if ($b) { Set-PillOn $b ($b.Tag -eq $script:CmpPick) } }
+}
+function Show-FpsCmp($Old, $New) {
+    $script:CmpPair = $Old, $New; $ui.FpsCmp.Visibility = 'Visible'
+    $l = "$(Get-GameLabel $Old.Game): $(Format-Gain $Old.Avg $New.Avg) average FPS, $(Format-Gain $Old.Low1 $New.Low1) 1% low", "Older test: $($Old.Avg) FPS, 1% low $($Old.Low1), $($Old.Date).", "Newer test: $($New.Avg) FPS, 1% low $($New.Low1), $($New.Date)."
+    $ui.TxtFpsCmp.Text = ($l | ForEach-Object { [HT.Live]::Of($_) }) -join "`r`n"   # line by line: that is how they are translated
+    $ui.FpsCmp.BringIntoView()
+}
+$ui.BtnCmpClose.Add_Click({ $ui.FpsCmp.Visibility = 'Collapsed' }); $ui.BtnCmpShare.Add_Click({ Save-CardPicture (New-GainCard $script:CmpPair[0] $script:CmpPair[1]) 'Hype Tweaks comparison' })
 $NotGames = 'explorer|chrome|msedge|firefox|opera|brave|discord|steam|steamwebhelper|epicgameslauncher|riotclient|battle\.net|spotify|code|devenv|powershell|windowsterminal|textinputhost|applicationframehost|systemsettings|searchhost|startmenuexperiencehost|shellexperiencehost|hype|nvidia|claude|xboxpcapp|gamebar|obs|slack|teams|ms-teams|outlook|olk|notepad|winword|excel|taskmgr|msedgewebview2|radeonsoftware|amdrs|lghub|icue|nzxt|armoury|signalrgb|wallpaper|medal|overwolf|usblcd|vlc|zoom|whatsapp|telegram'
-function Show-FpsProcs {
-    $ui.FpsProcs.Children.Clear()
+function Show-FpsProcs($Row = $ui.FpsProcs) {
+    $Row.Children.Clear()
     $skip = $NotGames   # launchers and everyday apps; games are what remains
     $ps = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Id -ne $PID -and $_.ProcessName -notmatch "^($skip)" -and "$($_.Path)" -notlike "$env:windir\*" } | Sort-Object WorkingSet64 -Descending | Select-Object -First 10)
-    if (-not $ps) { [void]$ui.FpsProcs.Children.Add([HT.Theme]::Parse("<TextBlock xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Text='No game window found. Start the game, then press Refresh list.' Foreground='#9A9AA2' FontSize='12.5'/>")); return }
+    if (-not $ps) { [void]$Row.Children.Add([HT.Theme]::Parse("<TextBlock xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Text='No game window found. Start the game, then press Refresh list.' Foreground='#9A9AA2' FontSize='12.5'/>")); return }
     if ($script:FpsProc -notin @($ps | ForEach-Object ProcessName)) { $script:FpsProc = $ps[0].ProcessName }
     foreach ($p in $ps) {
         $b = New-Object Windows.Controls.Button; $b.Content = $(if ($p.MainWindowTitle) { "$($p.MainWindowTitle)  ($($p.ProcessName).exe)" } else { "$($p.ProcessName).exe" }); $b.Tag = $p.ProcessName
         $b.Margin = '0,0,6,6'; $b.Padding = '12,5'; $b.Style = $Window.FindResource($(if ($p.ProcessName -eq $script:FpsProc) { 'Picked' } else { 'Ghost' }))
-        $b.Add_Click({ $script:FpsProc = $this.Tag; foreach ($x in $ui.FpsProcs.Children) { $x.Style = $Window.FindResource($(if ($x.Tag -eq $script:FpsProc) { 'Picked' } else { 'Ghost' })) } })
-        [void]$ui.FpsProcs.Children.Add($b)
+        $b.Add_Click({ $script:FpsProc = $this.Tag; foreach ($x in $this.Parent.Children) { $x.Style = $Window.FindResource($(if ($x.Tag -eq $script:FpsProc) { 'Picked' } else { 'Ghost' })) } })
+        [void]$Row.Children.Add($b)
     }
 }
 $script:FpsSec = 60
@@ -16861,32 +17065,37 @@ foreach ($s in 30, 60, 120) {
     $b.Add_Click({ $script:FpsSec = [int]$this.Tag; foreach ($x in $ui.FpsDur.Children) { $x.Style = $Window.FindResource($(if ([int]$x.Tag -eq $script:FpsSec) { 'Picked' } else { 'Ghost' })) } })
     $b.Style = $Window.FindResource($(if ($s -eq 60) { 'Picked' } else { 'Ghost' })); [void]$ui.FpsDur.Children.Add($b)
 }
+$script:FpsN = 1
+function Show-FpsTimes { Show-PillRow $ui.FpsTimes @('Once', '3 times (steadier)') $(if ($script:FpsN -gt 1) { '3 times (steadier)' } else { 'Once' }) { $script:FpsN = if ($this.Tag -eq 'Once') { 1 } else { 3 }; Show-FpsTimes }; foreach ($b in $ui.FpsTimes.Children) { $b.Margin = '0,0,6,6' } }
 $ui.BtnFpsProcs.Add_Click({ Show-FpsProcs })
 $FpsRunTimer = New-Object Windows.Threading.DispatcherTimer; $FpsRunTimer.Interval = [TimeSpan]::FromMilliseconds(250)
 $FpsLead = 8   # seconds to get back into the game: frames drawn while it is in the background would spoil the average
 $FpsRunTimer.Add_Tick({
-    $e = ((Get-Date) - $script:FpsRunStart).TotalSeconds - $FpsLead; $ui.FpsRunBar.Value = [math]::Max(0.0, [math]::Min(100.0, 100 * $e / $script:FpsRunSec))
-    $ui.TxtFpsRun.Text = if ($e -lt 0) { "Go back to your game. Recording starts in $([int][math]::Ceiling(-$e)) s." } else { "Recording $(Get-GameLabel $script:FpsGame)... $([int][math]::Max(0, $script:FpsRunSec - $e)) s left. Keep playing." }
-    if ($script:FpsStep) { $ui.TxtBa.Text = $ui.TxtFpsRun.Text }
+    $all = $script:FpsRunSec * $script:FpsRunN; $e = ((Get-Date) - $script:FpsRunStart).TotalSeconds - $FpsLead; $ui.FpsRunBar.Value = $ui.TuneBar.Value = [math]::Max(0.0, [math]::Min(100.0, 100 * $e / $all))
+    $ui.TxtFpsRun.Text = if ($e -lt 0) { "Go back to your game. Recording starts in $([int][math]::Ceiling(-$e)) s." } elseif ($e -gt $all + 2 * $script:FpsRunN) { 'Reading the results...' } else { "Recording $(Get-GameLabel $script:FpsGame)... $([int][math]::Max(0, $all - $e)) s left. Keep playing." }
+    if ($script:FpsStep -eq 'tune') { $ui.TxtTune.Text = $ui.TxtFpsRun.Text } elseif ($script:FpsStep) { $ui.TxtBa.Text = $ui.TxtFpsRun.Text }
 })
-function Start-FpsTest([string]$Step, [string]$Game = $script:FpsProc, [int]$Sec = $script:FpsSec) {   # $Step: '', 'before' or 'after'
+function Start-FrameRuns([string]$Game, [int]$Sec, [int]$N, [scriptblock]$Done) {   # $Done gets the results, or why there are none
+    foreach ($n1 in 'BtnFpsRun', 'BtnBaBefore', 'BtnBaAfter') { $ui[$n1].IsEnabled = $false }
+    $script:FpsBusy = $true; $script:FpsDone = $Done; $script:FpsGame = $Game; $script:FpsRunSec = $Sec; $script:FpsRunN = $N; $script:FpsRunStart = Get-Date; $FpsRunTimer.Start()
+    Invoke-Bg $FrameRunsWork @{ Test = "$FrameTestWork"; Stats = "${function:Get-FrameStats}"; N = $N; Pm = $PmPath; Digest = $PmDl.Digest; Lock = "$PmLockCode"; Proc = "$Game.exe"; Sec = $Sec; Csv = (Join-Path $env:TEMP 'hypetweaks-frametest.csv'); Wait = $FpsLead } { param($out)
+        $FpsRunTimer.Stop(); $script:FpsBusy = $false; foreach ($n1 in 'BtnFpsRun', 'BtnBaBefore', 'BtnBaAfter') { $ui[$n1].IsEnabled = $true }
+        $l = @(try { $out | ConvertFrom-Json -ErrorAction Stop | ForEach-Object { $_ } } catch { })
+        if ($l) { & $script:FpsDone $l '' } else { & $script:FpsDone $null "$($out -replace '^ERROR:\s*')" }
+    }
+}
+function Start-FpsTest([string]$Step, [string]$Game = $script:FpsProc, [int]$Sec = $script:FpsSec, [int]$N = $script:FpsN) {   # $Step: '', 'before' or 'after'
+    if ($script:FpsBusy) { return }
     if (-not (Test-PmReady)) { Set-Status 'Download PresentMon first (button at the top of this page).' $true; Show-PmState; return }
     if (-not $Game -or -not (Get-Process -Name $Game -ErrorAction SilentlyContinue)) { Set-Status $(if ($Step -eq 'after') { "Start $(Get-GameLabel $Game) first: the after test needs the same game." } else { 'Start the game and pick it from the list first.' }) $true; Show-FpsProcs; return }
-    foreach ($n in 'BtnFpsRun', 'BtnBaBefore', 'BtnBaAfter') { $ui[$n].IsEnabled = $false }
-    $script:FpsStep = $Step; $script:FpsGame = $Game; $script:FpsRunSec = $Sec
-    $ui.FpsRunBar.Visibility = 'Visible'; $script:FpsRunStart = Get-Date; $FpsRunTimer.Start()
-    $script:FpsCsv = Join-Path $env:TEMP 'hypetweaks-frametest.csv'
-    Invoke-Bg $FrameTestWork @{ Pm = $PmPath; Digest = $PmDl.Digest; Lock = "$PmLockCode"; Proc = "$Game.exe"; Sec = $Sec; Csv = $script:FpsCsv; Wait = $FpsLead } { param($out)
-        $FpsRunTimer.Stop(); foreach ($n in 'BtnFpsRun', 'BtnBaBefore', 'BtnBaAfter') { $ui[$n].IsEnabled = $true }; $ui.FpsRunBar.Visibility = 'Collapsed'
-        $st = if ($out -eq 'OK') { try { Get-FrameStats $script:FpsCsv } catch { $null } }
-        Remove-Item $script:FpsCsv -ErrorAction SilentlyContinue
-        if (-not $st) {
-            $ui.TxtFpsRun.Text = if ($out -ne 'OK') { $out -replace '^ERROR:\s*' } else { 'Too few frames were recorded. Keep the game in front (not minimized) during the test.' }
-            Set-Status $ui.TxtFpsRun.Text $true; Show-BeforeAfter; return
-        }
-        $runs = @(Read-FpsRuns) + [pscustomobject]@{ Date = (Get-Date).ToString('g'); Game = $script:FpsGame; Sec = $script:FpsRunSec; Avg = $st.Avg; Low1 = $st.Low1; Low01 = $st.Low01; Frames = $st.Frames; Step = $script:FpsStep }
+    $script:FpsStep = $Step; $ui.FpsRunBar.Visibility = 'Visible'
+    Start-FrameRuns $Game $Sec $N { param($Runs, $Why)
+        $ui.FpsRunBar.Visibility = 'Collapsed'
+        if ($Why) { $ui.TxtFpsRun.Text = $Why; Set-Status $Why $true; Show-BeforeAfter; return }
+        $st = Get-MedianRun $Runs
+        $runs = @(Read-FpsRuns) + [pscustomobject]@{ Date = (Get-Date).ToString('g'); Game = $script:FpsGame; Sec = $script:FpsRunSec; Avg = $st.Avg; Low1 = $st.Low1; Low01 = $st.Low01; Frames = $st.Frames; Step = $script:FpsStep; N = $st.N; Spread = $st.Spread; Stutters = $st.Stutters; Line = $st.Line }
         if ($runs.Count -gt 50) { $runs = $runs[($runs.Count - 50)..($runs.Count - 1)] }
-        try { Save-Text (Join-Path $DataDir 'fps-tests.json') (ConvertTo-Json @($runs)) } catch { }
+        try { Save-Text (Join-Path $DataDir 'fps-tests.json') (ConvertTo-Json @($runs) -Depth 4 -Compress) } catch { }
         $ui.TxtFpsRun.Text = "Done: $($st.Avg) FPS average, 1% low $($st.Low1), 0.1% low $($st.Low01)."; Show-FpsRuns; Show-BeforeAfter
     }
 }
@@ -16915,7 +17124,7 @@ function Show-BeforeAfter {
     if ($a) { $ui.TxtBaBig.Text = "$(Format-Gain $b.Avg $a.Avg) FPS" }
 }
 $ui.BtnBaBefore.Add_Click({ Start-FpsTest 'before' })
-$ui.BtnBaAfter.Add_Click({ $b = (Get-BeforeAfter (Read-FpsRuns)).Before; if ($b) { Start-FpsTest 'after' $b.Game $b.Sec } })
+$ui.BtnBaAfter.Add_Click({ $b = (Get-BeforeAfter (Read-FpsRuns)).Before; if ($b) { Start-FpsTest 'after' $b.Game $b.Sec ([math]::Max(1, [int]$b.N)) } })
 $ui.BtnBaTweak.Add_Click({ $ui.NavRec.IsChecked = $true })
 $ui.BtnBaShare.Add_Click({ $p = Get-BeforeAfter (Read-FpsRuns); if ($p.After) { Save-CardPicture (New-GainCard $p.Before $p.After) 'Hype Tweaks before and after' } })
 
@@ -17080,7 +17289,7 @@ function Start-Bn {
 }
 $ui.BtnBn.Add_Click({ Start-Bn })
 $Window.Add_Closed({ Stop-Bn })
-function Show-FpsTool { Show-PmState; Show-Bn; Show-OvOptions; Show-FpsProcs; Show-FpsRuns; Show-BeforeAfter; Show-Lag }
+function Show-FpsTool { Show-PmState; Show-FpsTimes; Show-Bn; Show-OvOptions; Show-FpsProcs; Show-FpsRuns; Show-BeforeAfter; Show-Lag }
 
 # ---------------------------------------------------------------- alerts in the notification area
 $script:AlertLast = @{}; $script:AlertTick = 0
@@ -19192,6 +19401,7 @@ $Pages.NavFiles = 'PageFiles'; $PageWords.NavFiles = 'duplicate duplicates files
 $Pages.NavNetTools = 'PageNetTools'; $PageWords.NavNetTools = 'network tools wifi wi-fi analyzer scanner channel crowded signal router bandwidth usage per app program data lag download who is using firewall block unblock internet access server ip'
 $Pages.NavToolbox = 'PageToolbox'; $PageWords.NavToolbox = 'toolbox color picker eyedropper hex rgb pixel always on top pin window transparent see-through borderless fullscreen windowed god mode reliability monitor battery report resource monitor steps recorder hidden windows tools memory test dxdiag cleartype saved texts snippets clipboard history copy paste hotkey'
 $Pages.NavCtx = 'PageCtx'; $PageWords.NavCtx = 'right click right-click menu context menu entries shell extension explorer show more options classic clean remove'
+$Pages.NavTune = 'PageTune'; $PageWords.NavTune = 'auto tune autotune automatic test benchmark which tweaks help best setup wizard plan guide first start keep undo fps prove'
 foreach ($n in $Pages.Keys) {
     $ui[$n].Add_Checked({
         if ($ui.TxtSearch.Text) { $ui.TxtSearch.Text = '' }   # leaving search puts the cards back
@@ -19214,7 +19424,7 @@ foreach ($n in $Pages.Keys) {
             'NavRgb' { if (-not $ScreenshotDir) { Show-Rgb } else { Show-RgbLook } } 'NavProfiles' { Show-Profiles } 'NavColor' { Show-Color } 'NavSpotify' { Update-Spotify; Show-SpOptions; $SpTimer.Start() } 'NavAbout' { Show-About } 'NavMacro' { Show-Macro; $MacroTimer.Start() } 'NavTasks' { $Tasks.Refresh(); Update-TaskStats; $TaskTimer.Start() }
             'NavAch' { Show-Ach } 'NavMon' { Show-TempHist; Show-Desk; if (-not $script:UpdChecked) { $script:UpdChecked = $true; Start-UpdateCheck } }
             'NavDrivers' { Show-Dbk } 'NavWin' { Show-UpdPause } 'NavRec' { Show-Rec } 'NavMouse' { Show-Mouse; Show-Sens } 'NavKeys' { Show-FilterKeys } 'NavPerf' { Show-Fps }
-            'NavPotato' { Show-Potato } 'NavTips' { Show-Tips } 'NavSess' { Show-Sessions } 'NavSound' { Show-Sounds } 'NavCross' { Show-Cross } 'NavAim' { Show-Aim } 'NavFiles' { Show-FindRoot; Show-Pic; Show-Ren } 'NavToolbox' { Show-Snips; Show-Clips; Show-Eye; Show-Wins; Show-HiddenTools } 'NavCtx' { if (-not $script:CtxRows) { Start-Ctx } } 'NavTime' { Show-Time } 'NavDisplay' { Show-Dim; Show-ScreenSets }
+            'NavPotato' { Show-Potato } 'NavTune' { Show-Plan; Show-Tune } 'NavTips' { Show-Tips } 'NavSess' { Show-Sessions } 'NavSound' { Show-Sounds } 'NavCross' { Show-Cross } 'NavAim' { Show-Aim } 'NavFiles' { Show-FindRoot; Show-Pic; Show-Ren } 'NavToolbox' { Show-Snips; Show-Clips; Show-Eye; Show-Wins; Show-HiddenTools } 'NavCtx' { if (-not $script:CtxRows) { Start-Ctx } } 'NavTime' { Show-Time } 'NavDisplay' { Show-Dim; Show-ScreenSets }
             'NavGpu' { Show-Gpu } 'NavAudio' { Show-Audio; Show-Mixer; Show-Eq; Show-AudKeys } 'NavStorage' { if (-not $script:DiskShown) { $script:DiskShown = $true; Show-Storage } } 'NavSec' { if (-not $script:SecShown) { $script:SecShown = $true; Show-Security } }
             'NavLib' { if (-not $ScreenshotDir -and -not (Test-Path -LiteralPath $FoundFile)) { Start-LibScan -Deep } elseif ($null -eq $script:LibGames) { Start-LibScan } else { Show-Lib }; Start-SteamUpd; if (-not $script:CapsShown) { $script:CapsShown = $true; Start-CapScan } } 'NavFpsTool' { Show-FpsTool } 'NavHist' { Show-History } 'NavHwid' { if (-not $script:HwidItems) { Show-Hwid } } 'NavSpecs' { Show-Specs } 'NavStretch' { Show-Stretch } 'NavOc' { Show-Oc }
         }
@@ -19520,21 +19730,23 @@ foreach ($b in 'BtnRecPerf', 'BtnRecDisplay', 'BtnRecInput', 'BtnRecMouse', 'Btn
 }
 
 function Get-SetupTweaks { @($Tweaks | Where-Object { $_.Rec -and -not (Test-Tweak $_) -and (Test-Applicable $_) }) }
-function Invoke-Setup {   # applies them, then lists what changed on the Recommended page
-    $set = Get-SetupTweaks; Invoke-TweakSet $set
+function Invoke-Setup($Set) {   # applies them, then lists what changed on the Recommended page
+    Invoke-TweakSet $Set
     $script:SetupDone = @{ On = @($set | Where-Object { Test-Tweak $_ }); Failed = @($set | Where-Object { -not (Test-Tweak $_) }) }
     if ($ui.NavRec.IsChecked) { Show-Rec } else { $ui.NavRec.IsChecked = $true }
     $ui.PageRec.ScrollToTop()
 }
-$ui.BtnOptimize.Add_Click({
-    $n = (Get-SetupTweaks).Count
+$ui.BtnOptimize.Add_Click({ Start-Setup @(Get-SetupTweaks) })
+function Start-Setup($Set) {   # asks, makes a restore point, applies
+    $n = @($Set).Count
     if ($n -eq 0) { $m = 'All recommended optimizations for this PC are already active.'; Set-Status $m; [void](Show-Dialog $AppName $m @('OK') 'success'); return }
     if ($script:RestoreRunning) { Set-Status 'A safety restore point is still being created. Try again in a moment.'; return }
     $fresh = $script:LastRestore -and ((Get-Date) - $script:LastRestore).TotalMinutes -lt 60
     $q = $(if ($fresh) { $m = [int]((Get-Date) - $script:LastRestore).TotalMinutes; "A restore point was created $m minute$(if ($m -ne 1) { 's' }) ago." } else { 'Hype Tweaks will create a System Restore point first.' }) +
          " Then $n settings picked for this PC ($CpuName, $GpuName, $(if ($IsLaptop) { 'laptop' } else { 'desktop' })) will be applied.`n`nEvery change is backed up and has its own Undo button.`n`nContinue?"
     if ((Show-Dialog $AppName $q @('Optimize', 'Cancel') 'question') -ne 'Optimize') { return }
-    if ($fresh) { Invoke-Setup; return }
+    if ($fresh) { Invoke-Setup $Set; return }
+    $script:SetupSet = $Set
     Set-Busy $true 'Creating restore point (this can take a minute)...'
     Invoke-Bg $RestoreWork $null {
         param($out)
@@ -19543,9 +19755,9 @@ $ui.BtnOptimize.Add_Click({
             $q = "Could not create a restore point:`n$out`n`nApply the optimizations anyway? (Hype Tweaks still keeps its own backup of every change.)"
             if ((Show-Dialog $AppName $q @('Yes', 'No') 'warn') -ne 'Yes') { Set-Status 'Cancelled.'; return }
         }
-        Invoke-Setup
+        Invoke-Setup $script:SetupSet
     }
-})
+}
 $ui.BtnRestore.Add_Click({
     Set-Busy $true 'Creating restore point (this can take a minute)...'
     Invoke-Bg $RestoreWork $null { param($out) Set-Busy $false; Show-RestoreResult $out; if ($out -like 'OK*') { Set-Status 'Restore point created.' } else { Set-Status "Restore point failed: $out" $true } }
@@ -21466,6 +21678,7 @@ $AboutInfo.NavSaves = 'Finds where your games keep their saves, makes dated back
 $AboutInfo.NavSound = 'Play your own wav and mp3 files with a click or a hotkey, each with its own volume, on the output device you pick.'
 $AboutInfo.NavSess = 'A log of every time you played: how long, and the FPS and temperatures when they were measured, with a graph per game and an export to CSV. Also compares your FPS before and after you switched tweaks.'
 $AboutInfo.NavLib += ' Can also move a game to another drive without downloading it again. The Ready to play check finds what slows your games down right now.'
+$AboutInfo.NavTune = 'Makes a plan from two questions, then switches groups of tweaks one by one and measures your FPS in your own game, so you keep only what helps.'
 function Show-About {
     $ui.TxtAboutSub.Text = "Version $AppVersion  $([char]0xB7)  Windows performance, latency and network tuning"
     $u = $script:UpdInfo
@@ -21535,6 +21748,7 @@ function Stop-Intro([double]$Len) {
 }
 $TourSteps = @(
     @('NavDash', 'Dashboard', 'Your PC live, and a score for how well it is set up. Optimize Now turns on the safe, recommended tweaks. A restore point is made first.'),
+    @('NavTune', 'Auto Tune', 'Answer two questions for a plan, then test in your own game which tweaks really help.'),
     @('NavPerf', 'Tweaks', 'Every tweak says what it does. Flip the switch to turn it on. Undo puts back exactly what you had before.'),
     @('NavLib', 'Games', 'All your games in one place. The gear on a game opens its own settings, like closing apps while you play.'),
     @('NavNet', 'Network', 'Test your speed, find the fastest DNS and see where lag starts.'),
@@ -21550,7 +21764,8 @@ function Show-Tour {
 function Show-Welcome {   # first start only
     if ($AppSettings.WelcomeSeen) { return }; Set-AppSetting 'WelcomeSeen' $true
     if ($script:Simple) { if ((Show-Dialog "Welcome to $AppName" 'Press Optimize Now for the recommended tweaks. It asks first, and every change can be undone. Want every page and setting? Pick All pages at the bottom right.' @('Start', 'Show me all pages') 'success') -eq 'Show me all pages') { Set-Simple $false; Set-AppSetting 'Simple' $false }; return }
-    if ((Show-Dialog "Welcome to $AppName" 'Press Optimize Now on the Dashboard for the safe, recommended tweaks; every change can be undone. The tour shows you the main pages in a minute.' @('Show me around', 'Start') 'success') -eq 'Show me around') { Show-Tour }
+    $a = Show-Dialog "Welcome to $AppName" 'Answer two questions and get a plan for your PC. Or press Optimize Now on the Dashboard for the safe, recommended tweaks. Every change can be undone.' @('Set up my PC', 'Show me around', 'Start') 'success'
+    if ($a -eq 'Set up my PC') { Open-Page 'NavTune' } elseif ($a -eq 'Show me around') { Show-Tour }
 }
 $ui.Intro.Add_MouseLeftButtonDown({ Stop-Intro 0.2 })
 $ui.SwIntro.IsChecked = $AppSettings.Intro -ne $false
@@ -22349,7 +22564,7 @@ function Start-AppUpdCheck([switch]$Manual) {
         if (-not $script:UpdManual -and $out -notmatch '"Tag"') { $t = New-Object Windows.Threading.DispatcherTimer; $t.Interval = [TimeSpan]::FromMinutes(5); $t.Add_Tick({ $this.Stop(); Start-AppUpdCheck }); $t.Start() } }   # no internet yet at sign-in: try again later
     $script:UpdManual = [bool]$Manual
 }
-function Test-AppBusy { [bool]($script:MoveJob -or $script:SaveBusy -or $script:UnBusy -or $script:DlBusy -or $script:BinJob -or $script:CleanBusyNow -or $script:FixBusy -or $script:RenOp -or $script:Shred -or $script:PicJob -or $script:DbkJob) }   # work that a restart would cut off
+function Test-AppBusy { [bool]($script:MoveJob -or $script:SaveBusy -or $script:UnBusy -or $script:DlBusy -or $script:BinJob -or $script:CleanBusyNow -or $script:FixBusy -or $script:RenOp -or $script:Shred -or $script:PicJob -or $script:DbkJob -or $script:FpsBusy) }   # work that a restart would cut off
 function Show-UpdateOffer([string]$Out, [switch]$Manual) {
     $r = try { $Out | ConvertFrom-Json -ErrorAction Stop } catch { $null }   # offline, rate-limited or odd reply: stay quiet
     $script:AppUpdChecked = Get-Date
@@ -22411,6 +22626,13 @@ $ui.BtnUpdManual.Add_Click({ Start-Process explorer.exe $(if ($script:UpdInfo.Pa
 # ---------------------------------------------------------------- what's new: opens by itself once after an update, later from About. One line each: Title | what it does | page (NavX) or Quick
 # To add one: put a line at the top. People see each line once, so old ones can stay. A line for a page that does not exist is caught by the self-test.
 $NewsText = @'
+Auto Tune | Tests groups of tweaks one by one in your own game, shows your FPS before and after, and you keep only what helps. | NavTune
+Setup plan | Two questions about what you play, and you get a list of tweaks for your PC to apply in one go. | NavTune
+Try a tweak | Right-click a tweak and try it for 15 minutes. It goes back by itself unless you keep it. | NavPerf
+Better frame tests | Run a test 3 times in a row, see the stutters in a graph, and compare any two tests. | NavFpsTool
+Undo a whole day | History is sorted by day, and one button undoes every tweak you turned on that day. | NavHist
+FPS drop alert | Hype Tweaks tells you when a game suddenly runs much slower than it used to, and what changed on your PC. | NavSess
+Support report | Need help? Copy one text with your PC parts, tweaks and FPS tests. Your key and name are not in it. | NavAbout
 Potato Graphics | The lowest graphics in Siege, Fortnite, Roblox and 20 more games with one click, and your own graphics back with another. | NavPotato
 Go back a version | If an update causes trouble, install the version before it with one click. | NavSettings
 Resizable BAR check | See if your NVIDIA card uses it, and what to switch on in the BIOS if not. | NavGpu
@@ -23432,6 +23654,268 @@ foreach ($e in 'LostMouseCapture', 'KeyUp') { $ui.SlDeskSee."Add_$e"({ Set-AppSe
 $Window.Add_ContentRendered({ Invoke-AfterIntro { if ($AppSettings.DeskOn -and -not $SelfTest -and -not $ScreenshotDir) { Start-Desk } } })
 $Window.Add_Closed({ Stop-Desk })
 
+# ---------------------------------------------------------------- Auto Tune: a plan from two questions, then groups of tweaks tested one by one in a real game
+$TuneFile = Join-Path $DataDir 'tune.json'; $TuneNoteFile = Join-Path $DataDir 'tune-notes.json'; $TryFile = Join-Path $DataDir 'try.json'
+function Read-Own([string]$File) { if (Test-Path -LiteralPath $File) { try { Get-Content -LiteralPath $File -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop } catch { } } }
+function Get-TweakById([string]$Id) { $Tweaks | Where-Object Id -eq $Id | Select-Object -First 1 }
+
+# the plan
+$PlanGames = [ordered]@{ 'Shooters' = 'Competitive'; 'Battle royale' = 'BattleRoyale'; 'MMO and MOBA' = 'Mmo'; 'Big single-player games' = 'Aaa'; 'A bit of everything' = 'Balanced' }
+$PlanGoals = 'Highest FPS', 'Lowest delay', 'Quiet and cool'
+$PlanHeat = 'powerplan', 'boostmode', 'throttle', 'nvpower', 'pcielink', 'coolactive'
+$script:PlanGame = 'A bit of everything'; $script:PlanGoal = 'Highest FPS'
+function Get-PlanTweaks([string]$Game, [string]$Goal) {   # recommended ones, plus what the game profile adds; the advanced part of a profile only for the lowest delay
+    $on = $Profiles[$PlanGames[$Game]].On
+    @($Tweaks | Where-Object {
+        $in = $on -contains $_.Id
+        ($_.Rec -or ($in -and ($_.Level -ne 'Advanced' -or $Goal -eq 'Lowest delay'))) -and -not ($Goal -eq 'Quiet and cool' -and $_.Id -in $PlanHeat) -and
+        -not ($Goal -eq 'Highest FPS' -and $_.Id -eq 'nvlatency') -and -not (Test-Tweak $_) -and (Test-Applicable $_) })
+}
+function Show-Plan {
+    Show-PillRow $ui.PlanGames $PlanGames.Keys $script:PlanGame { $script:PlanGame = $this.Tag; Show-Plan }
+    Show-PillRow $ui.PlanGoals $PlanGoals $script:PlanGoal { $script:PlanGoal = $this.Tag; Show-Plan }
+    foreach ($b in @($ui.PlanGames.Children) + @($ui.PlanGoals.Children)) { $b.Margin = '0,0,6,6' }
+    $set = @(Get-PlanTweaks $script:PlanGame $script:PlanGoal); $ui.PlanList.Children.Clear(); $ui.BtnPlan.IsEnabled = $set.Count -gt 0
+    $ui.TxtPlan.Text = if ($set) { "Your plan turns on $($set.Count) tweaks. Every one is backed up and has its own Undo." } else { 'Everything in this plan is already on.' }
+    foreach ($g in ($set | Group-Object { $_.Cat })) {
+        $names = @($g.Group | ForEach-Object { "$([HT.Live]::Of($_.Title))$(if ($_.Level -eq 'Advanced') { " ($([HT.Live]::Of('Advanced')))" })" }) -join ', '
+        [void]$ui.PlanList.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = "$([HT.Live]::Of($CatNames[$g.Name])): $names"; Style = $Window.FindResource('Small'); TextWrapping = 'Wrap'; Margin = '0,6,0,0' }))
+    }
+}
+$ui.BtnPlan.Add_Click({ $set = @(Get-PlanTweaks $script:PlanGame $script:PlanGoal); if ($set) { Start-Setup $set } })
+
+# the test. Only tweaks that can change FPS; the ones that need a restart come last
+$TuneGroups = [ordered]@{
+    'Windows game settings' = 'gamemode', 'gamedvr', 'mmcss', 'windowedopt'; 'Power' = 'powerplan', 'pcielink', 'boostmode'; 'NVIDIA driver' = 'nvpower', 'nvtexture'
+    'Background work' = 'bgapps', 'maint', 'edgebg'; 'GPU scheduling' = , 'hags'; 'Power throttling' = , 'throttle'
+}
+$TuneSec = 30; $TuneRuns = 3
+function Get-TuneSteps($Backup) {   # recommended tweaks that are off are tried on; the ones you have on are tried off
+    foreach ($n in $TuneGroups.Keys) {
+        $all = @($TuneGroups[$n] | ForEach-Object { Get-TweakById $_ } | Where-Object { $_ -and (Test-Applicable $_) })
+        $off = @($all | Where-Object { $_.Rec -and -not (Test-Tweak $_) }); $on = @($all | Where-Object { (Test-Tweak $_) -and $Backup.ContainsKey($_.Id) })
+        if ($off) { [pscustomobject]@{ Name = $n; Dir = 'on'; Ids = @($off | ForEach-Object Id) } } elseif ($on) { [pscustomobject]@{ Name = $n; Dir = 'off'; Ids = @($on | ForEach-Object Id) } }
+    }
+}
+function Set-TuneStep($Step, [bool]$Flip) {   # $Flip: the state to test, otherwise the state from before. Running it twice changes nothing. Gives what failed
+    $want = ($Step.Dir -eq 'on') -eq $Flip
+    $ids = @($Step.Ids); if (-not $want) { [array]::Reverse($ids) }   # the power plan itself goes back last
+    foreach ($id in $ids) {
+        $t = Get-TweakById $id; if (-not $t) { continue }
+        try { if ($want -and -not (Test-Tweak $t)) { [void](Invoke-Tweak $t) } elseif (-not $want -and (Test-Tweak $t)) { [void](Undo-Tweak $t) } } catch { "$($t.Title): $($_.Exception.Message)" }
+    }
+    [void](Update-AllSwitches)
+}
+function Test-TuneRestart($Step) { [bool]@($Step.Ids | Where-Object { (Get-TweakById $_).Restart }).Count }
+function Get-TuneVerdict($Ref, $Cur) {   # better, worse or same. A gain has to be larger than the difference between tests of the same settings
+    $d = 100 * ($Cur.Avg - $Ref.Avg) / [math]::Max(1, $Ref.Avg); $l = 100 * ($Cur.Low1 - $Ref.Low1) / [math]::Max(1, $Ref.Low1)
+    $n = [math]::Max(3, [math]::Max([double]$Ref.Spread, [double]$Cur.Spread)); $nl = 2 * $n
+    if ($d -ge $n -and $l -gt -$nl) { 'better' } elseif ($d -le -$n -and $l -lt $nl) { 'worse' } elseif ([math]::Abs($d) -lt $n -and $l -ge $nl) { 'better' } elseif ([math]::Abs($d) -lt $n -and $l -le -$nl) { 'worse' } else { 'same' }
+}
+function Save-Tune { if ($script:Tune) { try { Save-Text $TuneFile (ConvertTo-Json $script:Tune -Depth 5) } catch { Set-Status "Auto Tune could not save where it is: $($_.Exception.Message)" $true } } }
+function Get-BootTime { try { (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime } catch { [datetime]::MinValue } }
+function Get-TuneStep { $script:Tune.Steps[[int]$script:Tune.I] }
+function Start-Tune {
+    if (-not (Test-PmReady)) { Start-PmDownload; Set-Status 'Getting PresentMon first (1 MB). Press Start again in a moment.'; return }
+    if (-not $script:FpsProc -or -not (Get-Process -Name $script:FpsProc -ErrorAction SilentlyContinue)) { Set-Status 'Start the game and pick it from the list first.' $true; Show-FpsProcs $ui.TuneGames; return }
+    if (Read-Own $TryFile) { Set-Status 'You are trying a tweak right now. Keep it or undo it first.' $true; return }
+    $steps = @(Get-TuneSteps (Read-Backup)); if (-not $steps) { Set-Status 'There is nothing to test on this PC: no tweak that changes FPS fits it.' $true; return }
+    $script:Tune = [pscustomobject]@{ Game = $script:FpsProc; Phase = 'base'; I = -1; Steps = $steps; Base = $null; Ref = $null; Cur = $null; Log = @(); At = ''; Pending = $false }
+    Save-Tune; Show-Tune
+}
+function Start-TuneTest {
+    $s = $script:Tune; if ($script:FpsBusy) { return }
+    if (-not (Test-PmReady)) { Start-PmDownload; Set-Status 'Getting PresentMon first (1 MB). Press Start again in a moment.'; return }
+    if (-not (Get-Process -Name $s.Game -ErrorAction SilentlyContinue)) { Set-Status "Start $(Get-GameLabel $s.Game) first." $true; return }
+    if ($s.Phase -eq 'test') { $fail = @(Set-TuneStep (Get-TuneStep) $true); if ($fail) { Set-Status $fail[0] $true; return } }   # the app may have gone down before the switch was finished
+    $script:FpsStep = 'tune'
+    Start-FrameRuns $s.Game $TuneSec $TuneRuns { param($Runs, $Why)
+        $s = $script:Tune; if (-not $s) { return }
+        if ($Why) { Set-Status $Why $true; Show-Tune; return }
+        $r = Get-MedianRun $Runs | Select-Object Avg, Low1, Spread
+        Show-Toast 'The test is done. Go back to Hype Tweaks.'; [Media.SystemSounds]::Asterisk.Play()
+        if ($s.Phase -eq 'base') {
+            $s.Base = $s.Ref = $r; $hz = ([HT.Native]::DisplayHz())[0]
+            if ($hz -gt 0 -and [math]::Abs($r.Avg - $hz) -le 4) {
+                $a = Show-Dialog 'Something caps your FPS' "Your FPS sits at your monitor's $hz Hz, so no tweak can show a gain. Turn off V-Sync and FPS caps in the game, then test again." @('Test again', 'Go on anyway') 'warn'
+                if ($a -ne 'Go on anyway') { $s.Base = $s.Ref = $null; Save-Tune; Show-Tune; return }
+            }
+            Step-Tune; return
+        }
+        $s.Cur = $r; $s.Phase = 'verdict'; Save-Tune; Show-Tune
+    }
+    Show-Tune
+}
+function Step-Tune {   # switches the next group. Saved before anything changes, so a crash halfway is picked up here again
+    $s = $script:Tune
+    while ($true) {
+        $s.I++; $s.Cur = $null; if ($s.I -ge $s.Steps.Count) { $s.Phase = 'done'; break }
+        $st = Get-TuneStep; $s.Phase = if ($s.Pending -or (Test-TuneRestart $st)) { 'restart' } else { 'test' }; $s.At = (Get-Date).ToString('s'); Save-Tune
+        $fail = @(Set-TuneStep $st $true)
+        if ($fail) { [void](Set-TuneStep $st $false); $s.Log = @($s.Log) + [pscustomobject]@{ Name = $st.Name; Dir = $st.Dir; Ids = $st.Ids; Kept = $false; Say = 'skipped'; Gain = 0; Low = 0 }; Set-Status "Skipped $($st.Name): $($fail[0])" $true; continue }
+        $s.Pending = $false; $s.At = (Get-Date).ToString('s'); break
+    }
+    Save-Tune; Show-Tune
+}
+function Complete-TuneStep([bool]$Keep) {
+    $s = $script:Tune; $st = Get-TuneStep; $v = Get-TuneVerdict $s.Ref $s.Cur
+    $s.Log = @($s.Log) + [pscustomobject]@{ Name = $st.Name; Dir = $st.Dir; Ids = $st.Ids; Kept = $Keep; Say = $v; Gain = [math]::Round(100 * ($s.Cur.Avg - $s.Ref.Avg) / [math]::Max(1, $s.Ref.Avg)); Low = [math]::Round(100 * ($s.Cur.Low1 - $s.Ref.Low1) / [math]::Max(1, $s.Ref.Low1)) }
+    Save-TuneNotes $st $s.Ref $s.Cur $v $s.Game
+    if ($Keep) { $s.Ref = $s.Cur } else {
+        $fail = @(Set-TuneStep $st $false); if ($fail) { [void](Show-Dialog 'Not everything went back' ($fail -join "`n`n") @('OK') 'warn') }
+        if (Test-TuneRestart $st) { $s.Pending = $true }
+    }
+    Step-Tune
+}
+function Stop-Tune {   # the group being tested goes back; what you kept stays
+    $s = $script:Tune; if ($s.Phase -in 'test', 'restart', 'verdict') { $fail = @(Set-TuneStep (Get-TuneStep) $false); if (Test-TuneRestart (Get-TuneStep)) { $s.Pending = $true }; if ($fail) { Set-Status "Not everything went back: $($fail -join ', ')" $true } }
+    if ($s.Base -and @($s.Log).Count) { $s.Phase = 'done'; Save-Tune } else { Clear-Tune }
+    Show-Tune
+}
+function Clear-Tune { $script:Tune = $null; Remove-Item -LiteralPath $TuneFile, "$TuneFile.bak" -Force -ErrorAction SilentlyContinue }
+function Undo-Tune {   # everything it changed, newest first
+    $l = @($script:Tune.Log | Where-Object Kept); [array]::Reverse($l); $fail = @($l | ForEach-Object { Set-TuneStep $_ $false })
+    if ($fail) { Set-Status "Not everything went back: $($fail -join ', ')" $true } else { Set-Status 'Everything Auto Tune changed is back to how it was. Restart to fully apply.' }
+    Clear-Tune; Show-Tune
+}
+function Get-TuneText($S, [bool]$Restarted) {   # heading, text
+    $g = Get-GameLabel $S.Game
+    switch ($S.Phase) {
+        'base' { "First, how it runs now"; "Open $g and go to a spot you can repeat, like the same training map. Press Start test and play the same way for about two minutes: it measures 3 times 30 seconds."; return }
+        'done' {
+            if (-not $S.Base) { 'Finished'; ''; return }
+            $k = @($S.Log | Where-Object Kept).Count
+            "$(Format-Gain $S.Base.Avg $S.Ref.Avg) FPS, $(Format-Gain $S.Base.Low1 $S.Ref.Low1) 1% low"
+            "$($g): $($S.Base.Avg) to $($S.Ref.Avg) FPS. $k of $(@($S.Log).Count) changes kept.$(if ($S.Pending) { ' Restart your PC to finish.' })"; return
+        }
+    }
+    $st = $S.Steps[[int]$S.I]; $names = @($st.Ids | ForEach-Object { [HT.Live]::Of((Get-TweakById $_).Title) }) -join ', '
+    "Step $($S.I + 1) of $($S.Steps.Count): $([HT.Live]::Of($st.Name))"
+    $tr = { param($l) ($l | ForEach-Object { [HT.Live]::Of($_) }) -join "`r`n" }   # line by line: that is how they are translated
+    $did = $(if ($st.Dir -eq 'on') { "Now on: $names." } else { "Now off for the test: $names." })
+    if ($S.Phase -eq 'verdict') {
+        $say = switch (Get-TuneVerdict $S.Ref $S.Cur) { 'better' { 'That is faster.' } 'worse' { 'That is slower.' } default { 'Too close to call: tests of the same settings differ this much too.' } }
+        & $tr @($did, "Before: $($S.Ref.Avg) FPS, 1% low $($S.Ref.Low1).", "Now: $($S.Cur.Avg) FPS, 1% low $($S.Cur.Low1).", $say)
+    }
+    elseif ($S.Phase -eq 'restart' -and -not $Restarted) { & $tr @($did, 'This one needs a restart. Restart your PC, open Hype Tweaks and come back to this page. It remembers where you were.') }
+    else { & $tr @($did, "Go to the same spot in $g and test again.") }
+}
+function Show-TuneRun { $on = [bool]$script:FpsBusy -and $script:FpsStep -eq 'tune'; $ui.TuneBar.Visibility = if ($on) { 'Visible' } else { 'Collapsed' }; $ui.TuneBtns.IsEnabled = -not $on }
+function Show-Tune {
+    if (-not $script:Tune) { $script:Tune = Read-Own $TuneFile; if ($script:Tune -and (-not $script:Tune.Phase -or -not @($script:Tune.Steps).Count)) { Clear-Tune } }
+    $s = $script:Tune; $ui.TuneBtns.Children.Clear(); $ui.TuneLog.Children.Clear(); $ui.TunePick.Visibility = if ($s) { 'Collapsed' } else { 'Visible' }
+    $btn = { param($Text, [bool]$Main, $Click) $b = New-Object Windows.Controls.Button -Property @{ Content = $Text; Style = $Window.FindResource($(if ($Main) { 'Btn' } else { 'Ghost' })); Margin = '0,0,8,8' }; $b.Add_Click($Click); [void]$ui.TuneBtns.Children.Add($b) }
+    Show-TuneRun
+    if (-not $s) {
+        $n = @(Get-TuneSteps (Read-Backup)).Count
+        $ui.TxtTuneHead.Text = 'Find out what helps in your game'; $ui.TxtTune.Text = if ($n) { "It switches $n groups of tweaks one by one and measures your FPS each time. You decide what stays, and everything can go back. Takes about $(3 * ($n + 1)) minutes." } else { 'There is nothing to test on this PC: no tweak that changes FPS fits it.' }
+        if ($n) { Show-FpsProcs $ui.TuneGames; & $btn 'Start' $true { Start-Tune }; & $btn 'Refresh list' $false { Show-FpsProcs $ui.TuneGames } }; return
+    }
+    $back = $s.Phase -eq 'restart' -and (Get-BootTime) -gt [datetime]$s.At
+    if ($back) { $s.Phase = 'test'; Save-Tune }
+    $t = @(Get-TuneText $s $back); $ui.TxtTuneHead.Text = $t[0]; $ui.TxtTune.Text = $t[1]
+    switch ($s.Phase) {
+        { $_ -in 'base', 'test' } { & $btn 'Start test' $true { Start-TuneTest } }
+        'restart' { & $btn 'Restart the PC' $true { & $ReadyFix.restart } }
+        'verdict' {
+            $st = Get-TuneStep; $keep = $(if ($st.Dir -eq 'on') { 'Keep it on' } else { 'Leave it off' }); $undo = $(if ($st.Dir -eq 'on') { 'Turn it off again' } else { 'Turn it back on' })
+            if ((Get-TuneVerdict $s.Ref $s.Cur) -eq 'better') { & $btn $keep $true { Complete-TuneStep $true }; & $btn $undo $false { Complete-TuneStep $false } } else { & $btn $undo $true { Complete-TuneStep $false }; & $btn $keep $false { Complete-TuneStep $true } }
+            & $btn 'Test again' $false { Start-TuneTest }
+        }
+        'done' {
+            if ($s.Base) { & $btn 'Share as picture' $true { $s = $script:Tune; Save-CardPicture (New-GainCard ($s.Base | Select-Object *, @{ n = 'Game'; e = { $s.Game } }) ($s.Ref | Select-Object *, @{ n = 'Date'; e = { (Get-Date).ToString('g') } }, @{ n = 'Sec'; e = { $TuneSec } })) 'Hype Tweaks Auto Tune' } }
+            if (@($s.Log | Where-Object Kept).Count) { & $btn 'Undo all of it' $false { if ((Show-Dialog 'Undo everything Auto Tune changed?' 'Every tweak it switched goes back to how it was before the test.' @('Undo', 'Cancel') 'question') -eq 'Undo') { Undo-Tune } } }
+            & $btn 'New test' $false { Clear-Tune; Show-Tune }
+        }
+    }
+    if ($s.Phase -ne 'done') { & $btn 'Stop' $false { if ((Show-Dialog 'Stop Auto Tune?' 'The group you are testing goes back to how it was. What you already kept stays.' @('Stop', 'Cancel') 'question') -eq 'Stop') { Stop-Tune } } }
+    foreach ($x in @($s.Log)) {
+        $r = if ($x.Say -eq 'skipped') { 'Could not be switched on this PC.' } else { "$(Format-Signed $x.Gain)% FPS, $(Format-Signed $x.Low)% 1% low while $(if ($x.Dir -eq 'on') { 'on' } else { 'off' })." }
+        [void]$ui.TuneLog.Children.Add((New-Card $x.Name $r @($(if ($x.Kept) { 'Kept' } else { 'Put back' })) $null))
+    }
+}
+function Format-Signed([double]$N) { "$(if ($N -ge 0) { '+' })$N" }
+
+# what a test said about a tweak, shown on its card
+function Save-TuneNotes($Step, $Ref, $Cur, [string]$Verdict, [string]$Game) {   # always the effect of having it on
+    $a, $b = if ($Step.Dir -eq 'on') { $Ref, $Cur } else { $Cur, $Ref }
+    $n = @(Read-Own $TuneNoteFile | ForEach-Object { $_ } | Where-Object { $_.Id -and $_.Id -notin $Step.Ids })
+    $n += @($Step.Ids | ForEach-Object { [pscustomobject]@{ Id = $_; Game = $Game; With = $Step.Ids.Count - 1; Same = $Verdict -eq 'same'; Avg = Format-Gain $a.Avg $b.Avg; Low = Format-Gain $a.Low1 $b.Low1 } })
+    try { Save-Text $TuneNoteFile (ConvertTo-Json @($n)) } catch { }; Show-TuneNotes
+}
+function Get-TuneNote($N) {
+    $t = if ($N.Same) { "Tested in $(Get-GameLabel $N.Game): no clear difference." } else { "Tested in $(Get-GameLabel $N.Game): $($N.Avg) FPS, $($N.Low) 1% low." }
+    if ($N.With) { "$t Tested together with $($N.With) more." } else { $t }
+}
+function Show-TuneNotes {
+    $by = @{}; foreach ($n in @(Read-Own $TuneNoteFile | ForEach-Object { $_ })) { if ($n.Id) { $by[$n.Id] = $n } }
+    foreach ($c in $Cards) {
+        $n = $by[$c.T.Id]; if (-not $n -and -not $c.Note) { continue }
+        if (-not $c.Note) { $c.Note = New-Object Windows.Controls.TextBlock -Property @{ FontSize = 12; Margin = '0,5,0,0'; Foreground = '#3DDC97'; TextWrapping = 'Wrap' }; [void]$c.Card.Child.Children[1].Children.Add($c.Note) }
+        $c.Note.Text = if ($n) { Get-TuneNote $n } else { '' }; $c.Note.Visibility = if ($n) { 'Visible' } else { 'Collapsed' }; $c.Note.Foreground = if ($n -and $n.Same) { '#9A9AA2' } else { '#3DDC97' }
+    }
+}
+
+# ---------------------------------------------------------------- try a tweak: it goes back by itself, also after a crash, unless you keep it
+$TryMin = 15; $script:TryEnd = $null
+function Get-Tries { @(Read-Own $TryFile | ForEach-Object { $_ } | Where-Object { $_ }) }
+function Start-Try($C) {
+    $t = $C.T
+    if ($t.Restart) { Set-Status 'This tweak needs a restart or sign-out, so it cannot be tried for a few minutes.' $true; return }
+    if (Test-Tweak $t) { Set-Status 'This tweak is already on.'; return }
+    if ($script:Tune -and $script:Tune.Phase -ne 'done') { Set-Status 'Auto Tune is running. Finish or stop it first.' $true; return }
+    $l = @(Get-Tries); try { Save-Text $TryFile (ConvertTo-Json @($l + $t.Id)) } catch { Set-Status "Failed: $($_.Exception.Message)" $true; return }   # noted before the change
+    Invoke-CardAction $C $true
+    if (-not (Test-Tweak $t)) { if ((Read-Backup).ContainsKey($t.Id)) { try { [void](Undo-Tweak $t) } catch { } }; if ($l) { Save-Text $TryFile (ConvertTo-Json @($l)) } else { Remove-Item -LiteralPath $TryFile, "$TryFile.bak" -Force -ErrorAction SilentlyContinue }; return }
+    $script:TryEnd = (Get-Date).AddMinutes($TryMin); $TryTimer.Start(); Show-Try
+}
+function Stop-Try([bool]$Keep) {
+    $l = @(Get-Tries); $TryTimer.Stop(); $script:TryEnd = $null; if (-not $l) { Show-Try; return }
+    $fail = @(); if (-not $Keep) { $b = Read-Backup; foreach ($id in $l) { $t = Get-TweakById $id; if ($t -and $b.ContainsKey($id)) { try { [void](Undo-Tweak $t) } catch { $fail += $t.Title } } } }
+    Remove-Item -LiteralPath $TryFile, "$TryFile.bak" -Force -ErrorAction SilentlyContinue; Update-AllSwitches; Show-Try
+    if ($fail) { Set-Status "Could not put back: $($fail -join ', ')" $true } else { Set-Status $(if ($Keep) { 'Kept. You can still undo it any time.' } else { 'The tweak you tried is back to how it was.' }) }
+}
+function Show-Try {
+    $l = @(Get-Tries); $ui.TryBar.Visibility = if ($l -and $script:TryEnd) { 'Visible' } else { 'Collapsed' }; if (-not $l -or -not $script:TryEnd) { return }
+    $m = [int][math]::Max(1, [math]::Ceiling(($script:TryEnd - (Get-Date)).TotalMinutes))
+    $ui.TxtTry.Text = "Trying: $(@($l | ForEach-Object { [HT.Live]::Of((Get-TweakById $_).Title) }) -join ', '). Goes back in $m min."
+}
+$TryTimer = New-Object Windows.Threading.DispatcherTimer; $TryTimer.Interval = [TimeSpan]::FromSeconds(5)
+$TryTimer.Add_Tick({ if ($script:TryEnd -and (Get-Date) -ge $script:TryEnd) { Stop-Try $false; Show-Toast 'The tweak you tried is back to how it was.' } else { Show-Try } })
+$ui.BtnTryKeep.Add_Click({ Stop-Try $true }); $ui.BtnTryUndo.Add_Click({ Stop-Try $false })
+if (-not $SelfTest -and -not $ScreenshotDir) {
+    $Window.Add_Closed({ if ($script:TryEnd) { Stop-Try $false } })
+    $Window.Add_ContentRendered({ Invoke-AfterIntro {
+        if (-not $script:TryEnd -and (Test-Path -LiteralPath $TryFile)) { Stop-Try $false }   # the app or the PC went down while trying
+        Show-TuneNotes; $t = Read-Own $TuneFile; if ($t -and $t.Phase -in 'base', 'restart', 'test', 'verdict') { Add-Popup 'tune' 'Auto Tune is waiting' 'You were in the middle of a test. Go on where you stopped, or stop it there.' 'NavTune' 'Open Auto Tune' ([string][char]0xE9F5) }
+    } })
+}
+
+# ---------------------------------------------------------------- FPS drop: the last two measured sessions of a game, both far below what was normal
+function Get-FpsDrop($Sessions, [string]$Game) {
+    $m = @($Sessions | Where-Object { $_.G -eq $Game -and $_.Fps -and $_.Min -ge 5 } | Sort-Object S); if ($m.Count -lt 6) { return }
+    $new = @($m | Select-Object -Last 2); $old = @($m | Select-Object -SkipLast 2 | Select-Object -Last 10 | ForEach-Object Fps | Sort-Object); $mid = $old[[int][math]::Floor($old.Count / 2)]
+    if (@($new | Where-Object { $_.Fps -lt 0.85 * $mid }).Count -eq 2) { @{ Now = [math]::Round(($new | Measure-Object Fps -Average).Average); Was = [math]::Round($mid) } }
+}
+function Test-FpsDrop([string]$Game) {
+    $d = try { Get-FpsDrop @(Read-Sessions) $Game } catch { }; if (-not $d) { return }
+    $script:CrashTab = 'What changed'
+    Send-Alert 'fpsdrop' "Lower FPS in $Game" "Your last 2 sessions ran at $($d.Now) FPS, before that it was usually $($d.Was). A driver, a Windows update, a game update or other graphics settings can do that." 'NavCrash' 'See what changed' 3
+}
+
+# ---------------------------------------------------------------- support report: what somebody needs to help you, without your key or name
+function Get-SupportText {
+    $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue; $hz = [HT.Native]::DisplayHz()
+    $on = @($Cards | Where-Object { $_.Sw.IsChecked }); $lost = @(Get-LostTweaks)
+    $l = @("Hype Tweaks $AppVersion support report", "Windows build $($os.CurrentBuild).$($os.UBR), $(if ($IsLaptop) { 'laptop' } else { 'desktop' })", "CPU: $CpuName", "GPU: $GpuName", ('RAM: {0:N0} GB' -f ($CompInfo.TotalPhysicalMemory / 1GB)), "Monitor: $($hz[0]) Hz, up to $($hz[1]) Hz", '',
+        "Tweaks on ($($on.Count)): $(@($on | ForEach-Object { $_.T.Id }) -join ', ')")
+    if ($lost) { $l += "Switched off by something else: $(@($lost | ForEach-Object Id) -join ', ')" }
+    $l += '', 'Last changes:'; $l += @(Read-History | Select-Object -Last 15 | ForEach-Object { "- $($_.Time) $($_.Action): $($_.Title)" })
+    $l += '', 'Last FPS tests:'; $l += @(Read-FpsRuns | Select-Object -Last 5 | ForEach-Object { "- $($_.Date) $(Get-GameLabel $_.Game): $($_.Avg) FPS, 1% low $($_.Low1)" })
+    Hide-Names ($l -join "`r`n")
+}
+$ui.BtnAboutReport.Add_Click({ if (Copy-Quiet (Get-SupportText)) { Set-Status 'Support report copied. Paste it in your message. It has your PC parts, tweaks, last changes and FPS tests, but not your key or name.' } })
+
 # ---------------------------------------------------------------- self-test (no admin needed): .\Hype Tweaks.ps1 -SelfTest
 if ($SelfTest) {
     foreach ($x in 'NavPins', 'NavNames', 'NavIcons', 'NavWidth', 'HiddenPages', 'NavFolded', 'NavOrder', 'Simple') { $AppSettings[$x] = $null }; Set-NavOrder; Update-NavLook   # in memory: the checks expect the normal menu
@@ -24225,7 +24709,7 @@ if ($SelfTest) {
     if ($ui.LibHub.Children.Count -ne 1 -or $ui.LibHub.Children[0].ContextMenu.Items.Count -lt 3) { throw 'game hub' }
     $ui.TxtLibFind.Text = 'zzz'; if ($ui.LibHub.Children[0].Visibility -ne 'Collapsed') { throw 'hub filter' }; $ui.TxtLibFind.Text = 'deluxe'; if ($ui.LibHub.Children[0].Visibility -ne 'Visible') { throw 'hub filter 2' }; $ui.TxtLibFind.Text = ''
     $script:LibGames = $realLib; Show-Lib
-    if (-not $Cards[0].Card.ContextMenu -or $Cards[0].Card.ContextMenu.Items.Count -ne 4) { throw 'tweak card menu' }
+    if (-not $Cards[0].Card.ContextMenu -or $Cards[0].Card.ContextMenu.Items.Count -ne 5) { throw 'tweak card menu' }
     # route tracer: lag at hop 3 (provider), parsing of timeouts and <1 ms
     $tr = "Tracing route to 1.1.1.1`n`n  1    <1 ms    <1 ms    <1 ms  192.168.1.1`n  2     *        *        *     Request timed out.`n  3    48 ms    45 ms    47 ms  10.20.0.1`n  4    49 ms    50 ms    48 ms  72.14.1.9`n  5    50 ms    51 ms    49 ms  1.1.1.1`n`nTrace complete."
     $hp = @(Read-Trace $tr); if ($hp.Count -ne 5 -or $hp[0].Ms -ne 1 -or $null -ne $hp[1].Ms -or $hp[2].Ip -ne '10.20.0.1') { throw "trace parse: $($hp | ConvertTo-Json -Compress)" }
@@ -25568,6 +26052,82 @@ exit 87
     }
     'toolx tests: ok'
     # END TEST toolx
+    # TEST tune
+    & {
+        $td = Join-Path $env:TEMP "ht-tune-$PID"; [void][IO.Directory]::CreateDirectory($td); $rk = 'HKCU:\Software\HypeTweaksSelfTest-tune'; Remove-Item $rk -Recurse -ErrorAction SilentlyContinue; [void](New-Item $rk)
+        $tuNames = @($TuneGroups.Keys);         $BackupFile = "$td\backup.json"; $DataDir = $td; $TuneFile = "$td\tune.json"; $TuneNoteFile = "$td\notes.json"; $TryFile = "$td\try.json"
+        try {
+            # frame stats: stutters and the graph; the middle one of three tests
+            $csv = "$td\a.csv"; (@('Application,ProcessID,MsBetweenPresents') + @(1..990 | ForEach-Object { 'g.exe,1,10.0' }) + @(1..10 | ForEach-Object { 'g.exe,1,50.0' })) | Set-Content $csv
+            $f = Get-FrameStats $csv; if ($f.Stutters -ne 10 -or $f.Line.Count -gt 160 -or ($f.Line | Measure-Object -Maximum).Maximum -ne 50) { throw "tune: stutters $($f.Stutters), line $($f.Line.Count)" }
+            $m = Get-MedianRun @([pscustomobject]@{ Avg = 90.0; Low1 = 50 }, [pscustomobject]@{ Avg = 110.0; Low1 = 70 }, [pscustomobject]@{ Avg = 100.0; Low1 = 60 }); if ($m.Avg -ne 100 -or $m.Low1 -ne 60 -or $m.N -ne 3 -or $m.Spread -ne 20) { throw "tune: middle run $($m | ConvertTo-Json -Compress)" }
+            if ((Get-MedianRun @([pscustomobject]@{ Avg = 90.0; Low1 = 50 })).Spread -ne 0) { throw 'tune: one run' }
+            # three recordings in a row, with a recorder that only copies a file
+            $fake = 'param($o) Copy-Item "' + $csv + '" $o.Csv; "OK"'; $o = & $FrameRunsWork @{ Test = $fake; Stats = "${function:Get-FrameStats}"; Csv = "$td\r"; N = 3; Wait = 0 }
+            $l = @($o | ConvertFrom-Json | ForEach-Object { $_ }); if ($l.Count -ne 3 -or $l[0].Frames -ne 1000 -or (Test-Path "$td\r.1")) { throw "tune: three runs $o" }
+            if ((& $FrameRunsWork @{ Test = 'param($o) "ERROR: no"'; Stats = "${function:Get-FrameStats}"; Csv = "$td\r"; N = 3; Wait = 0 }) -ne 'ERROR: no') { throw 'tune: failed run' }
+            # verdicts
+            $r = { param($a, $l, $s) [pscustomobject]@{ Avg = [double]$a; Low1 = [double]$l; Spread = [double]$s } }; $ref = & $r 100 60 1
+            foreach ($x in @(110, 65, 1, 'better'), @(101, 60, 1, 'same'), @(90, 55, 1, 'worse'), @(106, 60, 8, 'same'), @(100, 70, 1, 'better'), @(100, 50, 1, 'worse'), @(110, 40, 1, 'same')) { if (($v = Get-TuneVerdict $ref (& $r $x[0] $x[1] $x[2])) -ne $x[3]) { throw "tune: verdict $($x -join ' ') gave $v" } }
+            # every group exists; the plan never adds heat when it should be quiet, and advanced extras only for the lowest delay
+            foreach ($id in @($TuneGroups.Values | ForEach-Object { $_ }) + $PlanHeat) { if (-not (Get-TweakById $id)) { throw "tune: no tweak $id" } }
+            foreach ($g in $PlanGames.Keys) { if (-not $Profiles[$PlanGames[$g]]) { throw "plan: no profile $g" } }
+            & { function Test-Tweak { $false }; function Test-Applicable { $true }
+                foreach ($g in $PlanGames.Keys) { if (@(Get-PlanTweaks $g 'Quiet and cool' | Where-Object { $_.Id -in $PlanHeat }).Count) { throw "plan: heat in $g" } }
+                $a = @(Get-PlanTweaks 'Shooters' 'Highest FPS' | ForEach-Object Id); $b = @(Get-PlanTweaks 'Shooters' 'Lowest delay' | ForEach-Object Id); if ('ethintmod' -in $a -or 'ethintmod' -notin $b -or 'nvlatency' -in $a -or 'nvlatency' -notin $b) { throw 'plan: goals' } }
+            # a whole run with two made-up tweaks: one is kept, one (needs a restart) goes back
+            $t1 = @{ Id = 'tuA'; Title = 'Tune A'; Rec = $true; Regs = @((Reg $rk 'A' 1)) }; $t2 = @{ Id = 'tuB'; Title = 'Tune B'; Rec = $true; Restart = 'Restart'; Regs = @((Reg $rk 'B' 1)) }; $t3 = @{ Id = 'tuC'; Title = 'Tune C'; Regs = @((Reg $rk 'C' 1)) }
+            Set-RegValue $rk 'A' 7 'DWord'; $Tweaks = @($t1, $t2, $t3); $TuneGroups = [ordered]@{ One = , 'tuA'; Two = , 'tuB'; Three = , 'tuC'; None = , 'nope' }
+            & {
+                function Update-AllSwitches { }; function Save-TuneNotes { $script:tuNote = $args[3] }; function Set-Status { }; function Show-Dialog { 'OK' }
+                Invoke-Tweak $t3; $st = @(Get-TuneSteps (Read-Backup)); if ((@($st | ForEach-Object { "$($_.Name)$($_.Dir)" }) -join ',') -ne 'Oneon,Twoon,Threeoff') { throw "tune: steps $($st | ConvertTo-Json -Compress)" }
+                $script:Tune = [pscustomobject]@{ Game = 'g'; Phase = 'base'; I = -1; Steps = $st; Base = $ref; Ref = $ref; Cur = $null; Log = @(); At = ''; Pending = $false }
+                Step-Tune; if ($script:Tune.Phase -ne 'test' -or -not (Test-Tweak $t1)) { throw 'tune: first group' }
+                $script:Tune = $null; Show-Tune; if ($script:Tune.Phase -ne 'test' -or $script:Tune.I -ne 0) { throw 'tune: not picked up from the file' }
+                $script:Tune.Cur = & $r 120 72 1; $script:Tune.Phase = 'verdict'; Show-Tune; if ($ui.TuneBtns.Children[0].Content -ne 'Keep it on') { throw "tune: first choice $($ui.TuneBtns.Children[0].Content)" }
+                Complete-TuneStep $true; if ($script:Tune.Phase -ne 'restart' -or $script:Tune.Ref.Avg -ne 120 -or -not (Test-Tweak $t2)) { throw "tune: second group $($script:Tune.Phase)" }
+                & { function Get-BootTime { [datetime]::MinValue }; Show-Tune; if ($script:Tune.Phase -ne 'restart') { throw 'tune: went on without a restart' } }; & { function Get-BootTime { (Get-Date).AddMinutes(1) }; Show-Tune; if ($script:Tune.Phase -ne 'test') { throw 'tune: restart not seen' } }
+                $script:Tune.Cur = & $r 100 60 1; $script:Tune.Phase = 'verdict'; Show-Tune; if ($ui.TuneBtns.Children[0].Content -ne 'Turn it off again') { throw 'tune: slower choice' }
+                Complete-TuneStep $false; if ((Test-Tweak $t2) -or $script:Tune.Phase -ne 'restart' -or (Test-Tweak $t3)) { throw 'tune: put back, then the third needs that restart too' }
+                Stop-Tune; if (-not (Test-Tweak $t3) -or -not (Test-Tweak $t1) -or $script:Tune.Phase -ne 'done') { throw 'tune: stop' }
+                Undo-Tune; if ((Get-RegValue $rk 'A').Value -ne 7 -or (Get-RegValue $rk 'B') -or (Test-Path $TuneFile)) { throw 'tune: undo all' }
+            }
+            # a tweak being tried: noted before the change, goes back, or stays when kept
+            & {
+                function Update-AllSwitches { }; function Set-Status { $script:tuSay = $args[0] }; function Invoke-CardAction($C) { Invoke-Tweak $C.T }
+                $c = @{ T = $t1 }; Start-Try $c; if (-not (Test-Tweak $t1) -or (Get-Tries) -ne 'tuA' -or $ui.TryBar.Visibility -ne 'Visible') { throw 'try: start' }
+                Stop-Try $false; if ((Get-RegValue $rk 'A').Value -ne 7 -or (Test-Path $TryFile) -or $ui.TryBar.Visibility -eq 'Visible') { throw 'try: back' }
+                Start-Try $c; Stop-Try $true; if (-not (Test-Tweak $t1) -or (Test-Path $TryFile)) { throw 'try: keep' }; Undo-Tweak $t1
+                Start-Try @{ T = $t2 }; if ((Test-Tweak $t2) -or (Test-Path $TryFile)) { throw 'try: a tweak that needs a restart' }
+            }
+            $TryTimer.Stop()
+            # history by day: the button undoes only that day
+            Undo-Tweak $t3; $n = (Get-Date).ToString('s'); $y = (Get-Date).AddDays(-1).ToString('s'); Invoke-Tweak $t1; Invoke-Tweak $t3
+            Save-Text "$td\history.json" (ConvertTo-Json @([pscustomobject]@{ Time = $y; Id = 'tuC'; Title = 'Tune C'; Action = 'Applied' }, [pscustomobject]@{ Time = $n; Id = 'tuA'; Title = 'Tune A'; Action = 'Applied' }))
+            Show-History; if ($ui.HistList.Children.Count -ne 4) { throw "history days: $($ui.HistList.Children.Count)" }
+            & { function Update-AllSwitches { }; function Show-Dialog { 'Undo' }; Undo-Day @($t1) 'today' }; if ((Test-Tweak $t1) -or -not (Test-Tweak $t3)) { throw 'history: undo a day' }; Undo-Tweak $t3
+            # comparing two tests, in the order they were made
+            $a = [pscustomobject]@{ Date = 'd1'; Game = 'cs2'; Avg = 100.0; Low1 = 60.0; Sec = 30; Frames = 1 }; $b = [pscustomobject]@{ Date = 'd2'; Game = 'cs2'; Avg = 120.0; Low1 = 66.0; Sec = 30; Frames = 2 }
+            Show-FpsCmp $a $b; if ($ui.FpsCmp.Visibility -ne 'Visible' -or $ui.TxtFpsCmp.Text -notmatch '\+20% average FPS, \+10% 1% low') { throw "compare: $($ui.TxtFpsCmp.Text)" }; [void](New-GainCard $a $b)
+            # FPS drop: two low sessions in a row, not one, and only after enough normal ones
+            $s = { param($fps) $i = 0; foreach ($x in $fps) { $i++; [pscustomobject]@{ G = 'G'; S = "2026-01-$('{0:00}' -f $i)T10:00:00"; Fps = $x; Min = 20 } } }
+            $d = Get-FpsDrop @(& $s @(150, 145, 155, 150, 100, 104)) 'G'; if ($d.Now -ne 102 -or $d.Was -ne 150) { throw "fps drop: $($d.Now) $($d.Was)" }
+            foreach ($x in @(150, 145, 155, 150, 150, 100), @(150, 150, 150, 90, 90), @(150, 145, 155, 150, 140, 138)) { if (Get-FpsDrop @(& $s $x) 'G') { throw "fps drop for no reason: $x" } }
+            # the support report leaves out the name of the user and the PC
+            & { function Get-LostTweaks { }; Save-Text "$td\history.json" (ConvertTo-Json @([pscustomobject]@{ Time = $n; Id = 'x'; Title = "By $env:USERNAME on $env:COMPUTERNAME"; Action = 'Applied' })); $x = Get-SupportText; if ($x -match "\b$([regex]::Escape($env:USERNAME))\b" -or $x -match "\b$([regex]::Escape($env:COMPUTERNAME))\b" -or $x -notmatch 'By \[removed\] on \[removed\]' -or $x -match 'hypetweaks-\d') { throw "support report: $x" } }
+            # texts in the other languages
+            foreach ($to in 'es', 'pt') {
+                $m = Read-Lang $to; [HT.Live]::Map.Clear(); foreach ($k in $m.Keys) { [HT.Live]::Map[$k] = $m[$k] }; [HT.Live]::Ready()
+                try {
+                    $S = [pscustomobject]@{ Game = 'cs2'; Phase = 'base'; I = 0; Steps = @([pscustomobject]@{ Name = 'Power'; Dir = 'on'; Ids = @('tuA') }); Base = $ref; Ref = $ref; Cur = (& $r 120 70 1); Log = @([pscustomobject]@{ Kept = $true }); Pending = $true }
+                    $say = @(foreach ($p in 'base', 'test', 'restart', 'verdict', 'done') { $S.Phase = $p; Get-TuneText $S $false }) + @((Get-TuneNote @{ Game = 'cs2'; With = 2; Same = $false; Avg = '+5%'; Low = '+6%' }), (Get-TuneNote @{ Game = 'cs2'; With = 0; Same = $true }), 'Trying: X. Goes back in 5 min.', $(Show-FpsCmp $a $b; $ui.TxtFpsCmp.Text)) + $PlanGoals + $tuNames
+                    foreach ($x in $say) { $t = [HT.Live]::Of($x); if (($t -eq $x -and $x -in $PlanGoals + $tuNames -and $x -ne 'NVIDIA driver') -or $t -match '\b(the|your|was|and|with|back|tested|kept|restart|before|now|go|is|test|open)\b') { throw "not translated ($to): $x -> $t" } }
+                } finally { [HT.Live]::Map.Clear(); [HT.Live]::Ready() }
+            }
+        } finally { $script:Tune = $null; $script:TryEnd = $null; $TryTimer.Stop(); $ui.FpsCmp.Visibility = 'Collapsed'; Remove-Item $rk -Recurse -Force -ErrorAction SilentlyContinue; [IO.Directory]::Delete($td, $true) }
+    }
+    'auto tune tests: ok'
+    # END TEST tune
     "SELFTEST OK: $($Tweaks.Count) tweaks, $(@(Get-StartupItems).Count) startup items, XAML loaded"
     exit 0
 }
@@ -25603,10 +26163,11 @@ if ($ScreenshotDir) {
     $Window.WindowStartupLocation = 'Manual'; $Window.Left = -5000; $Window.Top = 0
     $script:Shots = @('NavDash', 'NavAbout', 'NavPerf', 'NavMon', 'NavClean', 'NavSettings', 'NavDisplay', 'NavNet', 'NavPad', 'NavApps', 'NavTools', 'NavFixer', 'NavInput', 'NavProfiles', 'NavColor', 'NavTasks', 'NavBench', 'NavDebloat', 'NavFans', 'NavRec', 'NavMouse', 'NavKeys', 'NavBoost', 'NavGpu', 'NavAudio', 'NavSvc', 'NavStorage', 'NavSec', 'NavLib', 'NavFpsTool', 'NavHist', 'NavHwid', 'NavSpecs', 'NavStretch', 'NavOc', 'Tcp', 'GamePing', 'LibCfg', 'SetGen', 'Curves', 'Health', 'MonMore', 'CleanMore', 'Speed', 'Sys', 'Upd', 'Mac', 'FpsBa'); $script:ShotIdx = -1
     $script:Shots += 'NavCross', 'NavAim', 'NavTime', 'NavAch', 'Desk'
-    $script:Shots += 'NavPotato', 'NavFiles', 'NavToolbox'; $script:Shots += 'NavNetTools', 'WifiTool'
+    $script:Shots += 'NavPotato', 'NavFiles', 'NavToolbox'; $script:Shots += 'NavTune', 'TuneMore';  $script:Shots += 'NavNetTools', 'WifiTool'
     $script:Shots += 'NavRoutines', 'Quick', 'News', 'NavCtx', 'Rename', 'Shred', 'Clips'
     $ShotScroll = @{ Mac = 'NavNet', 'MacList'; SetGen = 'NavSettings', 'ThemeRow'; GamePing = 'NavNet', 'GamePingList'; LibCfg = 'NavLib', 'GameCfgList'; Tcp = 'NavNet', 'ListTcp'; Curves = 'NavPad', 'CurveLine'; Health = 'NavDash', 'HealthList'; MonMore = 'NavMon', 'BtnGpuBack'; CleanMore = 'NavClean', 'BtnCleanAll'; FpsBa = 'NavFpsTool', 'FpsRuns' }   # page, element scrolled into view
     $ShotScroll.WifiTool = 'NavNetTools', 'WifiOut'
+    $ShotScroll.TuneMore = 'NavTune', 'TuneLog'
     $ShotScroll.Rename = 'NavFiles', 'RenList'; $ShotScroll.Shred = 'NavFiles', 'BtnShred'; $ShotScroll.Clips = 'NavToolbox', 'ClipList'
     $ShotScroll.Desk = 'NavMon', 'SwDeskLock'; $ShotScroll.Board = 'NavBench', 'BtnBoardJoin'; $ShotScroll.Screens = 'NavDisplay', 'SlDim'
     $script:Shots += 'NavSaves', 'NavSess', 'NavSound', 'Screens', 'Board', 'NavRgb', 'NavTips'
