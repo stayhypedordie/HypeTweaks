@@ -10,7 +10,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '3.0'                           # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '3.1'                           # bump for each release; the GitHub release tag must be v<this>
 $WinBuild   = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber   # not OSVersion: Windows tells the .exe it is an old version (no Windows 10/11 entry in its manifest)
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DiscordUrl = 'https://discord.gg/DPeFnvBUHM'
@@ -3432,8 +3432,9 @@ $SensorWork = {
             $S.CoreMax = if ($was) { ($now.Keys | Where-Object { $_ -notmatch '_Total' -and $was[$_] } | ForEach-Object { [Diagnostics.CounterSample]::Calculate($was[$_].Sample, $now[$_].Sample) } | Measure-Object -Maximum).Maximum }
             $S.CpuAll = if ($was -and $was['_Total']) { [Diagnostics.CounterSample]::Calculate($was['_Total'].Sample, $now['_Total'].Sample) }
             $S.CpuLimit = $(if ($cat['% Performance Limit']) { $cat['% Performance Limit']['_Total'].RawValue })   # under 100: Windows or the firmware holds the speed down
+            $perf = $cat['% Processor Performance']; if ($perf -and $wasPerf) { $S.Ghz = [Diagnostics.CounterSample]::Calculate($wasPerf, $perf['_Total'].Sample) * $cat['Processor Frequency']['_Total'].RawValue / 1e5 }; if ($perf) { $wasPerf = $perf['_Total'].Sample }
             $was = $now
-        } catch { $S.CoreMax = $S.CpuAll = $S.CpuLimit = $null }
+        } catch { $S.CoreMax = $S.CpuAll = $S.CpuLimit = $S.Ghz = $null }
         $S.Tick = $i++
         if (-not $S.Once) { Start-Sleep -Seconds 2 }
     } while ($S.Run -and -not $S.Once)
@@ -4183,6 +4184,7 @@ $Xaml = @'
       <RadioButton x:Name="NavCtx" Style="{StaticResource Nav}" Tag="&#xE700;" Content="Right-Click Menu"/>
       <RadioButton x:Name="NavDebloat" Style="{StaticResource Nav}" Tag="&#xE7B8;" Content="Debloat Apps"/>
       <RadioButton x:Name="NavStart" Style="{StaticResource Nav}" Tag="&#xE7E8;" Content="Startup Apps"/>
+      <RadioButton x:Name="NavCheck" Style="{StaticResource Nav}" Tag="&#xE9D5;" Content="PC Check"/>
       <TextBlock Tag="CLEANUP &amp; REPAIR" Style="{StaticResource Label}" Margin="22,14,0,6" Cursor="Hand" Background="Transparent" ToolTip="Click to fold or unfold this group"/>
       <RadioButton x:Name="NavClean" Style="{StaticResource Nav}" Tag="&#xE74D;" Content="Cleaner"/>
       <RadioButton x:Name="NavStorage" Style="{StaticResource Nav}" Tag="&#xEDA2;" Content="Storage"/>
@@ -4385,6 +4387,24 @@ $Xaml = @'
         </StackPanel>
       </ScrollViewer>
 
+      <!-- PC CHECK -->
+      <ScrollViewer x:Name="PageCheck" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="32,24,32,28">
+          <TextBlock Text="PC Check" Style="{StaticResource H1}"/>
+          <TextBlock Text="Looks for things that cost FPS, cause lag or fill your drive. It only looks: nothing changes until you press a button." Style="{StaticResource Sub}" Margin="0,4,0,8"/>
+          <Border Style="{StaticResource Card}" Margin="0,8,0,10"><Grid>
+            <TextBlock x:Name="TxtCheck" FontSize="17" FontWeight="SemiBold" Foreground="White" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,160,0"/>
+            <Button x:Name="BtnCheck" Content="Check now" Style="{StaticResource Btn}" Margin="0" HorizontalAlignment="Right"/></Grid></Border>
+          <StackPanel x:Name="CheckList"/>
+          <TextBlock Text="Tournament mode" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}" Margin="0,0,0,10"><Grid>
+            <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,0,80,0" Text="One switch turns off the overlay, crosshair, auto clicker, anti-AFK, macros, hotkeys and Discord status. Switch it off and they are back. Check the rules of your tournament too."/>
+            <ToggleButton x:Name="SwTourney" Style="{StaticResource Switch}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Grid></Border>
+          <TextBlock Text="What your programs use" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <TextBlock x:Name="TxtTopUse" TextWrapping="Wrap"/><TextBlock x:Name="TxtGrow" Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,8,0,0"/></StackPanel></Border>
+        </StackPanel>
+      </ScrollViewer>
       <!-- RECOMMENDED SETTINGS -->
       <ScrollViewer x:Name="PageRec" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
         <StackPanel Margin="32,24,32,28">
@@ -6157,7 +6177,7 @@ $Xaml = @'
           </Grid></Border>
           <Border Style="{StaticResource Card}" Margin="0,12,0,0"><Grid>
             <StackPanel Margin="0,0,330,0"><TextBlock Text="SCREEN TESTS" Style="{StaticResource Label}"/>
-              <TextBlock Style="{StaticResource Small}" Margin="0,4,0,0" Text="Dead pixel test: full-screen colors; click or press a key for the next color, Esc to stop. Look for dots that stay one color. Motion test: blur and ghosting at your real refresh rate (opens TestUFO in your browser)."/></StackPanel>
+              <TextBlock Style="{StaticResource Small}" Margin="0,4,0,0" Text="Dead pixel test: full-screen colors; click or press a key for the next color, Esc to stop. Look for dots that stay one color. Motion test: blur and ghosting at your real refresh rate (opens TestUFO in your browser)."/><TextBlock Style="{StaticResource Small}" Margin="0,4,0,0" TextWrapping="Wrap" Text="The last ones help too: dark gray shows light leaking at the edges, the gradient shows visible stripes (banding)."/></StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
               <Button x:Name="BtnDeadPx" Content="Dead pixel test" Style="{StaticResource Ghost}"/><Button x:Name="BtnUfo" Content="Motion test" Style="{StaticResource Ghost}" Margin="0"/></StackPanel></Grid></Border>
           <Border Style="{StaticResource Card}" Margin="0,12,0,10"><Grid>
@@ -11583,6 +11603,196 @@ FPS drop alert	Aviso de bajada de FPS	Alerta de queda de FPS
 Hype Tweaks tells you when a game suddenly runs much slower than it used to, and what changed on your PC.	Hype Tweaks te avisa cuando un juego va de repente mucho más lento que antes, y qué cambió en tu PC.	O Hype Tweaks avisa quando um jogo de repente roda bem mais devagar que antes, e o que mudou no seu PC.
 Support report	Informe de soporte	Relatório de suporte
 Need help? Copy one text with your PC parts, tweaks and FPS tests. Your key and name are not in it.	¿Necesitas ayuda? Copia un texto con las piezas de tu PC, ajustes y pruebas de FPS. Tu clave y tu nombre no van en él.	Precisa de ajuda? Copie um texto com as peças do seu PC, ajustes e testes de FPS. Sua chave e seu nome não vão nele.
+PC Check	Revisión del PC	Verificação do PC
+Looks for things that cost FPS, cause lag or fill your drive. It only looks: nothing changes until you press a button.	Busca cosas que quitan FPS, causan lag o llenan tu disco. Solo mira: nada cambia hasta que pulses un botón.	Procura coisas que tiram FPS, causam lag ou enchem seu disco. Só olha: nada muda até você apertar um botão.
+Press Check now.	Pulsa Revisar ahora.	Aperte Verificar agora.
+Tournament mode	Modo torneo	Modo torneio
+One switch turns off the overlay, crosshair, auto clicker, anti-AFK, macros, hotkeys and Discord status. Switch it off and they are back. Check the rules of your tournament too.	Un interruptor apaga el overlay, la mira, el autoclic, el anti-AFK, las macros, los atajos y el estado de Discord. Apágalo y vuelven. Mira también las reglas de tu torneo.	Um botão desliga o overlay, a mira, o autoclique, o anti-AFK, as macros, os atalhos e o status do Discord. Desligue-o e eles voltam. Veja também as regras do seu torneio.
+Tournament mode on: overlay, crosshair, macros, hotkeys and Discord status are off.	Modo torneo activado: overlay, mira, macros, atajos y estado de Discord apagados.	Modo torneio ligado: overlay, mira, macros, atalhos e status do Discord desligados.
+Tournament mode off. Everything is back.	Modo torneo apagado. Todo ha vuelto.	Modo torneio desligado. Tudo voltou.
+What your programs use	Lo que usan tus programas	O que seus programas usam
+Checking your PC. This takes about 20 seconds...	Revisando tu PC. Tarda unos 20 segundos...	Verificando seu PC. Leva uns 20 segundos...
+{1} things to look at. The rest is fine.	{1} cosas que mirar. El resto está bien.	{1} coisas para ver. O resto está bem.
+Look at this	Mira esto	Veja isto
+Good to know	Bueno saberlo	Bom saber
+Only one memory stick	Solo un módulo de memoria	Só um pente de memória
+Two matching sticks give the processor twice the memory speed. Many games gain FPS from that.	Dos módulos iguales dan al procesador el doble de velocidad de memoria. Muchos juegos ganan FPS con eso.	Dois pentes iguais dão ao processador o dobro da velocidade de memória. Muitos jogos ganham FPS com isso.
+Memory sticks	Módulos de memoria	Pentes de memória
+{1} sticks found.	{1} módulos encontrados.	{1} pentes encontrados.
+A monitor runs on the slow graphics chip	Un monitor usa el chip gráfico lento	Um monitor usa o chip gráfico lento
+It is plugged into the motherboard. Plug it into the {1} instead.	Está conectado a la placa base. Conéctalo a la {1}.	Está ligado na placa-mãe. Ligue-o na {1}.
+Monitor connection	Conexión del monitor	Conexão do monitor
+Your monitor runs on the fast graphics card.	Tu monitor usa la tarjeta gráfica rápida.	Seu monitor usa a placa de vídeo rápida.
+The graphics card uses only part of its slot	La tarjeta gráfica solo usa parte de su ranura	A placa de vídeo usa só parte do slot
+It runs with {1} of {2} lanes. Check that it sits in the top slot and is pushed in all the way.	Funciona con {1} de {2} líneas. Mira que esté en la ranura superior y bien metida.	Funciona com {1} de {2} linhas. Veja se está no slot de cima e bem encaixada.
+Graphics card slot	Ranura de la tarjeta gráfica	Slot da placa de vídeo
+{1} of {2} lanes in use.	{1} de {2} líneas en uso.	{1} de {2} linhas em uso.
+BIOS age	Edad de la BIOS	Idade da BIOS
+Your BIOS is from {1}.	Tu BIOS es del {1}.	Sua BIOS é de {1}.
+Your BIOS is from {1}. A newer one can fix crashes and memory problems. Only update it if you have a problem, and follow the steps of your motherboard maker.	Tu BIOS es del {1}. Una más nueva puede arreglar cierres y problemas de memoria. Actualízala solo si tienes un problema y sigue los pasos del fabricante de tu placa base.	Sua BIOS é de {1}. Uma mais nova pode corrigir travamentos e problemas de memória. Só atualize se tiver um problema e siga os passos do fabricante da placa-mãe.
+Slow network cable	Cable de red lento	Cabo de rede lento
+Your cable runs at {1} Mbps. A damaged or old cable is the usual cause: try another one, Cat 5e or better.	Tu cable va a {1} Mbps. Lo normal es que esté dañado o sea viejo: prueba otro, Cat 5e o mejor.	Seu cabo vai a {1} Mbps. O normal é estar danificado ou ser velho: tente outro, Cat 5e ou melhor.
+Network cable	Cable de red	Cabo de rede
+It runs at {1} Mbps.	Va a {1} Mbps.	Vai a {1} Mbps.
+Router delay	Retraso del router	Atraso do roteador
+Your router does not answer tests, so its delay is not known.	Tu router no responde a las pruebas, así que no se sabe su retraso.	Seu roteador não responde aos testes, então o atraso não é conhecido.
+Lag between you and your router	Lag entre tú y tu router	Lag entre você e seu roteador
+{1} ms on average, {2} of 25 lost.	{1} ms de media, {2} de 25 perdidos.	{1} ms em média, {2} de 25 perdidos.
+This is inside your home, not your provider. Use a cable, or move closer to the router.	Esto pasa en tu casa, no en tu proveedor. Usa un cable o acércate al router.	Isso acontece na sua casa, não no provedor. Use um cabo ou chegue mais perto do roteador.
+Connection type (NAT)	Tipo de conexión (NAT)	Tipo de conexão (NAT)
+Open or moderate: other players can connect to you.	Abierta o moderada: otros jugadores pueden conectarse a ti.	Aberta ou moderada: outros jogadores podem se conectar a você.
+Strict connection type (NAT)	Tipo de conexión estricto (NAT)	Tipo de conexão restrito (NAT)
+Voice chat and games hosted by players can fail. Turn on UPnP in your router.	El chat de voz y las partidas alojadas por jugadores pueden fallar. Activa UPnP en tu router.	O chat de voz e partidas hospedadas por jogadores podem falhar. Ative o UPnP no roteador.
+Bluetooth microphone in use	Micrófono Bluetooth en uso	Microfone Bluetooth em uso
+While a game uses it, your headset drops to phone quality sound. Pick another microphone in Windows.	Mientras un juego lo usa, tus auriculares bajan a sonido de teléfono. Elige otro micrófono en Windows.	Enquanto um jogo o usa, seu headset cai para som de telefone. Escolha outro microfone no Windows.
+Remote access is on	El acceso remoto está activo	O acesso remoto está ativo
+Found: {1}. Fine if you use it. If you do not know it, remove it: scammers use these programs.	Encontrado: {1}. Está bien si lo usas. Si no lo conoces, quítalo: los estafadores usan estos programas.	Encontrado: {1}. Tudo bem se você usa. Se não conhece, remova: golpistas usam esses programas.
+Remote access	Acceso remoto	Acesso remoto
+No remote access program is running.	No hay ningún programa de acceso remoto en marcha.	Nenhum programa de acesso remoto em execução.
+Unusual programs start with Windows	Programas inusuales se inician con Windows	Programas incomuns iniciam com o Windows
+Found: {1}. That does not prove they are harmful. Look them up, and scan the PC if you do not know them.	Encontrado: {1}. Eso no prueba que sean dañinos. Búscalos y analiza el PC si no los conoces.	Encontrado: {1}. Isso não prova que são nocivos. Pesquise-os e verifique o PC se não os conhece.
+Programs that start with Windows	Programas que se inician con Windows	Programas que iniciam com o Windows
+Nothing unusual found.	Nada inusual.	Nada incomum.
+Windows test mode is on	El modo de prueba de Windows está activo	O modo de teste do Windows está ativo
+Many anti-cheats refuse to start with it. To turn it off, run bcdedit /set testsigning off as administrator, then restart.	Muchos anti-cheats no arrancan con él. Para apagarlo, ejecuta bcdedit /set testsigning off como administrador y reinicia.	Muitos anti-cheats não iniciam com ele. Para desligar, execute bcdedit /set testsigning off como administrador e reinicie.
+Some games will not start on this PC	Algunos juegos no arrancarán en este PC	Alguns jogos não vão iniciar neste PC
+Off or not found: {1}. Games such as Valorant on Windows 11 need them. You turn them on in the BIOS.	Apagado o no encontrado: {1}. Juegos como Valorant en Windows 11 lo necesitan. Se activa en la BIOS.	Desligado ou não encontrado: {1}. Jogos como Valorant no Windows 11 precisam disso. Ative na BIOS.
+Ready for anti-cheats	Listo para anti-cheats	Pronto para anti-cheats
+Secure Boot and TPM 2.0 are on.	Secure Boot y TPM 2.0 están activos.	Secure Boot e TPM 2.0 estão ativos.
+Folders of removed Steam games	Carpetas de juegos de Steam eliminados	Pastas de jogos da Steam removidos
+{1} in: {2}. They can hold mods and saves, so look before you delete.	{1} en: {2}. Pueden tener mods y partidas, así que mira antes de borrar.	{1} em: {2}. Podem ter mods e saves, então olhe antes de apagar.
+Steam games not played for 90 days	Juegos de Steam sin jugar en 90 días	Jogos da Steam não jogados há 90 dias
+{1} in: {2}.	{1} en: {2}.	{1} em: {2}.
+Broken shortcuts	Accesos directos rotos	Atalhos quebrados
+{1} point to a program that is gone: {2}.	{1} apuntan a un programa que ya no existe: {2}.	{1} apontam para um programa que não existe mais: {2}.
+Shortcuts	Accesos directos	Atalhos
+All of them work.	Todos funcionan.	Todos funcionam.
+Your Windows drive is filling up	Tu disco de Windows se está llenando	Seu disco do Windows está enchendo
+About {1} a day. At this speed it is full in {2} days.	Unos {1} al día. A este ritmo se llena en {2} días.	Cerca de {1} por dia. Nesse ritmo enche em {2} dias.
+Recording and streaming in OBS	Grabar y transmitir en OBS	Gravar e transmitir no OBS
+Best encoder on this PC: {1}. A good start for Twitch is 1080p, 60 FPS and 6000 Kbps.	Mejor codificador en este PC: {1}. Un buen comienzo para Twitch es 1080p, 60 FPS y 6000 Kbps.	Melhor codificador neste PC: {1}. Um bom começo para a Twitch é 1080p, 60 FPS e 6000 Kbps.
+NVIDIA NVENC AV1 for recording, NVENC H.264 for streaming	NVIDIA NVENC AV1 para grabar, NVENC H.264 para transmitir	NVIDIA NVENC AV1 para gravar, NVENC H.264 para transmitir
+Open Startup Apps	Abrir Apps de inicio	Abrir Apps de inicialização
+Open Graphics Card	Abrir Tarjeta gráfica	Abrir Placa de vídeo
+Open Network & Wi-Fi	Abrir Red y Wi-Fi	Abrir Rede e Wi-Fi
+Open Audio	Abrir Audio	Abrir Áudio
+Open Fans & Cooling	Abrir Ventiladores	Abrir Ventoinhas
+Move to Recycle Bin	Mover a la papelera	Mover para a Lixeira
+Move {1} broken shortcuts to the Recycle Bin?	¿Mover {1} accesos directos rotos a la papelera?	Mover {1} atalhos quebrados para a Lixeira?
+Moved to the Recycle Bin.	Movido a la papelera.	Movido para a Lixeira.
+Could not move: {1}	No se pudo mover: {1}	Não foi possível mover: {1}
+The check failed: {1}	La revisión falló: {1}	A verificação falhou: {1}
+{1} keeps using more memory	{1} usa cada vez más memoria	{1} usa cada vez mais memória
+It grew by {1} MB since it started being watched. Restart it to get the memory back.	Creció {1} MB desde que se empezó a vigilar. Reinícialo para recuperar la memoria.	Cresceu {1} MB desde que começou a ser observado. Reinicie-o para recuperar a memória.
+Most processor time in the last 7 days: {1}.	Más tiempo de procesador en los últimos 7 días: {1}.	Mais tempo de processador nos últimos 7 dias: {1}.
+Not enough seen yet. Keep Hype Tweaks open for a while; in the tray is fine.	Aún hay pocos datos. Deja Hype Tweaks abierto un rato; en la bandeja vale.	Ainda há poucos dados. Deixe o Hype Tweaks aberto por um tempo; na bandeja serve.
+Memory use keeps growing: {1}. Restarting them frees it.	El uso de memoria no deja de crecer: {1}. Reiniciarlos la libera.	O uso de memória não para de crescer: {1}. Reiniciá-los a libera.
+No program keeps growing in memory.	Ningún programa crece sin parar en memoria.	Nenhum programa cresce sem parar na memória.
+Best time to play	Mejor hora para jugar	Melhor hora para jogar
+Your ping by the hour, from the last 14 days. Only while Hype Tweaks is open; in the tray is fine.	Tu ping por horas, de los últimos 14 días. Solo mientras Hype Tweaks está abierto; en la bandeja vale.	Seu ping por hora, dos últimos 14 dias. Só enquanto o Hype Tweaks está aberto; na bandeja serve.
+Not enough measured yet: it needs at least 4 different hours of the day.	Aún hay pocas mediciones: necesita al menos 4 horas distintas del día.	Ainda há poucas medições: precisa de pelo menos 4 horas diferentes do dia.
+Best: {1}, {2} ms on average.	Mejor: {1}, {2} ms de media.	Melhor: {1}, {2} ms em média.
+Worst: {1}, {2} ms on average.	Peor: {1}, {2} ms de media.	Pior: {1}, {2} ms em média.
+Processor cores	Núcleos del procesador	Núcleos do processador
+Try this only if the game stutters. Some anti-cheats block it. It ends when the game closes.	Pruébalo solo si el juego da tirones. Algunos anti-cheats lo bloquean. Termina al cerrar el juego.	Tente só se o jogo engasgar. Alguns anti-cheats bloqueiam. Termina quando o jogo fecha.
+All cores	Todos los núcleos	Todos os núcleos
+Only the fast cores	Solo los núcleos rápidos	Só os núcleos rápidos
+Cores with the most cache	Núcleos con más caché	Núcleos com mais cache
+One half of the processor	Una mitad del procesador	Metade do processador
+All but the first core	Todos menos el primer núcleo	Todos menos o primeiro núcleo
+{1} does not let other programs pick its cores (usually its anti-cheat).	{1} no deja que otros programas elijan sus núcleos (suele ser su anti-cheat).	{1} não deixa outros programas escolherem seus núcleos (geralmente é o anti-cheat).
+Video memory is full	La memoria de vídeo está llena	A memória de vídeo está cheia
+{1} needs more than your graphics card has, and that causes stutter. Turn textures down one step.	{1} necesita más de lo que tiene tu tarjeta gráfica y eso causa tirones. Baja las texturas un nivel.	{1} precisa de mais do que sua placa de vídeo tem, e isso causa engasgos. Baixe as texturas um nível.
+Your processor slows down from heat	Tu procesador se frena por el calor	Seu processador fica lento por causa do calor
+It runs at {1}% of its speed at {2}. Clean the cooler and check the case fans.	Va al {1}% de su velocidad a {2}. Limpia el disipador y mira los ventiladores de la caja.	Está a {1}% da velocidade a {2}. Limpe o cooler e veja as ventoinhas do gabinete.
+Your graphics driver was installed on {1}, right before that. Going back to the older one may help.	Tu controlador gráfico se instaló el {1}, justo antes. Volver al anterior puede ayudar.	Seu driver de vídeo foi instalado em {1}, logo antes. Voltar ao anterior pode ajudar.
+All your frame tests as a table	Todas tus pruebas de FPS en una tabla	Todos os seus testes de FPS em uma tabela
+For Excel or Google Sheets.	Para Excel o Google Sheets.	Para Excel ou Google Sheets.
+{1} was busy at {2} of {3} stutters. Close it and test again.	{1} estaba ocupado en {2} de {3} tirones. Ciérralo y prueba otra vez.	{1} estava ocupado em {2} de {3} engasgos. Feche-o e teste de novo.
+FPS goal	Meta de FPS	Meta de FPS
+Pick the FPS you want. It shows the best quality that should reach it in each game, at the resolution picked above. These are estimates.	Elige los FPS que quieres. Muestra la mejor calidad que debería alcanzarlos en cada juego, con la resolución elegida arriba. Son estimaciones.	Escolha os FPS que você quer. Mostra a melhor qualidade que deve alcançá-los em cada jogo, na resolução escolhida acima. São estimativas.
+Not reached, even on Low	No se alcanza, ni en Bajo	Não alcança, nem no Baixo
+{1} was updated	{1} se actualizó	{1} foi atualizado
+Your Auto Tune result is from before the update. Test again to see if it still holds.	Tu resultado de Auto Tune es de antes de la actualización. Prueba otra vez para ver si sigue valiendo.	Seu resultado do Auto Tune é de antes da atualização. Teste de novo para ver se ainda vale.
+Every tweak you tested	Todos los ajustes que probaste	Todos os ajustes que você testou
+{1} tweaks made no clear difference	{1} ajustes sin diferencia clara	{1} ajustes sem diferença clara
+You can keep them: they do no harm. Turning them off leaves Windows closer to how it was.	Puedes dejarlos: no hacen daño. Apagarlos deja Windows más cerca de como estaba.	Você pode mantê-los: não fazem mal. Desligá-los deixa o Windows mais perto de como era.
+Turn these off	Apagar estos	Desligar estes
+Turn off {1} tweaks?	¿Apagar {1} ajustes?	Desligar {1} ajustes?
+Turned off: {1} tweaks. Some need a restart.	Apagados: {1} ajustes. Algunos necesitan reiniciar.	Desligados: {1} ajustes. Alguns precisam reiniciar.
+Best first	Los mejores primero	Os melhores primeiro
+Earlier runs	Pruebas anteriores	Testes anteriores
+{1}: {2} to {3} FPS	{1}: de {2} a {3} FPS	{1}: de {2} a {3} FPS
+{1}. 1% low {2} to {3}. {4} of {5} changes kept.	{1}. 1% low de {2} a {3}. {4} de {5} cambios guardados.	{1}. 1% low de {2} a {3}. {4} de {5} mudanças mantidas.
+Game updated since	Juego actualizado desde entonces	Jogo atualizado desde então
+Stability test	Prueba de estabilidad	Teste de estabilidade
+Loads every core and most of the free memory with sums that have a known answer. One wrong answer means the PC is not stable. Close your games first; the PC gets hot and loud.	Carga todos los núcleos y casi toda la memoria libre con cálculos de respuesta conocida. Una respuesta mala significa que el PC no es estable. Cierra tus juegos antes; el PC se calienta y hace ruido.	Usa todos os núcleos e quase toda a memória livre com contas de resposta conhecida. Uma resposta errada significa que o PC não está estável. Feche seus jogos antes; o PC esquenta e faz barulho.
+{1} minutes	{1} minutos	{1} minutos
+{1} s left. {2} errors in {3}	Quedan {1} s. {2} errores en {3}	Faltam {1} s. {2} erros em {3}
+Not stable: {1} errors in {2} Lower the last overclock you made, or load the BIOS defaults.	No es estable: {1} errores en {2} Baja el último overclock que hiciste o carga los valores de fábrica de la BIOS.	Não está estável: {1} erros em {2} Reduza o último overclock que fez ou carregue os padrões da BIOS.
+Stopped: the processor reached {1}. Check the cooler before you test again.	Parado: el procesador llegó a {1}. Mira el disipador antes de probar otra vez.	Parado: o processador chegou a {1}. Veja o cooler antes de testar de novo.
+Stopped early. No errors in {1}	Parado antes de tiempo. Sin errores en {1}	Parado antes do fim. Sem erros em {1}
+Passed: no errors in {1} That is a good sign, not a guarantee: play for an hour too.	Superada: sin errores en {1} Es buena señal, no una garantía: juega también una hora.	Passou: sem erros em {1} É um bom sinal, não uma garantia: jogue também por uma hora.
+{1} checks.	{1} comprobaciones.	{1} verificações.
+{1} checks, {2}.	{1} comprobaciones, {2}.	{1} verificações, {2}.
+hottest {1}, fastest {2} GHz	máximo {1}, máximo {2} GHz	máximo {1}, máximo {2} GHz
+hottest {1}	máximo {1}	máximo {1}
+fastest {1} GHz	máximo {1} GHz	máximo {1} GHz
+Close your game first.	Cierra tu juego antes.	Feche seu jogo antes.
+DLSS in your games	DLSS en tus juegos	DLSS nos seus jogos
+Shows which DLSS version each game comes with. It only reads the files.	Muestra qué versión de DLSS trae cada juego. Solo lee los archivos.	Mostra qual versão de DLSS vem em cada jogo. Só lê os arquivos.
+Look	Buscar	Procurar
+Looking through your games...	Mirando tus juegos...	Olhando seus jogos...
+No DLSS found in the games of your Game Hub.	No hay DLSS en los juegos de tu Game Hub.	Nenhum DLSS nos jogos do seu Game Hub.
+frame generation	generación de fotogramas	geração de quadros
+Speaker test	Prueba de altavoces	Teste de alto-falantes
+Plays a tone from each speaker in turn. Turn the volume down first.	Suena un tono en cada altavoz por turnos. Baja el volumen antes.	Toca um tom em cada alto-falante, um por vez. Abaixe o volume antes.
+You should hear, in this order	Deberías oír, en este orden	Você deve ouvir, nesta ordem
+left	izquierda	esquerda
+right	derecha	direita
+center	centro	centro
+subwoofer	subwoofer	subwoofer
+back left	atrás izquierda	atrás à esquerda
+back right	atrás derecha	atrás à direita
+side left	lado izquierdo	lado esquerdo
+side right	lado derecho	lado direito
+Window places	Lugar de las ventanas	Lugar das janelas
+Remembers where the windows of your open programs are, and puts them back later. Good after a game or a second screen moved them.	Recuerda dónde están las ventanas de tus programas abiertos y las devuelve después. Útil cuando un juego o una segunda pantalla las movió.	Lembra onde estão as janelas dos programas abertos e as devolve depois. Útil quando um jogo ou uma segunda tela as moveu.
+Save places	Guardar lugares	Salvar lugares
+Saved the places of {1} windows.	Guardado el lugar de {1} ventanas.	Lugar de {1} janelas salvo.
+Save the places first.	Guarda antes los lugares.	Salve os lugares antes.
+Put back {1} windows.	{1} ventanas devueltas.	{1} janelas devolvidas.
+Windows restore points	Puntos de restauración de Windows	Pontos de restauração do Windows
+Every restore point on this PC, also those of other programs.	Todos los puntos de restauración de este PC, también los de otros programas.	Todos os pontos de restauração deste PC, também os de outros programas.
+Open System Restore	Abrir Restaurar sistema	Abrir Restauração do Sistema
+No restore points found. System protection may be off.	No hay puntos de restauración. La protección del sistema puede estar apagada.	Nenhum ponto de restauração. A proteção do sistema pode estar desligada.
+Make a copy for Discord (under 10 MB)	Hacer una copia para Discord (menos de 10 MB)	Fazer uma cópia para o Discord (menos de 10 MB)
+Save the last 30 seconds	Guardar los últimos 30 segundos	Salvar os últimos 30 segundos
+This needs the video tools. Get them once on Tools & Downloads, under Link to MP3 / MP4.	Necesita las herramientas de vídeo. Consíguelas una vez en Herramientas y descargas, en Enlace a MP3 / MP4.	Precisa das ferramentas de vídeo. Baixe uma vez em Ferramentas e downloads, em Link para MP3 / MP4.
+Another clip is still being made.	Aún se está haciendo otro clip.	Outro clipe ainda está sendo feito.
+Making a copy of the clip...	Haciendo una copia del clip...	Fazendo uma cópia do clipe...
+This clip cannot be read.	Este clip no se puede leer.	Este clipe não pode ser lido.
+This clip is too long for 10 MB. Cut it first.	Este clip es demasiado largo para 10 MB. Córtalo antes.	Este clipe é longo demais para 10 MB. Corte-o antes.
+Use Hype Tweaks with a controller	Usar Hype Tweaks con un mando	Usar o Hype Tweaks com um controle
+D-pad moves, A presses, LB and RB change the page. Only while this window is in front and no game runs. Not on this page, so you can test your buttons.	La cruceta mueve, A pulsa, LB y RB cambian de página. Solo con esta ventana delante y sin juegos abiertos. No en esta página, para que puedas probar tus botones.	O direcional move, A aperta, LB e RB mudam de página. Só com esta janela na frente e sem jogos abertos. Não nesta página, para você testar seus botões.
+Turn on or off	Activar o apagar	Ligar ou desligar
+The last ones help too: dark gray shows light leaking at the edges, the gradient shows visible stripes (banding).	Los últimos también ayudan: el gris oscuro muestra fugas de luz en los bordes y el degradado muestra franjas (banding).	Os últimos também ajudam: o cinza-escuro mostra vazamento de luz nas bordas e o degradê mostra faixas (banding).
+Tournament mode on or off	Modo torneo sí o no	Modo torneio sim ou não
+Turns off everything a tournament may not allow, and back.	Apaga todo lo que un torneo puede no permitir, y lo devuelve.	Desliga tudo o que um torneio pode não permitir, e volta.
+Check this PC	Revisar este PC	Verificar este PC
+Cables, slots, router, shortcuts, anti-cheat and more.	Cables, ranuras, router, accesos directos, anti-cheat y más.	Cabos, slots, roteador, atalhos, anti-cheat e mais.
+Looks for hidden problems such as a slow cable, a monitor on the wrong port or a strict connection type.	Busca problemas ocultos, como un cable lento, un monitor en el puerto equivocado o una conexión estricta.	Procura problemas escondidos, como um cabo lento, um monitor na porta errada ou uma conexão restrita.
+One button finds hidden problems: a slow cable, a monitor on the wrong port, router lag, strict NAT, broken shortcuts and more.	Un botón encuentra problemas ocultos: un cable lento, un monitor en el puerto equivocado, lag del router, NAT estricto, accesos directos rotos y más.	Um botão encontra problemas escondidos: um cabo lento, um monitor na porta errada, lag do roteador, NAT restrito, atalhos quebrados e mais.
+One switch turns off the overlay, crosshair, macros and hotkeys before a match, and brings them back after it.	Un interruptor apaga el overlay, la mira, las macros y los atajos antes de la partida, y los devuelve después.	Um botão desliga o overlay, a mira, as macros e os atalhos antes da partida, e os traz de volta depois.
+Stutter finder	Buscador de tirones	Caçador de engasgos
+A frame test now names the program that was busy when your game stuttered. You can also export every test to a table.	La prueba de FPS ahora dice qué programa estaba ocupado cuando tu juego dio tirones. También puedes exportar todas las pruebas a una tabla.	O teste de FPS agora diz qual programa estava ocupado quando seu jogo engasgou. Também dá para exportar todos os testes para uma tabela.
+Tweak report	Informe de ajustes	Relatório de ajustes
+See every tweak you tested, best first, turn off the ones without a clear effect, and compare earlier runs.	Mira todos los ajustes que probaste, los mejores primero, apaga los que no tienen un efecto claro y compara pruebas anteriores.	Veja todos os ajustes que testou, os melhores primeiro, desligue os sem efeito claro e compare testes anteriores.
+Checks if your overclock is safe, with errors, highest temperature and speed.	Comprueba si tu overclock es seguro, con errores, temperatura y velocidad máximas.	Verifica se seu overclock é seguro, com erros, temperatura e velocidade máximas.
+Smaller clips	Clips más pequeños	Clipes menores
+Right-click a clip in the Game Hub for a copy that fits on Discord, or only the last 30 seconds.	Clic derecho en un clip del Game Hub para una copia que cabe en Discord o solo los últimos 30 segundos.	Clique direito em um clipe do Game Hub para uma cópia que cabe no Discord ou só os últimos 30 segundos.
+More small tools	Más herramientas pequeñas	Mais ferramentas pequenas
+Window places, speaker test, DLSS versions, best time to play, FPS goal, cores per game, and the app with a controller.	Lugar de las ventanas, prueba de altavoces, versiones de DLSS, mejor hora para jugar, meta de FPS, núcleos por juego y la app con mando.	Lugar das janelas, teste de alto-falantes, versões de DLSS, melhor hora para jogar, meta de FPS, núcleos por jogo e o app com controle.
 '@
 $Langs = [ordered]@{ '' = 'English'; es = "Espa$([char]0xF1)ol"; pt = "Portugu$([char]0xEA)s" }
 function Read-Lang([string]$To) {   # English -> translation
@@ -11599,7 +11809,7 @@ $AxNames = @{ BtnMin = 'Minimize'; BtnFull = 'Fullscreen'; BtnBell = 'Notificati
     BtnSpShuffle = 'Shuffle'; BtnSpPrev = 'Previous song'; BtnSpPlay = 'Play or pause'; BtnSpNext = 'Next song'; BtnSpRepeat = 'Repeat'; SlSpPos = 'Song position'; SlSpVol = 'Spotify volume'
     SwFpsUp = 'Upscaling'; SwClicker = 'Auto clicker'; SwAfk = 'Anti-AFK'; SwDarkMode = 'Dark mode everywhere'; SwEq = 'Equalizer'; SwGm = 'Auto Game Mode'; SwOverlay = 'Show the overlay'; SwStretchKeep = 'Keep resolution after a restart'
     SwDeprov = 'Stop Windows reinstalling them'; SwAutoClean = 'Weekly auto-clean'; SwAutoUpd = 'Install updates automatically'; SwStartWin = 'Start with Windows'; SwRestore = 'Daily restore point'; SwConfirm = 'Ask before applying a whole section'
-    SwAlerts = 'Alerts'; SwHotkeys = 'Hotkeys'; SwDiscord = 'Discord status'; SwFx = 'Animations'; SwIntro = 'Intro animation'
+    SwAlerts = 'Alerts'; SwTourney = 'Tournament mode'; SwHotkeys = 'Hotkeys'; SwDiscord = 'Discord status'; SwFx = 'Animations'; SwIntro = 'Intro animation'
     SlPtr = 'Pointer speed'; SlCps = 'Clicks per second'; SlFkDelay = 'Delay before repeat'; SlFkRate = 'Repeat every'; SlVib = 'Digital vibrance'; SlBright = 'Brightness'; SlContrast = 'Contrast'; SlGamma = 'Gamma'; SlTemp = 'Color temperature'
     SlBoost = 'Volume booster'; SlOcPl = 'Graphics card power limit'; SlDz = 'Deadzone check'; SlRumble = 'Vibration strength'; SlCurve = 'Stick curve'; SlAntiDz = 'Anti-deadzone'; SlOuterDz = 'Outer deadzone'; SlTrigDz = 'Trigger deadzone'; SlTrigCurve = 'Trigger curve' }
 $AxNames.TxtRgbHex = 'Lighting color as a hex code'; $AxNames.SlRgbBright = 'Lighting brightness'; $AxNames.SlRgbSpeed = 'Lighting effect speed'; $AxNames.RgbBusy = 'Search progress'
@@ -12360,7 +12570,7 @@ $LiveTimer.Add_Tick({
             Test-NetAlert (-not $script:PingTask.IsFaulted -and $script:PingTask.Result.Status -eq 'Success')
             if (-not $script:PingTask.IsFaulted -and $script:PingTask.Result.Status -eq 'Success') {
                 $ms = [int]$script:PingTask.Result.RoundtripTime
-                $PingHist.Add($ms); if ($PingHist.Count -gt 20) { $PingHist.RemoveAt(0) }
+                $PingHist.Add($ms); if ($PingHist.Count -gt 20) { $PingHist.RemoveAt(0) }; Add-PingHour (Get-Date) $ms
                 if ($script:GameNow -and -not $script:GameNow.Pending) { $script:GameNow.Pings.Add($ms) }
                 $j = 0; for ($i = 1; $i -lt $PingHist.Count; $i++) { $j += [math]::Abs($PingHist[$i] - $PingHist[$i - 1]) }
                 if ($PingHist.Count -gt 1) { $j /= ($PingHist.Count - 1) }
@@ -14107,6 +14317,7 @@ function Show-Fps {
 "@
         [void]$ui.FpsList.Children.Add([HT.Theme]::Parse($x))
     }
+    if ($GoalBox) { Show-FpsGoal }
 }
 $ui.SwFpsUp.Add_Click({ Show-Fps })
 
@@ -15774,7 +15985,7 @@ $GameTimer.Add_Tick({
     elseif ($s -and $running -ne $s.Name) { Stop-GameSession; if ($running) { Start-GameSession $running } }
     elseif ($s) {
         $s.MaxCpu = [math]::Max($s.MaxCpu, [double]"0$($Sensors.CpuTemp)"); $s.MaxGpu = [math]::Max($s.MaxGpu, [double]"0$($Sensors.GpuTemp)")
-        Add-LagSample $s; Update-GameSet $s $runId; $s.Pid = $runId
+        Add-LagSample $s; Update-GameSet $s $runId; Test-PlayAlerts $s; $s.Pid = $runId
         if ((++$s.Tick % 20) -eq 0) { Add-PlayDay $s.Name ((Get-Date) - $s.Saved).TotalSeconds $s.MaxCpu $s.MaxGpu; Add-Playtime $s.Name ((Get-Date) - $s.Saved).TotalSeconds; $s.Saved = Get-Date; Save-SessionNow $s }   # once a minute, so a crash loses little
     }
 })
@@ -16973,7 +17184,7 @@ $FrameTestWork = {
         Remove-Item $o.Csv -ErrorAction SilentlyContinue
         $l = & ([scriptblock]::Create($o.Lock)) $o.Pm $o.Digest
         if (-not $l) { return 'ERROR: PresentMon.exe is missing or was changed. Download it again at the top of this page.' }
-        $a = "--process_name `"$($o.Proc)`" --output_file `"$($o.Csv)`" --timed $($o.Sec) --terminate_after_timed --no_console_stats --stop_existing_session --session_name HypeTweaksTest"
+        $a = "--process_name `"$($o.Proc)`" --output_file `"$($o.Csv)`" --timed $($o.Sec) --terminate_after_timed --no_console_stats --stop_existing_session --session_name HypeTweaksTest$(if ($o.Watch) { ' --date_time' })"
         try { Start-Sleep -Seconds ([int]$o.Wait); $p = Start-Process $o.Pm $a -WindowStyle Hidden -PassThru } finally { $l.Close() }
         if (-not $p.WaitForExit(($o.Sec + 30) * 1000)) { try { $p.Kill() } catch { }; return 'ERROR: PresentMon did not finish.' }
         if (-not (Test-Path $o.Csv)) { return 'ERROR: No frames were recorded. Keep the game running and on screen during the test.' }
@@ -16998,13 +17209,21 @@ function Get-FrameStats([string]$Csv) {
 }
 $FrameRunsWork = {   # the frame test N times in a row, answered as JSON. Read here too, so a long recording does not freeze the window
     param($o)
-    $test = [scriptblock]::Create($o.Test); ${function:Get-FrameStats} = $o.Stats; $base = $o.Csv; $files = @()
+    $test = [scriptblock]::Create($o.Test); ${function:Get-FrameStats} = $o.Stats; $base = $o.Csv; $files = @(); $see = $null
     try {
+        if ($o.Watch) { $log = [hashtable]::Synchronized(@{ Stop = $false; List = [Collections.ArrayList]::Synchronized((New-Object Collections.ArrayList)) }); $see = [powershell]::Create().AddScript($o.Watch).AddArgument($log); $seeing = $see.BeginInvoke() }
         for ($i = 1; $i -le $o.N; $i++) { $o.Csv = "$base.$i"; $files += $o.Csv; if ($i -gt 1) { $o.Wait = 0 }; $r = "$(& $test $o)"; if ($r -ne 'OK') { return $r } }
-        $st = @(foreach ($f in $files) { Get-FrameStats $f }) | Where-Object { $_ }
+        $st = @(@(foreach ($f in $files) { Get-FrameStats $f }) | Where-Object { $_ })
         if (@($st).Count -ne $files.Count) { return 'ERROR: Too few frames were recorded. Keep the game in front (not minimized) during the test.' }
+        if ($see) {
+            $log.Stop = $true; [void]$seeing.AsyncWaitHandle.WaitOne(3000); $times = [scriptblock]::Create($o.Times); $judge = [scriptblock]::Create($o.Judge)
+            $own = "(?i)^(Idle|System|dwm|csrss|PresentMon.*|$([regex]::Escape($o.Proc -replace '\.exe$'))|$([regex]::Escape([Diagnostics.Process]::GetCurrentProcess().ProcessName)))$"
+            for ($i = 0; $i -lt $files.Count; $i++) { $b = try { & $judge @(& $times $files[$i]) $log.List $own } catch { }; $st[$i] | Add-Member Busy $b }
+        }
         ConvertTo-Json @($st) -Depth 3 -Compress
-    } catch { "ERROR: $($_.Exception.Message)" } finally { Remove-Item -LiteralPath $files -Force -ErrorAction SilentlyContinue }
+    } catch { "ERROR: $($_.Exception.Message)" } finally {
+        if ($see) { $log.Stop = $true; [void]$seeing.AsyncWaitHandle.WaitOne(3000); $see.Dispose() }
+        Remove-Item -LiteralPath $files -Force -ErrorAction SilentlyContinue }
 }
 function Get-MedianRun($Runs) {   # the middle one, and how far apart they were in percent
     $l = @($Runs | Sort-Object { [double]$_.Avg }); $m = $l[[int][math]::Floor($l.Count / 2)]
@@ -17020,7 +17239,7 @@ function Show-FpsRuns {
         $b = New-Pill 'Compare' ($r -eq $script:CmpPick) $r { Select-FpsCmp $this.Tag }; $b.Margin = '0'; [Windows.Automation.AutomationProperties]::SetName($b, "$([HT.Live]::Of('Compare')): $(Get-GameLabel $r.Game), $($r.Date)")
         $c = New-Card "$(Get-GameLabel $r.Game): $($r.Avg) FPS average" "1% low $($r.Low1)  ·  0.1% low $($r.Low01)  ·  $($r.Sec) s, $($r.Frames) frames  ·  $($r.Date)$cmp" @() $b
         if (@($r.Line).Count -gt 1) {
-            $p = New-Object Windows.Controls.StackPanel; $x = @("Stutters: $($r.Stutters)"); if ($r.N -gt 1) { $x += "Middle one of $($r.N) tests, $($r.Spread)% apart" }
+            $p = New-Object Windows.Controls.StackPanel; $x = @("Stutters: $($r.Stutters)"); if ($r.N -gt 1) { $x += "Middle one of $($r.N) tests, $($r.Spread)% apart" }; if ($r.Busy) { $x += "$($r.Busy.N) was busy at $($r.Busy.X) of $($r.Busy.Of) stutters. Close it and test again." }
             foreach ($t in $x) { [void]$p.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = $t; Style = $Window.FindResource('Small'); Margin = '0,3,0,0' })) }
             $pts = New-Object Windows.Media.PointCollection; $n = 0; foreach ($v in $r.Line) { $pts.Add((New-Object Windows.Point ($n++), (-[double]$v))) }
             [void]$p.Children.Add((New-Object Windows.Shapes.Polyline -Property @{ Points = $pts; Height = 36; Stretch = 'Fill'; Stroke = $Window.FindResource('AccentBrush'); StrokeThickness = 1.5; StrokeLineJoin = 'Round'; Margin = '0,8,0,0'; ToolTip = 'Frame times of this test: a flat line is smooth, a spike is a stutter.' }))
@@ -17078,7 +17297,7 @@ $FpsRunTimer.Add_Tick({
 function Start-FrameRuns([string]$Game, [int]$Sec, [int]$N, [scriptblock]$Done) {   # $Done gets the results, or why there are none
     foreach ($n1 in 'BtnFpsRun', 'BtnBaBefore', 'BtnBaAfter') { $ui[$n1].IsEnabled = $false }
     $script:FpsBusy = $true; $script:FpsDone = $Done; $script:FpsGame = $Game; $script:FpsRunSec = $Sec; $script:FpsRunN = $N; $script:FpsRunStart = Get-Date; $FpsRunTimer.Start()
-    Invoke-Bg $FrameRunsWork @{ Test = "$FrameTestWork"; Stats = "${function:Get-FrameStats}"; N = $N; Pm = $PmPath; Digest = $PmDl.Digest; Lock = "$PmLockCode"; Proc = "$Game.exe"; Sec = $Sec; Csv = (Join-Path $env:TEMP 'hypetweaks-frametest.csv'); Wait = $FpsLead } { param($out)
+    Invoke-Bg $FrameRunsWork @{ Test = "$FrameTestWork"; Stats = "${function:Get-FrameStats}"; N = $N; Pm = $PmPath; Digest = $PmDl.Digest; Lock = "$PmLockCode"; Proc = "$Game.exe"; Sec = $Sec; Csv = (Join-Path $env:TEMP 'hypetweaks-frametest.csv'); Wait = $FpsLead; Watch = $(if ($script:FpsStep -ne 'tune') { "$WatchWork" }); Times = "$StutterTimes"; Judge = "$BusyWork" } { param($out)
         $FpsRunTimer.Stop(); $script:FpsBusy = $false; foreach ($n1 in 'BtnFpsRun', 'BtnBaBefore', 'BtnBaAfter') { $ui[$n1].IsEnabled = $true }
         $l = @(try { $out | ConvertFrom-Json -ErrorAction Stop | ForEach-Object { $_ } } catch { })
         if ($l) { & $script:FpsDone $l '' } else { & $script:FpsDone $null "$($out -replace '^ERROR:\s*')" }
@@ -17093,7 +17312,7 @@ function Start-FpsTest([string]$Step, [string]$Game = $script:FpsProc, [int]$Sec
         $ui.FpsRunBar.Visibility = 'Collapsed'
         if ($Why) { $ui.TxtFpsRun.Text = $Why; Set-Status $Why $true; Show-BeforeAfter; return }
         $st = Get-MedianRun $Runs
-        $runs = @(Read-FpsRuns) + [pscustomobject]@{ Date = (Get-Date).ToString('g'); Game = $script:FpsGame; Sec = $script:FpsRunSec; Avg = $st.Avg; Low1 = $st.Low1; Low01 = $st.Low01; Frames = $st.Frames; Step = $script:FpsStep; N = $st.N; Spread = $st.Spread; Stutters = $st.Stutters; Line = $st.Line }
+        $runs = @(Read-FpsRuns) + [pscustomobject]@{ Date = (Get-Date).ToString('g'); Game = $script:FpsGame; Sec = $script:FpsRunSec; Avg = $st.Avg; Low1 = $st.Low1; Low01 = $st.Low01; Frames = $st.Frames; Step = $script:FpsStep; N = $st.N; Spread = $st.Spread; Stutters = $st.Stutters; Line = $st.Line; Busy = $st.Busy }
         if ($runs.Count -gt 50) { $runs = $runs[($runs.Count - 50)..($runs.Count - 1)] }
         try { Save-Text (Join-Path $DataDir 'fps-tests.json') (ConvertTo-Json @($runs) -Depth 4 -Compress) } catch { }
         $ui.TxtFpsRun.Text = "Done: $($st.Avg) FPS average, 1% low $($st.Low1), 0.1% low $($st.Low01)."; Show-FpsRuns; Show-BeforeAfter
@@ -19402,6 +19621,7 @@ $Pages.NavNetTools = 'PageNetTools'; $PageWords.NavNetTools = 'network tools wif
 $Pages.NavToolbox = 'PageToolbox'; $PageWords.NavToolbox = 'toolbox color picker eyedropper hex rgb pixel always on top pin window transparent see-through borderless fullscreen windowed god mode reliability monitor battery report resource monitor steps recorder hidden windows tools memory test dxdiag cleartype saved texts snippets clipboard history copy paste hotkey'
 $Pages.NavCtx = 'PageCtx'; $PageWords.NavCtx = 'right click right-click menu context menu entries shell extension explorer show more options classic clean remove'
 $Pages.NavTune = 'PageTune'; $PageWords.NavTune = 'auto tune autotune automatic test benchmark which tweaks help best setup wizard plan guide first start keep undo fps prove'
+$Pages.NavCheck = 'PageCheck'; $PageWords.NavCheck = 'scan check problems hidden cable slot lanes pcie nat strict type router lag shortcuts broken anti-cheat secure boot tpm remote access tournament mode memory leak background use streaming obs forecast bios'
 foreach ($n in $Pages.Keys) {
     $ui[$n].Add_Checked({
         if ($ui.TxtSearch.Text) { $ui.TxtSearch.Text = '' }   # leaving search puts the cards back
@@ -19424,7 +19644,7 @@ foreach ($n in $Pages.Keys) {
             'NavRgb' { if (-not $ScreenshotDir) { Show-Rgb } else { Show-RgbLook } } 'NavProfiles' { Show-Profiles } 'NavColor' { Show-Color } 'NavSpotify' { Update-Spotify; Show-SpOptions; $SpTimer.Start() } 'NavAbout' { Show-About } 'NavMacro' { Show-Macro; $MacroTimer.Start() } 'NavTasks' { $Tasks.Refresh(); Update-TaskStats; $TaskTimer.Start() }
             'NavAch' { Show-Ach } 'NavMon' { Show-TempHist; Show-Desk; if (-not $script:UpdChecked) { $script:UpdChecked = $true; Start-UpdateCheck } }
             'NavDrivers' { Show-Dbk } 'NavWin' { Show-UpdPause } 'NavRec' { Show-Rec } 'NavMouse' { Show-Mouse; Show-Sens } 'NavKeys' { Show-FilterKeys } 'NavPerf' { Show-Fps }
-            'NavPotato' { Show-Potato } 'NavTune' { Show-Plan; Show-Tune } 'NavTips' { Show-Tips } 'NavSess' { Show-Sessions } 'NavSound' { Show-Sounds } 'NavCross' { Show-Cross } 'NavAim' { Show-Aim } 'NavFiles' { Show-FindRoot; Show-Pic; Show-Ren } 'NavToolbox' { Show-Snips; Show-Clips; Show-Eye; Show-Wins; Show-HiddenTools } 'NavCtx' { if (-not $script:CtxRows) { Start-Ctx } } 'NavTime' { Show-Time } 'NavDisplay' { Show-Dim; Show-ScreenSets }
+            'NavPotato' { Show-Potato } 'NavTune' { Show-Plan; Show-Tune } 'NavCheck' { Show-Check } 'NavTips' { Show-Tips } 'NavSess' { Show-Sessions } 'NavSound' { Show-Sounds } 'NavCross' { Show-Cross } 'NavAim' { Show-Aim } 'NavFiles' { Show-FindRoot; Show-Pic; Show-Ren } 'NavToolbox' { Show-Snips; Show-Clips; Show-Eye; Show-Wins; Show-HiddenTools } 'NavCtx' { if (-not $script:CtxRows) { Start-Ctx } } 'NavTime' { Show-Time } 'NavDisplay' { Show-Dim; Show-ScreenSets }
             'NavGpu' { Show-Gpu } 'NavAudio' { Show-Audio; Show-Mixer; Show-Eq; Show-AudKeys } 'NavStorage' { if (-not $script:DiskShown) { $script:DiskShown = $true; Show-Storage } } 'NavSec' { if (-not $script:SecShown) { $script:SecShown = $true; Show-Security } }
             'NavLib' { if (-not $ScreenshotDir -and -not (Test-Path -LiteralPath $FoundFile)) { Start-LibScan -Deep } elseif ($null -eq $script:LibGames) { Start-LibScan } else { Show-Lib }; Start-SteamUpd; if (-not $script:CapsShown) { $script:CapsShown = $true; Start-CapScan } } 'NavFpsTool' { Show-FpsTool } 'NavHist' { Show-History } 'NavHwid' { if (-not $script:HwidItems) { Show-Hwid } } 'NavSpecs' { Show-Specs } 'NavStretch' { Show-Stretch } 'NavOc' { Show-Oc }
         }
@@ -20508,7 +20728,7 @@ $ui.BtnKeyTest.Add_Click({
 function Step-DeadPx($W) { $t = $W.Tag; $t.I++; if ($t.I -ge $t.C.Count) { $W.Close() } else { $W.Background = $t.C[$t.I] } }
 $ui.BtnDeadPx.Add_Click({
     $w = New-Object Windows.Window -Property @{ WindowStyle = 'None'; ResizeMode = 'NoResize'; WindowState = 'Maximized'; Topmost = $true; Cursor = [Windows.Input.Cursors]::None; Background = 'Black'; ShowInTaskbar = $false }
-    $w.Tag = @{ I = 0; C = @('Black', 'White', '#FF0000', '#00FF00', '#0000FF', '#808080') }
+    $w.Tag = @{ I = 0; C = @('Black', 'White', '#FF0000', '#00FF00', '#0000FF', '#808080', '#0D0D0D', (New-Object Windows.Media.LinearGradientBrush ([Windows.Media.Colors]::Black), ([Windows.Media.Colors]::White), 0.0)) }
     $w.Add_MouseDown({ Step-DeadPx $this }); $w.Add_KeyDown({ if ($_.Key -eq 'Escape') { $this.Close() } else { Step-DeadPx $this } })
     [void]$w.ShowDialog()
 })
@@ -20543,6 +20763,7 @@ function Show-Caps([string]$Out) {
         $t.Tag = $c.Path
         $t.Add_MouseLeftButtonUp({ Start-Process explorer.exe "`"$($this.Tag)`"" })
         $t.ContextMenu = New-Menu $c.Path ([ordered]@{ 'Open' = { Start-Process explorer.exe "`"$($this.Tag)`"" }; 'Show in folder' = { Start-Process explorer.exe "/select,`"$($this.Tag)`"" } })
+        if ($vid) { foreach ($x in @('Make a copy for Discord (under 10 MB)', 'small'), @('Save the last 30 seconds', 'end')) { $m = New-Object Windows.Controls.MenuItem -Property @{ Header = $x[0]; Tag = @($c.Path, $x[1]) }; $m.Add_Click({ Start-ClipJob $this.Tag[0] $this.Tag[1] }); [void]$t.ContextMenu.Items.Add($m) } }
         [void]$ui.CapList.Children.Add($t)
     }
 }
@@ -20788,8 +21009,8 @@ $Window.Add_Closed({ $DiscordTimer.Stop(); [HT.Discord]::Close() })
 # ---------------------------------------------------------------- cloud backup: tweaks and settings saved with the license key (license server /sync)
 $CloudKeys = 'Accent', 'Scale', 'TileSize', 'Fx', 'StretchGames', 'CustomGames', 'GmOn', 'GmPower', 'GmUpd', 'GmClose', 'GmCloseList', 'GmSum', 'GmGames', 'GmCloseFor', 'OvItems', 'HiddenPages', 'StartPage', 'Hotkeys', 'Discord', 'AutoUpdate', 'Restore', 'Confirm', 'Alerts'
 $CloudKeys += 'Cross'
-$CloudKeys += 'SaveKeep', 'SaveAuto'
-$CloudKeys += 'LookBg', 'LookDim', 'LookCorners', 'LookCards', 'LookFont', 'LookText', 'LookBase', 'LookInk', 'Looks', 'Lang', 'KeepAwake', 'BreakMin', 'RecapOff', 'FreeOff', 'DimOn', 'DimLevel', 'Dock', 'NavWidth', 'NavOrder', 'NavPins', 'NavNames', 'NavIcons', 'Simple', 'GamePlan', 'GameHz', 'GameColor', 'GameVol', 'GameAppVol'
+$CloudKeys += 'SaveKeep', 'SaveAuto', 'PadNav'
+$CloudKeys += 'LookBg', 'LookDim', 'LookCorners', 'LookCards', 'LookFont', 'LookText', 'LookBase', 'LookInk', 'Looks', 'Lang', 'KeepAwake', 'BreakMin', 'RecapOff', 'FreeOff', 'DimOn', 'DimLevel', 'Dock', 'NavWidth', 'NavOrder', 'NavPins', 'NavNames', 'NavIcons', 'Simple', 'GamePlan', 'GameHz', 'GameColor', 'GameVol', 'GameAppVol', 'GameCores'
 $CloudWork = {
     param($o)
     try {
@@ -21679,6 +21900,7 @@ $AboutInfo.NavSound = 'Play your own wav and mp3 files with a click or a hotkey,
 $AboutInfo.NavSess = 'A log of every time you played: how long, and the FPS and temperatures when they were measured, with a graph per game and an export to CSV. Also compares your FPS before and after you switched tweaks.'
 $AboutInfo.NavLib += ' Can also move a game to another drive without downloading it again. The Ready to play check finds what slows your games down right now.'
 $AboutInfo.NavTune = 'Makes a plan from two questions, then switches groups of tweaks one by one and measures your FPS in your own game, so you keep only what helps.'
+$AboutInfo.NavCheck = 'Looks for hidden problems such as a slow cable, a monitor on the wrong port or a strict connection type.'
 function Show-About {
     $ui.TxtAboutSub.Text = "Version $AppVersion  $([char]0xB7)  Windows performance, latency and network tuning"
     $u = $script:UpdInfo
@@ -22038,6 +22260,8 @@ function Push-Button($B) { if ($B.IsEnabled) { $B.RaiseEvent((New-Object Windows
 function Open-Page([string]$Nav) { if ($ui[$Nav].IsChecked) { $ui.TxtSearch.Text = ''; Update-Search '' } else { $ui[$Nav].IsChecked = $true } }   # Update-Search '': back from a page without a menu entry
 # name, what it says below, more words to find it by, icon, what it does. If: only listed when true
 $QuickActs = @(
+    @{ N = 'Check this PC'; S = 'Cables, slots, router, shortcuts, anti-cheat and more.'; W = 'scan problems nat pcie cable bios'; I = 0xE9D5; R = { Open-Page 'NavCheck'; Start-Check } }
+    @{ N = 'Tournament mode on or off'; S = 'Turns off everything a tournament may not allow, and back.'; W = 'competition overlay crosshair macro off match'; I = 0xE7FC; R = { Set-Tourney (-not $AppSettings.Tourney) } }
     @{ N = 'Optimize Now'; S = 'The safe, recommended tweaks for this PC. It asks first.'; W = 'boost fps tweak apply'; I = 0xE945; R = { Open-Page 'NavDash'; Push-Button $ui.BtnOptimize } }
     @{ N = 'Clean caches'; S = 'Browser, app and Windows Update caches. You stay logged in.'; W = 'clear cache temp files space cleaner'; I = 0xE74D; R = { Push-Button $ui.BtnClearCache } }
     @{ N = 'Ready to play check'; S = 'Finds what costs FPS or causes lag right now, with a fix for each.'; W = 'game slow lag stutter before playing test pc'; I = 0xE7FC; R = { Open-Page 'NavLib'; $ui.BtnReady.BringIntoView(); Push-Button $ui.BtnReady } }
@@ -22202,7 +22426,7 @@ foreach ($x in @('BtnHomePlay', 'NavLib'), @('BtnHomeClean', 'NavClean'), @('Btn
 # ---------------------------------------------------------------- one game: everything the app switches while it runs. "Name|value" lists like the other per-game options.
 # StretchGames, GmGames and GmCloseFor are the lists earlier versions saved; new: GamePlan high/balanced/keep, GameHz, GameColor vib,bright,contrast,gamma,temp, GameVol and GameAppVol in percent
 $GamePlans = @{ high = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'; balanced = '381b4222-f694-41f0-9685-ff5bb260df2e' }
-$GameKeys = 'GmGames', 'GmCloseFor', 'GameDisp', 'StretchGames', 'GamePlan', 'GameHz', 'GameColor', 'GameVol', 'GameAppVol'
+$GameKeys = 'GmGames', 'GmCloseFor', 'GameDisp', 'StretchGames', 'GamePlan', 'GameHz', 'GameColor', 'GameVol', 'GameAppVol', 'GameCores'
 function Get-GameNum([string]$Key, [string]$Name, [int]$Min, [int]$Max) { $v = "$(Get-GameOpt $Key $Name)"; if ($v -match '^\d{1,4}$' -and [int]$v -ge $Min -and [int]$v -le $Max) { [int]$v } }   # $null when not set or damaged
 function Read-GameColor([string]$V) {
     if ($V -notmatch '^-?\d{1,3}(,-?\d{1,3}){4}$') { return }
@@ -22253,6 +22477,7 @@ function Start-GameSet($S) {
     $S.AppVol = Get-GameNum 'GameAppVol' $n 0 100
 }
 function Update-GameSet($S, [int]$Id) {   # every 3 s while it runs
+    Set-GameCores $S $Id
     if ($S.Undo.ColorSet -and [object]::ReferenceEquals($S.Kept, $script:ColorKept) -and -not $script:Keep) {   # not once you changed the colors yourself
         try { New-Item $DataDir -ItemType Directory -Force | Out-Null; Set-Content $ColorPause '' } catch { }   # the color keeper waits; if the app dies it takes over again after 30 s
         $c = Read-GameColor $S.Undo.ColorSet; if ($Id -and -not (Test-ColorNow $c)) { Set-GammaNow $c }   # games reset it when they go fullscreen
@@ -22345,6 +22570,8 @@ function Show-GamePanel($G) {
     Add-GameRow $r 'PC volume' 'The main Windows volume.' (New-GameChoice 'GameVol' $c "$x")
     $c = [ordered]@{ 'No change' = '' }; foreach ($x in 20, 40, 60, 80, 100) { $c["$x%"] = "$x" }; $x = Get-GameNum 'GameAppVol' $n 0 100; if ($null -ne $x) { $c["$x%"] = "$x" }
     Add-GameRow $r 'Game volume' 'Only this game, in the volume mixer. Windows keeps it for the game afterwards.' (New-GameChoice 'GameAppVol' $c "$x")
+    $c = [ordered]@{ 'All cores' = '' }; $k = Get-CoreSets; foreach ($x in $k.Keys) { $c[$k[$x].Text] = $x }
+    if ($c.Count -gt 1) { Add-GameRow $r 'Processor cores' 'Try this only if the game stutters. Some anti-cheats block it. It ends when the game closes.' (New-GameChoice 'GameCores' $c "$(Get-GameOpt 'GameCores' $n)") }
     $t = New-Object Windows.Controls.TextBox -Property @{ Text = "$(Get-GameOpt 'GmCloseFor' $n)" }; [Windows.Automation.AutomationProperties]::SetHelpText($t, "Discord, Spotify"); [Windows.Automation.AutomationProperties]::SetName($t, 'Apps to close')
     $t.Add_LostKeyboardFocus({ $v = ($this.Text -replace '[|\x00-\x1F]').Trim(); if ($v -ne "$(Get-GameOpt 'GmCloseFor' $script:GameSel.Name)") { Set-GameOpt 'GmCloseFor' $script:GameSel.Name $v; $ui.TxtGameSum.Text = Get-GameSummary $script:GameSel; Set-Status "$($script:GameSel.Name): apps to close saved." } })
     $t.Add_KeyDown({ if ($_.Key -eq 'Return') { [Windows.Input.Keyboard]::ClearFocus() } })
@@ -22626,6 +22853,13 @@ $ui.BtnUpdManual.Add_Click({ Start-Process explorer.exe $(if ($script:UpdInfo.Pa
 # ---------------------------------------------------------------- what's new: opens by itself once after an update, later from About. One line each: Title | what it does | page (NavX) or Quick
 # To add one: put a line at the top. People see each line once, so old ones can stay. A line for a page that does not exist is caught by the self-test.
 $NewsText = @'
+PC Check | One button finds hidden problems: a slow cable, a monitor on the wrong port, router lag, strict NAT, broken shortcuts and more. | NavCheck
+Tournament mode | One switch turns off the overlay, crosshair, macros and hotkeys before a match, and brings them back after it. | NavCheck
+Stutter finder | A frame test now names the program that was busy when your game stuttered. You can also export every test to a table. | NavFpsTool
+Tweak report | See every tweak you tested, best first, turn off the ones without a clear effect, and compare earlier runs. | NavTune
+Stability test | Checks if your overclock is safe, with errors, highest temperature and speed. | NavOc
+Smaller clips | Right-click a clip in the Game Hub for a copy that fits on Discord, or only the last 30 seconds. | NavLib
+More small tools | Window places, speaker test, DLSS versions, best time to play, FPS goal, cores per game, and the app with a controller. | NavToolbox
 Auto Tune | Tests groups of tweaks one by one in your own game, shows your FPS before and after, and you keep only what helps. | NavTune
 Setup plan | Two questions about what you play, and you get a list of tweaks for your PC to apply in one go. | NavTune
 Try a tweak | Right-click a tweak and try it for 15 minutes. It goes back by itself unless you keep it. | NavPerf
@@ -23749,7 +23983,7 @@ function Start-TuneTest {
 function Step-Tune {   # switches the next group. Saved before anything changes, so a crash halfway is picked up here again
     $s = $script:Tune
     while ($true) {
-        $s.I++; $s.Cur = $null; if ($s.I -ge $s.Steps.Count) { $s.Phase = 'done'; break }
+        $s.I++; $s.Cur = $null; if ($s.I -ge $s.Steps.Count) { $s.Phase = 'done'; Add-TuneHist $s; break }
         $st = Get-TuneStep; $s.Phase = if ($s.Pending -or (Test-TuneRestart $st)) { 'restart' } else { 'test' }; $s.At = (Get-Date).ToString('s'); Save-Tune
         $fail = @(Set-TuneStep $st $true)
         if ($fail) { [void](Set-TuneStep $st $false); $s.Log = @($s.Log) + [pscustomobject]@{ Name = $st.Name; Dir = $st.Dir; Ids = $st.Ids; Kept = $false; Say = 'skipped'; Gain = 0; Low = 0 }; Set-Status "Skipped $($st.Name): $($fail[0])" $true; continue }
@@ -23769,7 +24003,7 @@ function Complete-TuneStep([bool]$Keep) {
 }
 function Stop-Tune {   # the group being tested goes back; what you kept stays
     $s = $script:Tune; if ($s.Phase -in 'test', 'restart', 'verdict') { $fail = @(Set-TuneStep (Get-TuneStep) $false); if (Test-TuneRestart (Get-TuneStep)) { $s.Pending = $true }; if ($fail) { Set-Status "Not everything went back: $($fail -join ', ')" $true } }
-    if ($s.Base -and @($s.Log).Count) { $s.Phase = 'done'; Save-Tune } else { Clear-Tune }
+    if ($s.Base -and @($s.Log).Count) { $s.Phase = 'done'; Save-Tune; Add-TuneHist $s } else { Clear-Tune }
     Show-Tune
 }
 function Clear-Tune { $script:Tune = $null; Remove-Item -LiteralPath $TuneFile, "$TuneFile.bak" -Force -ErrorAction SilentlyContinue }
@@ -23802,6 +24036,7 @@ function Get-TuneText($S, [bool]$Restarted) {   # heading, text
 }
 function Show-TuneRun { $on = [bool]$script:FpsBusy -and $script:FpsStep -eq 'tune'; $ui.TuneBar.Visibility = if ($on) { 'Visible' } else { 'Collapsed' }; $ui.TuneBtns.IsEnabled = -not $on }
 function Show-Tune {
+    if ($TuneOld) { Show-TuneOld }
     if (-not $script:Tune) { $script:Tune = Read-Own $TuneFile; if ($script:Tune -and (-not $script:Tune.Phase -or -not @($script:Tune.Steps).Count)) { Clear-Tune } }
     $s = $script:Tune; $ui.TuneBtns.Children.Clear(); $ui.TuneLog.Children.Clear(); $ui.TunePick.Visibility = if ($s) { 'Collapsed' } else { 'Visible' }
     $btn = { param($Text, [bool]$Main, $Click) $b = New-Object Windows.Controls.Button -Property @{ Content = $Text; Style = $Window.FindResource($(if ($Main) { 'Btn' } else { 'Ghost' })); Margin = '0,0,8,8' }; $b.Add_Click($Click); [void]$ui.TuneBtns.Children.Add($b) }
@@ -23900,7 +24135,7 @@ function Get-FpsDrop($Sessions, [string]$Game) {
 function Test-FpsDrop([string]$Game) {
     $d = try { Get-FpsDrop @(Read-Sessions) $Game } catch { }; if (-not $d) { return }
     $script:CrashTab = 'What changed'
-    Send-Alert 'fpsdrop' "Lower FPS in $Game" "Your last 2 sessions ran at $($d.Now) FPS, before that it was usually $($d.Was). A driver, a Windows update, a game update or other graphics settings can do that." 'NavCrash' 'See what changed' 3
+    Send-Alert 'fpsdrop' "Lower FPS in $Game" "Your last 2 sessions ran at $($d.Now) FPS, before that it was usually $($d.Was). A driver, a Windows update, a game update or other graphics settings can do that.$(Get-DropCause @(Read-Sessions) $Game (Get-DriverDay))" 'NavCrash' 'See what changed' 3
 }
 
 # ---------------------------------------------------------------- support report: what somebody needs to help you, without your key or name
@@ -23915,6 +24150,468 @@ function Get-SupportText {
     Hide-Names ($l -join "`r`n")
 }
 $ui.BtnAboutReport.Add_Click({ if (Copy-Quiet (Get-SupportText)) { Set-Status 'Support report copied. Paste it in your message. It has your PC parts, tweaks, last changes and FPS tests, but not your key or name.' } })
+
+# ================================================================ v3.1: PC Check and the small tools around it
+# compiled only when one of them is used: every start of the app would pay for it otherwise
+$ExtraSrc = @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text; using System.Threading;
+namespace HT {
+public static class Stress {   // every thread repeats sums with a known answer, and one checks memory. A wrong answer means the PC is not stable
+    static volatile bool stop; static int errors, live; static long passes; public static DateTime End; public static int MemMb;
+    public static int Errors { get { return errors; } } public static long Passes { get { return Interlocked.Read(ref passes); } } public static bool Running { get { return Thread.VolatileRead(ref live) > 0; } }
+    public static double Sum(int seed) { double a = seed + 1.5, s = 0; ulong h = (ulong)seed * 11400714819323198485UL + 1; for (int i = 1; i < 400000; i++) { a = Math.Sqrt(a * 1.0000001 + i) + 0.5; h ^= h << 13; h ^= h >> 7; h ^= h << 17; s += a * (h & 1023); } return s; }
+    public static void Start(int seconds, int mb, bool breakIt) {
+        if (Running) return; stop = false; errors = 0; passes = 0; End = DateTime.UtcNow.AddSeconds(seconds); MemMb = mb; int n = Math.Max(1, Environment.ProcessorCount); live = n + (mb > 0 ? 1 : 0);
+        var good = new double[8]; for (int i = 0; i < 8; i++) good[i] = Sum(i); if (breakIt) good[3] += 1;
+        for (int t = 0; t < n; t++) { int id = t; Go(delegate { for (int i = id; !stop && DateTime.UtcNow < End; i++) { if (Sum(i & 7) != good[i & 7]) Interlocked.Increment(ref errors); Interlocked.Increment(ref passes); } }); }
+        if (mb > 0) Go(delegate {
+            var blocks = new List<ulong[]>(); try { for (int i = 0; i < mb / 64; i++) blocks.Add(new ulong[8 * 1024 * 1024]); } catch (OutOfMemoryException) { }
+            for (ulong round = 1; !stop && DateTime.UtcNow < End; round++) {
+                for (int b = 0; b < blocks.Count && !stop; b++) { var x = blocks[b]; ulong k = round * 11400714819323198485UL + (ulong)b; for (int i = 0; i < x.Length; i++) x[i] = k ^ (ulong)i; }
+                for (int b = 0; b < blocks.Count && !stop; b++) { var x = blocks[b]; ulong k = round * 11400714819323198485UL + (ulong)b; for (int i = 0; i < x.Length; i++) if (x[i] != (k ^ (ulong)i)) { Interlocked.Increment(ref errors); break; } }
+            }
+            blocks.Clear(); GC.Collect();
+        });
+    }
+    static void Go(ThreadStart w) { var t = new Thread(delegate() { try { w(); } catch { Interlocked.Increment(ref errors); } finally { Interlocked.Decrement(ref live); } }); t.IsBackground = true; t.Priority = ThreadPriority.BelowNormal; t.Start(); }
+    public static void Stop() { stop = true; }
+}
+public static class Cores {   // which logical processors belong together
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetLogicalProcessorInformationEx(int rel, IntPtr buf, ref int len);
+    public static List<long[]> Read(int rel) {   // 0: {mask, efficiency class} per core, 2: {mask, size in KB} per level 3 cache
+        var r = new List<long[]>(); int len = 0; GetLogicalProcessorInformationEx(rel, IntPtr.Zero, ref len); if (len <= 0) return r; IntPtr p = Marshal.AllocHGlobal(len);
+        try { if (GetLogicalProcessorInformationEx(rel, p, ref len)) for (int o = 0; o < len; ) { int size = Marshal.ReadInt32(p, o + 4);
+            if (rel == 0) r.Add(new long[] { Marshal.ReadInt64(p, o + 32), Marshal.ReadByte(p, o + 9) }); else if (Marshal.ReadByte(p, o + 8) == 3) r.Add(new long[] { Marshal.ReadInt64(p, o + 40), Marshal.ReadInt32(p, o + 12) / 1024 }); o += size; } } finally { Marshal.FreeHGlobal(p); }
+        return r;
+    }
+}
+public static class Places {   // where the windows of your programs are
+    [StructLayout(LayoutKind.Sequential)] struct Pt { public int Len, Flags, Show, MinX, MinY, MaxX, MaxY, L, T, R, B; }
+    delegate bool Each(IntPtr h, IntPtr p);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Each f, IntPtr p); [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h); [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint c);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n); [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+    [DllImport("user32.dll")] static extern bool GetWindowPlacement(IntPtr h, ref Pt p); [DllImport("user32.dll")] static extern bool SetWindowPlacement(IntPtr h, ref Pt p); [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int n);
+    public static List<string[]> All() {   // handle, pid, title, show, left, top, right, bottom
+        var r = new List<string[]>(); EnumWindows(delegate(IntPtr h, IntPtr x) { int cloak; if (!IsWindowVisible(h) || GetWindow(h, 4) != IntPtr.Zero) return true; if (DwmGetWindowAttribute(h, 14, out cloak, 4) == 0 && cloak != 0) return true;
+            var s = new StringBuilder(300); if (GetWindowText(h, s, 300) == 0) return true; uint id; GetWindowThreadProcessId(h, out id); var p = new Pt(); p.Len = Marshal.SizeOf(p); if (!GetWindowPlacement(h, ref p)) return true;
+            r.Add(new[] { h.ToInt64().ToString(), id.ToString(), s.ToString(), p.Show.ToString(), p.L.ToString(), p.T.ToString(), p.R.ToString(), p.B.ToString() }); return true; }, IntPtr.Zero); return r;
+    }
+    public static bool Put(long h, int show, int l, int t, int r, int b) { var p = new Pt(); p.Len = Marshal.SizeOf(p); if (!GetWindowPlacement(new IntPtr(h), ref p)) return false; p.Flags = 0; p.Show = show == 2 ? 7 : show == 1 ? 4 : show; p.L = l; p.T = t; p.R = r; p.B = b; return SetWindowPlacement(new IntPtr(h), ref p); }
+}
+}
+'@
+function Use-Extra { if (-not ('HT.Stress' -as [type])) { Add-Type -TypeDefinition $ExtraSrc } }
+
+function Add-ToolCard([string]$Page, [string]$Title, [string]$Text, $Buttons, $After) {   # one more card on a page, at the end or below $After. Gives the panel for its results
+    $w = New-Object Windows.Controls.StackPanel -Property @{ Orientation = 'Horizontal' }; $i = 0
+    foreach ($k in $Buttons.Keys) { $b = New-Object Windows.Controls.Button -Property @{ Content = $k; Style = $Window.FindResource('Ghost'); Margin = $(if ($i++) { '8,0,0,0' } else { '0' }) }; $b.Add_Click($Buttons[$k]); [void]$w.Children.Add($b) }
+    $c = New-Card $Title $Text @() $w; $p = New-Object Windows.Controls.StackPanel; [void]$c.Child.Children[1].Children.Add($p); $all = $ui[$Page].Content.Children; $at = $all.Count
+    if ($After) { $e = $After; while ($e -and -not [object]::ReferenceEquals($e.Parent, $ui[$Page].Content)) { $e = $e.Parent }; if ($e) { $at = $all.IndexOf($e) + 1; $c.Margin = '0,10,0,10' } }
+    $all.Insert($at, $c); $p
+}
+function Set-ToolText($Panel, $Lines) { $Panel.Children.Clear(); foreach ($l in @($Lines | Where-Object { $_ })) { [void]$Panel.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = $l; Style = $Window.FindResource('Small'); TextWrapping = 'Wrap'; Margin = '0,6,0,0' })) } }
+function Read-List([string]$File) { @(Read-Own (Join-Path $DataDir $File) | ForEach-Object { $_ } | Where-Object { $_ }) }
+function Save-List([string]$File, $List) { try { New-Item $DataDir -ItemType Directory -Force | Out-Null; Save-Text (Join-Path $DataDir $File) (ConvertTo-Json @($List) -Depth 6 -Compress) } catch { } }
+
+# ---------------------------------------------------------------- PC Check: first the facts, read in the background, then what they mean
+$PcFactsWork = {
+    param($o)
+    $ErrorActionPreference = 'SilentlyContinue'; $f = @{}; $get = { param($n, $w) try { $v = & $w; if ($null -ne $v) { $f[$n] = $v } } catch { } }   # nothing read: no entry, because JSON would turn it into an empty object
+    & $get 'Mem' { @(Get-CimInstance Win32_PhysicalMemory).Count }
+    & $get 'Cards' { @(Get-CimInstance Win32_VideoController | ForEach-Object { @{ N = "$($_.Name)"; On = [bool]$_.CurrentHorizontalResolution } }) }
+    & $get 'Pcie' { if ($o.Smi) { "$(& $o.Smi '--query-gpu=pcie.link.width.current,pcie.link.width.max' '--format=csv,noheader' | Select-Object -First 1)" } }
+    & $get 'Bios' { (Get-CimInstance Win32_BIOS).ReleaseDate.ToString('yyyy-MM-dd') }
+    & $get 'Cable' { @(Get-NetAdapter -Physical | Where-Object { $_.Status -eq 'Up' -and $_.NdisPhysicalMedium -eq 14 } | ForEach-Object { [long]$_.Speed / 1e6 })[0] }
+    & $get 'Router' {
+        $gw = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object { $_.RouteMetric + $_.InterfaceMetric })[0].NextHop; if (-not $gw) { return }
+        $p = New-Object Net.NetworkInformation.Ping; $ms = @(); $lost = 0; for ($i = 0; $i -lt 25; $i++) { $r = $p.Send($gw, 800); if ($r.Status -eq 'Success') { $ms += $r.RoundtripTime } else { $lost++ }; Start-Sleep -Milliseconds 60 }
+        @{ Ms = $(if ($ms) { ($ms | Measure-Object -Average).Average }); Lost = $lost }
+    }
+    & $get 'Nat' {   # asks two servers which address and port they see. The same answer twice means other players can reach this PC through the router
+        $u = New-Object Net.Sockets.UdpClient 0; $u.Client.ReceiveTimeout = 1500; $seen = @()
+        try {
+            foreach ($s in @('stun.cloudflare.com', 3478), @('stun.l.google.com', 19302)) {
+                $ip = [Net.Dns]::GetHostAddresses($s[0]) | Where-Object AddressFamily -eq 'InterNetwork' | Select-Object -First 1; if (-not $ip) { continue }
+                for ($n = 0; $n -lt 2; $n++) {
+                    $b = New-Object byte[] 20; (New-Object Random).NextBytes($b); $b[0] = 0; $b[1] = 1; $b[2] = 0; $b[3] = 0; $b[4] = 0x21; $b[5] = 0x12; $b[6] = 0xA4; $b[7] = 0x42
+                    try { [void]$u.Send($b, 20, (New-Object Net.IPEndPoint $ip, $s[1])); $ep = New-Object Net.IPEndPoint ([Net.IPAddress]::Any), 0; $r = $u.Receive([ref]$ep) } catch { continue }
+                    $a = & ([scriptblock]::Create($o.Stun)) $r; if ($a) { $seen += $a; break }
+                }
+            }
+        } finally { $u.Close() }
+        , $seen
+    }
+    & $get 'BtMic' { if ($o.Mic -match '\{[0-9a-fA-F-]{36}\}$') { (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture\$($Matches[0])\Properties").'{a45c254e-df1c-4efd-8020-67d146a850e0},24' -like 'BTH*' } }
+    & $get 'Remote' { , @(Get-Process | ForEach-Object ProcessName | Where-Object { $_ -match '^(AnyDesk|TeamViewer(_Service)?|RustDesk|ScreenConnect.*|LogMeIn|winvnc|tvnserver|vncserver|Supremo.*|AteraAgent|remoting_host|SplashtopRemote|SRService|parsecd)$' } | Sort-Object -Unique) }
+    & $get 'Rdp' { (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server').fDenyTSConnections -eq 0 }
+    & $get 'Odd' {
+        $judge = [scriptblock]::Create($o.Odd); $rows = @()
+        foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run') {
+            $i = Get-Item $k; if (-not $i) { continue }
+            foreach ($n in $i.Property) { $c = [Environment]::ExpandEnvironmentVariables("$($i.GetValue($n))"); $x = if ($c -match '^\s*"([^"]+)"') { $Matches[1] } elseif ($c -match '(?i)^\s*(.+?\.(exe|bat|cmd|vbs|js|ps1))') { $Matches[1] }
+                $sig = $(if ($x -and (Test-Path -LiteralPath $x)) { "$((Get-AuthenticodeSignature -LiteralPath $x).Status)" }); if ($sig -eq 'NotSigned' -and (Get-Item -LiteralPath $x).VersionInfo.CompanyName) { $sig = '' }   # Spotify is like that
+                 if (& $judge $c $x $sig) { $rows += "$n ($x)" } }
+        }
+        , $rows
+    }
+    & $get 'TestSign' { "$(bcdedit /enum '{current}')" -match 'testsigning\s+(Yes|Ja|Oui|S.)' }
+    & $get 'Secure' { (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State').UEFISecureBootEnabled -eq 1 }
+    & $get 'Tpm' { $t = Get-CimInstance -Namespace 'root/cimv2/Security/MicrosoftTpm' -ClassName Win32_Tpm -ErrorAction Stop; if ($t) { "$($t.SpecVersion)" -like '2.0*' -and $t.IsEnabled_InitialValue } else { $false } }
+    $left = @(); $old = @()
+    foreach ($s in $o.Steam) {   # steamapps folders
+        $ids = @(); foreach ($m in Get-ChildItem -LiteralPath $s -Filter 'appmanifest_*.acf' -File) {
+            $t = [IO.File]::ReadAllText($m.FullName); $v = @{}; foreach ($k in 'name', 'installdir', 'SizeOnDisk', 'LastPlayed', 'LastUpdated') { if ($t -match "(?i)`"$k`"\s+`"([^`"]*)`"") { $v[$k] = $Matches[1] } }
+            $ids += $v.installdir; $at = [math]::Max([long]"0$($v.LastPlayed)", $(if ([long]"0$($v.LastPlayed)") { 0 } else { [long]"0$($v.LastUpdated)" }))
+            if ($at -and $v.name -notmatch 'Steamworks|Proton|SteamVR') { $d = ([DateTimeOffset]::UtcNow - [DateTimeOffset]::FromUnixTimeSeconds($at)).TotalDays; if ($d -gt 90) { $old += @{ N = $v.name; S = [long]"0$($v.SizeOnDisk)"; D = [int]$d } } }
+        }
+        if (-not $ids) { continue }   # nothing readable: every folder would look left behind
+        foreach ($d in Get-ChildItem -LiteralPath (Join-Path $s 'common') -Directory) { if ($d.Name -in $ids -or $d.Name -match '^(Steamworks Shared|Steam Controller Configs|SteamVR|Proton)') { continue }
+            $z = (Get-ChildItem -LiteralPath $d.FullName -Recurse -File -Force | Measure-Object Length -Sum).Sum; if ($z -gt 50MB) { $left += @{ N = $d.Name; P = $d.FullName; S = [long]$z } } }
+    }
+    $f.Left = $left; $f.Old = $old
+    & $get 'Links' {
+        $sh = New-Object -ComObject WScript.Shell; $r = @()
+        foreach ($d in $o.LinkDirs) { foreach ($l in Get-ChildItem -LiteralPath $d -Filter *.lnk -File -Recurse) { $t = "$($sh.CreateShortcut($l.FullName).TargetPath)"; if ($t -match '^[A-Za-z]:\\' -and (New-Object IO.DriveInfo $t.Substring(0, 1)).DriveType -eq 'Fixed' -and -not (Test-Path -LiteralPath $t)) { $r += @{ P = $l.FullName; T = $t } } } }
+        , $r
+    }
+    ConvertTo-Json $f -Depth 5 -Compress
+}
+$StunRead = {   # the address a STUN server saw, "ip:port"
+    param([byte[]]$R)
+    if ($R.Length -lt 20 -or $R[0] -ne 1 -or $R[1] -ne 1) { return }
+    for ($i = 20; $i + 12 -le $R.Length; ) { $t = 256 * $R[$i] + $R[$i + 1]; $n = 256 * $R[$i + 2] + $R[$i + 3]
+        if ($t -eq 0x20 -and $R[$i + 5] -eq 1) { $m = 0x21, 0x12, 0xA4, 0x42; return "$(@(0..3 | ForEach-Object { $R[$i + 8 + $_] -bxor $m[$_] }) -join '.'):$((256 * $R[$i + 6] + $R[$i + 7]) -bxor 0x2112)" }
+        $i += 4 + 4 * [int][math]::Ceiling($n / 4) }
+}
+$OddStart = {   # worth a look: starts with Windows from a place, or in a way, normal programs do not use
+    param([string]$C, [string]$X, [string]$Sig)
+    ($C -match '(?i)(powershell|pwsh|mshta|wscript|cscript|cmd)(\.exe)?"?\s' -and $C -match '(?i)(-e(nc\w*)?\s|https?:|hidden|javascript:)') -or $X -match '(?i)\\(Temp|Downloads)\\|\\Users\\Public\\' -or ($X -match '(?i)\\(AppData|ProgramData)\\' -and $Sig -in 'NotSigned', 'HashMismatch', 'NotTrusted')
+}
+function Get-DriveForecast($List) {   # days until the drive is full, from the free space of the last 30 days; nothing when it is not filling up
+    $l = @($List | Where-Object { $_.D -and ((Get-Date) - [datetime]$_.D).TotalDays -le 30 } | Sort-Object { [datetime]$_.D }); if ($l.Count -lt 2) { return }
+    $days = ([datetime]$l[-1].D - [datetime]$l[0].D).TotalDays; if ($days -lt 7) { return }
+    $day = ([double]$l[0].F - [double]$l[-1].F) / $days; if ($day -gt 50MB) { @{ Days = [int]([double]$l[-1].F / $day); Day = $day } }
+}
+function Get-CheckRows($F, $Space) {   # S: warn, ok or info. A fact that could not be read gives no row
+    $row = { param($S, $K, $T, $D, $L) [pscustomobject]@{ S = $S; K = $K; T = $T; D = $D; L = $L } }; $top = { param($l, $w) (@($l | Select-Object -First 6 | ForEach-Object $w) -join ', ') + $(if (@($l).Count -gt 6) { ', ...' }) }
+    if ($F.Mem -eq 1 -and -not $IsLaptop) { & $row warn mem 'Only one memory stick' 'Two matching sticks give the processor twice the memory speed. Many games gain FPS from that.' } elseif ($F.Mem -gt 1) { & $row ok mem 'Memory sticks' "$($F.Mem) sticks found." }
+    $own = '(?i)Radeon\(TM\)( Vega.*)? Graphics|Radeon Graphics|(U?HD|Iris).*Graphics|Intel\(R\) Graphics'; $c = @($F.Cards | Where-Object { $_.N -notmatch '(?i)virtual|basic|remote|parsec' }); $big = @($c | Where-Object { $_.N -notmatch $own })
+    if ($big -and -not $IsLaptop) { if (@($c | Where-Object { $_.On -and $_.N -match $own }).Count) { & $row warn igpu 'A monitor runs on the slow graphics chip' "It is plugged into the motherboard. Plug it into the $($big[0].N) instead." } else { & $row ok igpu 'Monitor connection' 'Your monitor runs on the fast graphics card.' } }
+    if ("$($F.Pcie)" -match '^(\d+), (\d+)') { $a, $b = [int]$Matches[1], [int]$Matches[2]; if ($a -lt $b -and -not $IsLaptop) { & $row warn pcie 'The graphics card uses only part of its slot' "It runs with $a of $b lanes. Check that it sits in the top slot and is pushed in all the way." } else { & $row ok pcie 'Graphics card slot' "$a of $b lanes in use." } }
+    if ($F.Bios) { $y = ((Get-Date) - [datetime]$F.Bios).TotalDays / 365; & $row $(if ($y -gt 2) { 'info' } else { 'ok' }) bios 'BIOS age' "Your BIOS is from $(([datetime]$F.Bios).ToString('d')).$(if ($y -gt 2) { ' A newer one can fix crashes and memory problems. Only update it if you have a problem, and follow the steps of your motherboard maker.' })" }
+    if ($F.Cable) { if ($F.Cable -lt 1000) { & $row warn cable 'Slow network cable' "Your cable runs at $([int]$F.Cable) Mbps. A damaged or old cable is the usual cause: try another one, Cat 5e or better." } else { & $row ok cable 'Network cable' "It runs at $([int]$F.Cable) Mbps." } }
+    if ($F.Router) { if ($null -eq $F.Router.Ms) { & $row info router 'Router delay' 'Your router does not answer tests, so its delay is not known.' } elseif ($F.Router.Ms -gt 5 -or $F.Router.Lost -gt 1) { & $row warn router 'Lag between you and your router' "$([math]::Round($F.Router.Ms, 1)) ms on average, $($F.Router.Lost) of 25 lost. This is inside your home, not your provider. Use a cable, or move closer to the router." } else { & $row ok router 'Router delay' "$([math]::Round($F.Router.Ms, 1)) ms on average, $($F.Router.Lost) of 25 lost." } }
+    $n = @($F.Nat | Where-Object { $_ }); if ($n.Count -ge 2) { if (@($n | Sort-Object -Unique).Count -eq 1) { & $row ok nat 'Connection type (NAT)' 'Open or moderate: other players can connect to you.' } else { & $row warn nat 'Strict connection type (NAT)' 'Voice chat and games hosted by players can fail. Turn on UPnP in your router.' } }
+    if ($F.BtMic) { & $row warn btmic 'Bluetooth microphone in use' 'While a game uses it, your headset drops to phone quality sound. Pick another microphone in Windows.' }
+    $r = @($F.Remote | Where-Object { $_ }) + $(if ($F.Rdp) { 'Remote Desktop' }) | Where-Object { $_ }; if ($r) { & $row warn remote 'Remote access is on' "Found: $($r -join ', '). Fine if you use it. If you do not know it, remove it: scammers use these programs." } elseif ($null -ne $F.Remote) { & $row ok remote 'Remote access' 'No remote access program is running.' }
+    $r = @($F.Odd | Where-Object { $_ }); if ($r) { & $row warn odd 'Unusual programs start with Windows' "Found: $(& $top $r { $_ }). That does not prove they are harmful. Look them up, and scan the PC if you do not know them." } elseif ($null -ne $F.Odd) { & $row ok odd 'Programs that start with Windows' 'Nothing unusual found.' }
+    if ($F.TestSign) { & $row warn testsign 'Windows test mode is on' 'Many anti-cheats refuse to start with it. To turn it off, run bcdedit /set testsigning off as administrator, then restart.' }
+    if ($null -ne $F.Secure -and $null -ne $F.Tpm) { $m = @(if (-not $F.Secure) { 'Secure Boot' }; if (-not $F.Tpm) { 'TPM 2.0' }); if ($m) { & $row warn cheat 'Some games will not start on this PC' "Off or not found: $($m -join ', '). Games such as Valorant on Windows 11 need them. You turn them on in the BIOS." } else { & $row ok cheat 'Ready for anti-cheats' 'Secure Boot and TPM 2.0 are on.' } }
+    $l = @($F.Left | Where-Object { $_ } | Sort-Object { [double]$_.S } -Descending); if ($l) { & $row info left 'Folders of removed Steam games' "$(Format-Size ($l | ForEach-Object { [double]$_.S } | Measure-Object -Sum).Sum) in: $(& $top $l { $_.N }). They can hold mods and saves, so look before you delete." $l[0].P }
+    $l = @($F.Old | Where-Object { $_ } | Sort-Object { [double]$_.S } -Descending); if ($l) { & $row info old 'Steam games not played for 90 days' "$(Format-Size ($l | ForEach-Object { [double]$_.S } | Measure-Object -Sum).Sum) in: $(& $top $l { $_.N })." }
+    $l = @($F.Links | Where-Object { $_ }); if ($l) { & $row info links 'Broken shortcuts' "$($l.Count) point to a program that is gone: $(& $top $l { [IO.Path]::GetFileNameWithoutExtension($_.P) })." @($l | ForEach-Object { $_.P }) } elseif ($null -ne $F.Links) { & $row ok links 'Shortcuts' 'All of them work.' }
+    $x = Get-DriveForecast $Space; if ($x) { & $row $(if ($x.Days -lt 60) { 'warn' } else { 'info' }) space 'Your Windows drive is filling up' "About $(Format-Size $x.Day) a day. At this speed it is full in $($x.Days) days." }
+    $e = if ("$GpuName" -match 'RTX (4|5)0\d\d') { 'NVIDIA NVENC AV1 for recording, NVENC H.264 for streaming' } elseif ("$GpuName" -match 'NVIDIA') { 'NVIDIA NVENC H.264' } elseif ("$GpuName" -match 'Radeon RX') { 'AMD HW H.264' } elseif ("$GpuName" -match 'Intel') { 'QuickSync H.264' } else { 'x264, preset veryfast' }
+    & $row info obs 'Recording and streaming in OBS' "Best encoder on this PC: $e. A good start for Twitch is 1080p, 60 FPS and 6000 Kbps."
+}
+$CheckGo = @{ odd = 'Open Startup Apps', 'NavStart'; pcie = 'Open Graphics Card', 'NavGpu'; router = 'Open Network & Wi-Fi', 'NavNet'; cable = 'Open Network & Wi-Fi', 'NavNet'; btmic = 'Open Audio', 'NavAudio'; remote = 'Open Uninstaller', 'NavUninst'; old = 'Open Uninstaller', 'NavUninst'; space = 'Open Storage', 'NavStorage' }
+$TagColors['Look at this'] = $TagColors.Advanced; $script:CheckRows = $null; $script:CheckBusy = $false
+function Show-CheckRows {
+    $ui.CheckList.Children.Clear(); $r = @($script:CheckRows); $w = @($r | Where-Object S -eq 'warn').Count
+    $ui.TxtCheck.Text = if ($script:CheckBusy) { 'Checking your PC. This takes about 20 seconds...' } elseif (-not $r) { 'Press Check now.' } elseif ($w) { "$w things to look at. The rest is fine." } else { 'Nothing to fix.' }; $ui.BtnCheck.IsEnabled = -not $script:CheckBusy
+    foreach ($x in @($r | Where-Object S -eq 'warn') + @($r | Where-Object S -eq 'info') + @($r | Where-Object S -eq 'ok')) {
+        if (-not $x) { continue }; $b = $null; $go = $CheckGo[$x.K]
+        if ($x.K -eq 'links' -and $x.L) { $b = New-Pill 'Move to Recycle Bin' $false $x { Remove-DeadLinks $this.Tag.L } } elseif ($x.K -eq 'left') { $b = New-Pill 'Open folder' $false $x { Start-Process explorer.exe "/select,`"$($this.Tag.L)`"" } } elseif ($go -and $x.S -ne 'ok') { $b = New-Pill $go[0] $false $go[1] { Open-Page $this.Tag } }
+        if ($b) { $b.Margin = '0' }; [void]$ui.CheckList.Children.Add((New-Card $x.T $x.D @(@{ warn = 'Look at this'; info = 'Good to know'; ok = 'OK' }[$x.S]) $b))
+    }
+}
+function Get-SteamDirs { @($script:LibGames | Where-Object { "$($_.Dir)" -match '(?i)^(.+\\steamapps)\\common\\' } | ForEach-Object { [void]("$($_.Dir)" -match '(?i)^(.+\\steamapps)\\common\\'); $Matches[1] } | Sort-Object -Unique) }
+function Start-Check {
+    if ($script:CheckBusy) { return }; $script:CheckBusy = $true; Show-CheckRows
+    $dirs = @('Desktop', 'CommonDesktopDirectory', 'Programs', 'CommonPrograms' | ForEach-Object { [Environment]::GetFolderPath($_) } | Where-Object { $_ })
+    Invoke-Bg $PcFactsWork @{ Smi = $NvSmi; Stun = "$StunRead"; Odd = "$OddStart"; Mic = $(try { [HT.MicTest]::DefaultId(1) } catch { '' }); Steam = @(Get-SteamDirs); LinkDirs = $dirs } { param($out)
+        $script:CheckBusy = $false; $f = try { $out | ConvertFrom-Json -ErrorAction Stop } catch { }
+        if ($f) { $script:CheckRows = @(Get-CheckRows $f (Read-List 'free-space.json')) } else { Set-Status "The check failed: $out" $true }; Show-CheckRows
+    }
+}
+function Remove-DeadLinks($Files) {
+    if ((Show-Dialog "Move $(@($Files).Count) broken shortcuts to the Recycle Bin?" ((@($Files | Select-Object -First 15 | ForEach-Object { "$([char]0x2022) $([IO.Path]::GetFileNameWithoutExtension($_))" })) -join "`n") @('Move', 'Cancel') 'question') -ne 'Move') { return }
+    $bad = @(foreach ($p in $Files) { try { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin') } catch { [IO.Path]::GetFileName($p) } })
+    if ($bad) { Set-Status "Could not move: $($bad -join ', ')" $true } else { Set-Status 'Moved to the Recycle Bin.' }; Start-Check
+}
+$ui.BtnCheck.Add_Click({ Start-Check })
+function Show-Check { Show-CheckRows; Show-Tourney; Show-Usage; if (-not $script:CheckRows -and -not $SelfTest -and -not $ScreenshotDir) { Start-Check } }
+
+# ---------------------------------------------------------------- tournament mode: everything that some tournaments and anti-cheats do not like goes off, and comes back with one click
+function Set-Tourney([bool]$On) {
+    if ($On) {
+        if ($AppSettings.Tourney) { return }
+        $was = @('on'); if ($script:Overlay) { $was += 'overlay'; [void](Switch-Overlay) }; if ($AppSettings.CrossOn) { $was += 'cross'; [void](Switch-Cross) }
+        [HT.Input]::StopClicker(); [HT.Input]::StopAfk(); [HT.Input]::StopPlay(); Show-MacroState
+        if ($AppSettings.Hotkeys -ne $false) { $was += 'hotkeys'; Set-AppSetting 'Hotkeys' $false; Set-Hotkeys $false }
+        if ($AppSettings.Discord) { $was += 'discord'; Set-AppSetting 'Discord' $false; Update-Discord }
+        Set-AppSetting 'Tourney' ($was -join ',')
+    } else {
+        $was = "$($AppSettings.Tourney)" -split ','; Set-AppSetting 'Tourney' $null
+        if ('overlay' -in $was -and -not $script:Overlay) { [void](Switch-Overlay) }; if ('cross' -in $was -and -not $AppSettings.CrossOn) { [void](Switch-Cross) }
+        if ('hotkeys' -in $was) { Set-AppSetting 'Hotkeys' $true; Set-Hotkeys $true }; if ('discord' -in $was) { Set-AppSetting 'Discord' $true; Update-Discord }
+    }
+    $ui.SwHotkeys.IsChecked = $AppSettings.Hotkeys -ne $false; $ui.SwDiscord.IsChecked = [bool]$AppSettings.Discord; Show-Tourney
+    Set-Status $(if ($On) { 'Tournament mode on: overlay, crosshair, macros, hotkeys and Discord status are off.' } else { 'Tournament mode off. Everything is back.' })
+}
+function Show-Tourney { $ui.SwTourney.IsChecked = [bool]$AppSettings.Tourney }
+$ui.SwTourney.Add_Click({ Set-Tourney ([bool]$ui.SwTourney.IsChecked) })
+
+# ---------------------------------------------------------------- every 5 minutes: what uses the processor, what keeps growing, free space, ping by the hour
+$script:UseLast = @{}; $script:Grow = @{}; $script:UseDays = $null; $script:PingHours = $null
+function Add-UseSample($Procs, [string]$Day) {   # Procs: Id, Name, Cpu in seconds, Mb
+    if ($null -eq $script:UseDays) { $script:UseDays = @{}; foreach ($x in Read-List 'program-use.json') { if ($x.D -and $x.N) { if (-not $script:UseDays[$x.D]) { $script:UseDays[$x.D] = @{} }; $script:UseDays[$x.D][$x.N] = [double]$x.S } } }
+    if (-not $script:UseDays[$Day]) { $script:UseDays[$Day] = @{} }; $now = @{}; $grow = @{}
+    foreach ($p in $Procs) { $k = "$($p.Id)|$($p.Name)"; $now[$k] = $p.Cpu
+        if ($script:UseLast.ContainsKey($k) -and $p.Cpu -gt $script:UseLast[$k]) { $script:UseDays[$Day][$p.Name] += $p.Cpu - $script:UseLast[$k] }
+        $g = $script:Grow[$k]; if ($g) { $g.N++; if ($p.Mb -gt $g.Last) { $g.Up++ }; $g.Last = $p.Mb } else { $g = @{ Name = $p.Name; First = $p.Mb; Last = $p.Mb; N = 0; Up = 0 } }; $grow[$k] = $g }
+    $script:UseLast = $now; $script:Grow = $grow
+    foreach ($d in @($script:UseDays.Keys | Sort-Object -Descending | Select-Object -Skip 7)) { $script:UseDays.Remove($d) }
+}
+function Get-Growing { @($script:Grow.Values | Where-Object { $_.N -ge 6 -and $_.Up -ge 0.8 * $_.N -and $_.Last - $_.First -ge 300 } | Sort-Object { $_.First - $_.Last }) }   # up nearly every time for half an hour
+function Get-TopUse { $s = @{}; foreach ($d in $script:UseDays.Values) { foreach ($n in $d.Keys) { $s[$n] += $d[$n] } }; @($s.GetEnumerator() | Sort-Object Value -Descending | Where-Object { $_.Value -ge 60 } | Select-Object -First 5) }
+function Add-PingHour([datetime]$At, [int]$Ms) {
+    if ($null -eq $script:PingHours) { $script:PingHours = @{}; foreach ($x in Read-List 'ping-hours.json') { if ($x.H -and ((Get-Date) - [datetime]"$("$($x.H)".Substring(0, 10))").TotalDays -le 14) { $script:PingHours["$($x.H)"] = @([double]$x.S, [int]$x.N) } } }
+    $k = $At.ToString('yyyy-MM-dd HH'); $o = $script:PingHours[$k]; $script:PingHours[$k] = if ($o) { @(($o[0] + $Ms), ($o[1] + 1)) } else { @([double]$Ms, 1) }
+}
+function Get-PingTimes($Hours) {   # best and worst hour of the day; nothing before there are 4 hours with enough answers
+    $h = @{}; foreach ($k in $Hours.Keys) { $i = [int]$k.Substring(11, 2); if (-not $h[$i]) { $h[$i] = @(0.0, 0) }; $h[$i] = @(($h[$i][0] + $Hours[$k][0]), ($h[$i][1] + $Hours[$k][1])) }
+    $l = @($h.Keys | Where-Object { $h[$_][1] -ge 100 } | ForEach-Object { [pscustomobject]@{ H = $_; Ms = $h[$_][0] / $h[$_][1] } } | Sort-Object Ms); if ($l.Count -ge 4) { @{ Best = $l[0]; Worst = $l[-1]; All = @($l | Sort-Object H) } }
+}
+function Step-Usage {
+    $me = $PID; $l = @(foreach ($p in [Diagnostics.Process]::GetProcesses()) { try { if ($p.Id -gt 4 -and $p.Id -ne $me) { [pscustomobject]@{ Id = $p.Id; Name = $p.ProcessName; Cpu = $p.TotalProcessorTime.TotalSeconds; Mb = $p.PrivateMemorySize64 / 1MB } } } catch { } finally { $p.Dispose() } })
+    Add-UseSample $l (Get-Date).ToString('yyyy-MM-dd')
+    Save-List 'program-use.json' @(foreach ($d in $script:UseDays.Keys) { $script:UseDays[$d].GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 40 | ForEach-Object { [pscustomobject]@{ D = $d; N = $_.Key; S = [math]::Round($_.Value, 1) } } })
+    if ($script:PingHours) { Save-List 'ping-hours.json' @(foreach ($k in $script:PingHours.Keys) { [pscustomobject]@{ H = $k; S = $script:PingHours[$k][0]; N = $script:PingHours[$k][1] } }) }
+    $day = (Get-Date).ToString('yyyy-MM-dd'); if ($script:FreeDay -ne $day) { $script:FreeDay = $day; $s = @(Read-List 'free-space.json'); if (-not @($s | Where-Object D -eq $day).Count) { Save-List 'free-space.json' @(@($s | Select-Object -Last 39) + [pscustomobject]@{ D = $day; F = (New-Object IO.DriveInfo $env:SystemDrive).AvailableFreeSpace }) }; Test-Retune }
+    $g = @(Get-Growing | Where-Object { $_.Last - $_.First -ge 2000 -and "$($_.Name).exe" -notin $GameExes.Keys }); if ($g) { Send-Alert 'leak' "$($g[0].Name) keeps using more memory" "It grew by $([int]($g[0].Last - $g[0].First)) MB since it started being watched. Restart it to get the memory back." 'NavTasks' 'Open Task Manager' 1 }
+    if ($ui.PageCheck.IsVisible) { Show-Usage }
+}
+function Show-Usage {
+    if ($null -eq $script:UseDays) { Add-UseSample @() (Get-Date).ToString('yyyy-MM-dd') }; $u = @(Get-TopUse); $g = @(Get-Growing | Select-Object -First 3)
+    $ui.TxtTopUse.Text = if ($u) { "Most processor time in the last 7 days: $(@($u | ForEach-Object { "$($_.Key) ($(if ($_.Value -ge 3600) { '{0:0.0} h' -f ($_.Value / 3600) } else { "$([int]($_.Value / 60)) min" }))" }) -join ', ')." } else { 'Not enough seen yet. Keep Hype Tweaks open for a while; in the tray is fine.' }
+    $ui.TxtGrow.Text = if ($g) { "Memory use keeps growing: $(@($g | ForEach-Object { "$($_.Name) (+$([int]($_.Last - $_.First)) MB)" }) -join ', '). Restarting them frees it." } else { 'No program keeps growing in memory.' }
+}
+$UsageTimer = New-Object Windows.Threading.DispatcherTimer; $UsageTimer.Interval = [TimeSpan]::FromMinutes(5); $UsageTimer.Add_Tick({ try { Step-Usage } catch { } })
+if (-not $SelfTest -and -not $ScreenshotDir) { $UsageTimer.Start() }; $Window.Add_Closed({ $UsageTimer.Stop() })
+$PingBox = Add-ToolCard 'PageNet' 'Best time to play' 'Your ping by the hour, from the last 14 days. Only while Hype Tweaks is open; in the tray is fine.' ([ordered]@{ 'Show' = { Show-PingTimes } })
+function Show-PingTimes {
+    if ($null -eq $script:PingHours) { Add-PingHour (Get-Date) 0; $script:PingHours.Remove((Get-Date).ToString('yyyy-MM-dd HH')) }
+    $t = Get-PingTimes $script:PingHours; if (-not $t) { Set-ToolText $PingBox 'Not enough measured yet: it needs at least 4 different hours of the day.'; return }
+    $f = { param($h) '{0:00}:00' -f $h }; Set-ToolText $PingBox @("Best: $(& $f $t.Best.H), $([int]$t.Best.Ms) ms on average.", "Worst: $(& $f $t.Worst.H), $([int]$t.Worst.Ms) ms on average.", (@($t.All | ForEach-Object { "$(& $f $_.H)  $([int]$_.Ms) ms" }) -join "  $([char]0xB7)  "))
+}
+
+# ---------------------------------------------------------------- per game: which processor cores it may use
+function Get-CoreSets {   # name -> @{ Mask; Text }; only sets that make sense on this processor
+    if ($script:CoreSets) { return $script:CoreSets }
+    Use-Extra; $c = @([HT.Cores]::Read(0)); $l3 = @([HT.Cores]::Read(2)); $r = [ordered]@{}; $all = [long]0; foreach ($x in $c) { $all = $all -bor $x[0] }
+    if ([Environment]::ProcessorCount -le 64 -and $c.Count -ge 4) {
+        $top = ($c | ForEach-Object { $_[1] } | Measure-Object -Maximum).Maximum; $p = [long]0; foreach ($x in $c) { if ($x[1] -eq $top) { $p = $p -bor $x[0] } }; if ($p -ne $all) { $r.fast = @{ Mask = $p; Text = 'Only the fast cores' } }
+        if ($l3.Count -gt 1) { $b = @($l3 | Sort-Object { -$_[1] })[0]; $r.cache = @{ Mask = [long]$b[0]; Text = $(if (@($l3 | Where-Object { $_[1] -ne $b[1] }).Count) { 'Cores with the most cache' } else { 'One half of the processor' }) } }
+        $r.skip = @{ Mask = $all -band (-bnot $c[0][0]); Text = 'All but the first core' }
+    }
+    $script:CoreSets = $r; $r
+}
+function Set-GameCores($S, [int]$Id) {   # once per game process. Windows forgets it when the game closes, so there is nothing to put back
+    if (-not $Id -or $S.CoreId -eq $Id) { return }; $k = "$(Get-GameOpt 'GameCores' $S.Name)"; if (-not $k) { return }
+    $S.CoreId = $Id; $m = (Get-CoreSets)[$k]; if (-not $m) { return }; $p = $null
+    try { $p = [Diagnostics.Process]::GetProcessById($Id); $p.ProcessorAffinity = [IntPtr]$m.Mask } catch { Set-Status "$($S.Name) does not let other programs pick its cores (usually its anti-cheat)." $true } finally { if ($p) { $p.Dispose() } }
+}
+
+# ---------------------------------------------------------------- while you play: video memory full, or slowed down by heat
+function Test-PlayAlerts($S) {   # every 3 s; only when it lasts
+    $v = if ($Sensors.Vram -and $VramTotal) { 100 * $Sensors.Vram / $VramTotal } else { 0 }
+    $S.VramBad = if ($v -ge 96) { 1 + $S.VramBad } else { 0 }; $S.HeatBad = if ($Sensors.CpuTemp -ge 85 -and $Sensors.CpuLimit -gt 0 -and $Sensors.CpuLimit -lt 90) { 1 + $S.HeatBad } else { 0 }
+    if ($S.VramBad -eq 10) { Send-Alert 'vram' 'Video memory is full' "$($S.Name) needs more than your graphics card has, and that causes stutter. Turn textures down one step." 'NavMon' 'Open Monitor' 1 }
+    if ($S.HeatBad -eq 10) { Send-Alert 'heat' 'Your processor slows down from heat' "It runs at $([int]$Sensors.CpuLimit)% of its speed at $([int]$Sensors.CpuTemp)$Deg. Clean the cooler and check the case fans." 'NavFans' 'Open Fans & Cooling' 1 }
+}
+function Get-DriverDay { try { [datetime](Get-PnpDevice -Class Display -PresentOnly -ErrorAction Stop | Where-Object FriendlyName -eq $GpuName | Select-Object -First 1 | Get-PnpDeviceProperty -KeyName 'DEVPKEY_Device_InstallDate' -ErrorAction Stop).Data } catch { } }
+function Get-DropCause($Sessions, [string]$Game, $Driver) {   # was the graphics driver installed between the good sessions and the slow ones?
+    $m = @($Sessions | Where-Object { $_.G -eq $Game -and $_.Fps -and $_.Min -ge 5 } | Sort-Object S | Select-Object -Last 3); if ($m.Count -lt 3 -or -not $Driver) { return '' }
+    if ($Driver -gt [datetime]$m[0].S -and $Driver -lt [datetime]$m[1].S) { " Your graphics driver was installed on $($Driver.ToString('d')), right before that. Going back to the older one may help." } else { '' }
+}
+
+# ---------------------------------------------------------------- frame tests: who was busy at the stutters, and saving as CSV
+$StutterTimes = {   # when the stutters happened (UTC). Same rule as Get-FrameStats
+    param([string]$Csv)
+    $rows = @(Import-Csv $Csv); if ($rows.Count -lt 30) { return }; $inv = [Globalization.CultureInfo]::InvariantCulture; $col = @($rows[0].PSObject.Properties.Name | Where-Object { $_ -match 'DateTime$' })[0]; if (-not $col) { return }
+    $ms = New-Object 'double[]' $rows.Count; for ($i = 0; $i -lt $ms.Length; $i++) { $v = 0.0; [void][double]::TryParse("$($rows[$i].MsBetweenPresents)", [Globalization.NumberStyles]::Float, $inv, [ref]$v); $ms[$i] = $v }
+    $sort = [double[]]$ms.Clone(); [array]::Sort($sort); $mid = $sort[[int][math]::Floor($ms.Length / 2)]; $read = { param($r) [datetime]::Parse(($r.$col -replace '(\.\d{1,7})\d*', '$1'), $inv) }
+    $off = [math]::Round(([IO.File]::GetLastWriteTimeUtc($Csv) - (& $read $rows[-1])).TotalMinutes / 15) * 15   # PresentMon writes local time
+    for ($i = 0; $i -lt $ms.Length; $i++) { if ($ms[$i] -gt 2.5 * $mid -and $ms[$i] -gt $mid + 8 -and $ms[$i] -lt 5000) { (& $read $rows[$i]).AddMinutes($off) } }
+}
+$WatchWork = {   # next to the recording: which programs use the processor, twice a second
+    param($o)
+    $was = @{}; while (-not $o.Stop) {
+        $now = @{}; $use = @{}; $t = [DateTime]::UtcNow
+        foreach ($p in [Diagnostics.Process]::GetProcesses()) { try { $c = $p.TotalProcessorTime.TotalMilliseconds; $now[$p.Id] = $c; if ($was.ContainsKey($p.Id) -and $c -gt $was[$p.Id]) { $use[$p.ProcessName] += $c - $was[$p.Id] } } catch { } finally { $p.Dispose() } }
+        if ($was.Count) { [void]$o.List.Add(@{ T = $t; Use = $use }) }; $was = $now; Start-Sleep -Milliseconds 400
+    }
+}
+$BusyWork = {   # @{ N = program; X = stutters it was busy at; Of = stutters }: busy at most of them, and clearly less in between
+    param($At, $List, [string]$Skip)
+    if (@($At).Count -lt 2 -or @($List).Count -lt 6) { return }
+    $sum = @{}; foreach ($s in $List) { foreach ($n in $s.Use.Keys) { $sum[$n] += $s.Use[$n] } }; $hit = @{}
+    foreach ($t in $At) { $near = @($List | Where-Object { [math]::Abs(($_.T - $t).TotalSeconds) -le 0.8 }); $seen = @{}
+        foreach ($s in $near) { foreach ($n in $s.Use.Keys) { if ($n -notmatch $Skip -and $s.Use[$n] -ge 60 -and $s.Use[$n] -ge 3 * $sum[$n] / $List.Count) { $seen[$n] = 1 } } }; foreach ($n in $seen.Keys) { $hit[$n]++ } }
+    $b = $hit.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1; if ($b -and $b.Value -ge 2 -and $b.Value -ge 0.5 * @($At).Count) { @{ N = $b.Key; X = $b.Value; Of = @($At).Count } }
+}
+function Export-FpsRuns([string]$File, $Runs) { $Runs | Select-Object Date, @{ n = 'Game'; e = { Get-GameLabel $_.Game } }, Sec, Avg, Low1, Low01, Frames, Stutters, N, Spread | Export-Csv -LiteralPath $File -NoTypeInformation -Encoding UTF8 }
+$FpsCsvBox = Add-ToolCard 'PageFpsTool' 'All your frame tests as a table' 'For Excel or Google Sheets.' ([ordered]@{ 'Export to CSV' = {
+        $l = @(Read-FpsRuns); if (-not $l) { Set-Status 'No tests yet' $true; return }
+        $d = New-Object Microsoft.Win32.SaveFileDialog; $d.Filter = 'CSV (*.csv)|*.csv'; $d.FileName = "Frame tests $(Get-Date -Format yyyy-MM-dd).csv"; if (-not $d.ShowDialog()) { return }
+        try { Export-FpsRuns $d.FileName $l; Set-Status "Saved to $($d.FileName)." } catch { Set-Status "Export failed: $($_.Exception.Message)" $true } } })
+
+# ---------------------------------------------------------------- FPS goal: the best quality that should still reach it
+$script:FpsGoal = 144
+$GoalBox = Add-ToolCard 'PagePerf' 'FPS goal' 'Pick the FPS you want. It shows the best quality that should reach it in each game, at the resolution picked above. These are estimates.' ([ordered]@{}) $ui.FpsList
+function Get-GoalQuality($Game, [double]$Gpu, [double]$CpuF, [int]$Res, [bool]$Up, [int]$Goal) { foreach ($q in 'Ultra', 'High', 'Medium', 'Low') { if ((Get-FpsEstimate $Game $Gpu $CpuF $Res $q $Up).Fps -ge $Goal) { return $q } } }
+function Show-FpsGoal {   # called by Show-Fps
+    $w = New-Object Windows.Controls.WrapPanel -Property @{ Margin = '0,8,0,0' }; foreach ($g in 60, 120, 144, 165, 240, 360) { $b = New-Pill "$g FPS" ($g -eq $script:FpsGoal) $g { $script:FpsGoal = $this.Tag; Show-FpsGoal }; $b.Margin = '0,0,6,6'; [void]$w.Children.Add($b) }
+    $gpu = Get-GpuScore "$GpuName"; if (-not $gpu) { $gpu = 25 }; $c = Get-CpuFactor; $by = [ordered]@{ Ultra = @(); High = @(); Medium = @(); Low = @(); '' = @() }
+    foreach ($g in $FpsGames) { $by["$(Get-GoalQuality $g $gpu $c $script:FpsRes ([bool]$ui.SwFpsUp.IsChecked) $script:FpsGoal)"] += $g[0] }
+    Set-ToolText $GoalBox @(foreach ($q in $by.Keys) { if ($by[$q]) { if ($q) { "$([HT.Live]::Of($q)): $($by[$q] -join ', ')" } else { "$([HT.Live]::Of('Not reached, even on Low')): $($by[$q] -join ', ')" } } }); $GoalBox.Children.Insert(0, $w)
+}
+
+# ---------------------------------------------------------------- Auto Tune: earlier runs, and what every test said
+$TuneHistFile = 'tune-history.json'
+function Add-TuneHist($S) { if (-not $S.Base -or -not $S.Ref -or -not @($S.Log).Count) { return }; Save-List $TuneHistFile @(@(Read-List $TuneHistFile | Select-Object -Last 29) + [pscustomobject]@{ D = (Get-Date).ToString('s'); Game = $S.Game; A = $S.Base.Avg; AL = $S.Base.Low1; B = $S.Ref.Avg; BL = $S.Ref.Low1; Kept = @($S.Log | Where-Object Kept).Count; Of = @($S.Log).Count }) }
+function Get-GameUpdated([string]$Exe) {   # when Steam last updated it
+    $g = @($script:LibGames | Where-Object { $_.Exe -and (Split-Path $_.Exe -Leaf) -eq "$Exe.exe" })[0]; $id = if ($g) { Get-SteamId $g }; if (-not $id -or "$($g.Dir)" -notmatch '(?i)^(.+\\steamapps)\\common\\') { return }
+    try { if ([IO.File]::ReadAllText("$($Matches[1])\appmanifest_$id.acf") -match '"LastUpdated"\s+"(\d+)"') { [DateTimeOffset]::FromUnixTimeSeconds([long]$Matches[1]).LocalDateTime } } catch { }
+}
+function Get-Retune { $l = @{}; foreach ($h in Read-List $TuneHistFile) { $l["$($h.Game)"] = $h }; foreach ($h in $l.Values) { $u = Get-GameUpdated $h.Game; if ($u -and $u -gt [datetime]$h.D) { $h } } }
+function Test-Retune { foreach ($h in @(Get-Retune | Select-Object -First 1)) { $n = Get-GameLabel $h.Game; Send-Alert 'retune' "$n was updated" 'Your Auto Tune result is from before the update. Test again to see if it still holds.' 'NavTune' 'Open Auto Tune' 7 } }
+$TuneOld = New-Object Windows.Controls.StackPanel; [void]$ui.PageTune.Content.Children.Add($TuneOld)
+function Get-TestedTweaks { @(foreach ($n in @(Read-Own $TuneNoteFile | ForEach-Object { $_ })) { $t = if ($n.Id) { Get-TweakById $n.Id }; if ($t) { [pscustomobject]@{ T = $t; N = $n; V = [double]("$($n.Avg)" -replace '[^\d-]') } } }) | Sort-Object @{ e = { [bool]$_.N.Same } }, @{ e = { $_.V }; Descending = $true } }
+function Show-TuneOld {
+    $TuneOld.Children.Clear(); $all = @(Get-TestedTweaks); $head = { param($t) [void]$TuneOld.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = $t; Style = $Window.FindResource('H2') })) }
+    if ($all) {
+        $b = Read-Backup; $same = @($all | Where-Object { $_.N.Same -and (Test-Tweak $_.T) -and $b.ContainsKey($_.T.Id) } | ForEach-Object T); & $head 'Every tweak you tested'
+        if ($same) { $p = New-Pill 'Turn these off' $false $same { Undo-Same $this.Tag }; $p.Margin = '0'; [void]$TuneOld.Children.Add((New-Card "$($same.Count) tweaks made no clear difference" 'You can keep them: they do no harm. Turning them off leaves Windows closer to how it was.' @() $p)) }
+        $c = New-Card 'Best first' '' @() $null; $box = $c.Child.Children[1]; $box.Children.RemoveAt(1)
+        foreach ($x in $all) { [void]$box.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = "$([HT.Live]::Of($x.T.Title)): $([HT.Live]::Of((Get-TuneNote $x.N)))"; TextWrapping = 'Wrap'; FontSize = 12.5; Margin = '0,6,0,0'; Foreground = $(if ($x.N.Same) { '#9A9AA2' } else { '#D6D6DC' }) })) }; [void]$TuneOld.Children.Add($c)
+    }
+    $h = @(Read-List $TuneHistFile); if (-not $h) { return }; [array]::Reverse($h); & $head 'Earlier runs'; $new = @(Get-Retune | ForEach-Object Game)
+    foreach ($x in ($h | Select-Object -First 10)) {
+        $p = New-Pill 'Test again' $false $x.Game { $script:FpsProc = $this.Tag; if ($script:Tune -and $script:Tune.Phase -ne 'done') { Set-Status 'Auto Tune is running. Finish or stop it first.' $true; return }; Clear-Tune; Start-Tune; Show-Tune }; $p.Margin = '0'
+        [void]$TuneOld.Children.Add((New-Card "$(Get-GameLabel $x.Game): $($x.A) to $($x.B) FPS" "$(([datetime]$x.D).ToString('g')). 1% low $($x.AL) to $($x.BL). $($x.Kept) of $($x.Of) changes kept." @($(if ($x.Game -in $new) { 'Game updated since' })) $p)); if ($x.Game -in $new) { $new = @($new | Where-Object { $_ -ne $x.Game }) }
+    }
+}
+function Undo-Same($Set) {
+    if ((Show-Dialog "Turn off $(@($Set).Count) tweaks?" ((@($Set | Select-Object -First 15 | ForEach-Object { "$([char]0x2022) $([HT.Live]::Of($_.Title))" })) -join "`n") @('Turn off', 'Cancel') 'question') -ne 'Turn off') { return }
+    $l = @($Set); [array]::Reverse($l); $fail = @(foreach ($t in $l) { try { [void](Undo-Tweak $t) } catch { $t.Title } }); Update-AllSwitches; Show-TuneOld
+    if ($fail) { Set-Status "Could not put back: $($fail -join ', ')" $true } else { Set-Status "Turned off: $($l.Count) tweaks. Some need a restart." }
+}
+
+# ---------------------------------------------------------------- stability test
+$script:StabMin = 10
+$StabBox = Add-ToolCard 'PageOc' 'Stability test' 'Loads every core and most of the free memory with sums that have a known answer. One wrong answer means the PC is not stable. Close your games first; the PC gets hot and loud.' ([ordered]@{ 'Start' = { Start-Stab }; 'Stop' = { if ('HT.Stress' -as [type]) { [HT.Stress]::Stop() } } })
+function Get-StabText([bool]$Run) {
+    $m = @($(if ($script:Stab.Temp) { "hottest $([int]$script:Stab.Temp)$Deg" }), $(if ($script:Stab.Clock) { "fastest $('{0:0.00}' -f $script:Stab.Clock) GHz" })) | Where-Object { $_ }; $tail = "$([HT.Stress]::Passes) checks$(if ($m) { ", $($m -join ', ')" })."
+    if ($Run) { "$([int][math]::Max(0, ([HT.Stress]::End - [DateTime]::UtcNow).TotalSeconds)) s left. $([HT.Stress]::Errors) errors in $tail" } elseif ([HT.Stress]::Errors) { "Not stable: $([HT.Stress]::Errors) errors in $tail Lower the last overclock you made, or load the BIOS defaults." } elseif ($script:Stab.Hot) { "Stopped: the processor reached $([int]$script:Stab.Temp)$Deg. Check the cooler before you test again." } elseif ($script:Stab.Early) { "Stopped early. No errors in $tail" } else { "Passed: no errors in $tail That is a good sign, not a guarantee: play for an hour too." }
+}
+function Show-Stab([string]$Text) { $w = New-Object Windows.Controls.WrapPanel -Property @{ Margin = '0,8,0,0' }; foreach ($m in 5, 10, 30) { $b = New-Pill "$m minutes" ($m -eq $script:StabMin) $m { $script:StabMin = $this.Tag; Show-Stab }; $b.Margin = '0,0,6,0'; [void]$w.Children.Add($b) }; Set-ToolText $StabBox $Text; $StabBox.Children.Insert(0, $w) }
+$StabTimer = New-Object Windows.Threading.DispatcherTimer; $StabTimer.Interval = [TimeSpan]::FromSeconds(1)
+$StabTimer.Add_Tick({
+    $s = $script:Stab; $s.Temp = [math]::Max([double]$s.Temp, [double]"0$($Sensors.CpuTemp)"); $s.Clock = [math]::Max([double]$s.Clock, [double]$Sensors.Ghz)
+    if ($Sensors.CpuTemp -ge 100) { $s.Hot = $true; [HT.Stress]::Stop() } elseif ([HT.Stress]::Errors) { [HT.Stress]::Stop() }
+    if ([HT.Stress]::Running) { Set-ToolText $StabBox (Get-StabText $true); return }
+    $this.Stop(); $s.Early = [DateTime]::UtcNow -lt [HT.Stress]::End.AddSeconds(-2); Show-Stab (Get-StabText $false); if (-not $s.Early) { [Media.SystemSounds]::Asterisk.Play() }
+})
+function Start-Stab {
+    if ($script:GameNow -or $script:FpsBusy) { Set-Status 'Close your game first.' $true; return }; Use-Extra; if ([HT.Stress]::Running) { return }
+    $free = (New-Object Microsoft.VisualBasic.Devices.ComputerInfo).AvailablePhysicalMemory / 1MB; $script:Stab = @{ Temp = 0; Clock = 0 }; [HT.Stress]::Start(60 * $script:StabMin, [int][math]::Min(16384, 0.6 * $free), $false); $StabTimer.Start()
+}
+$Window.Add_Closed({ $StabTimer.Stop(); if ('HT.Stress' -as [type]) { [HT.Stress]::Stop() } })
+Show-Stab
+
+# ---------------------------------------------------------------- DLSS version of each game
+$DlssWork = { param($Dirs) ConvertTo-Json @(foreach ($d in $Dirs) { Get-ChildItem -LiteralPath $d.Dir -Recurse -File -Include 'nvngx_dlss.dll', 'nvngx_dlssg.dll' -ErrorAction SilentlyContinue | Sort-Object Name -Unique | ForEach-Object { [pscustomobject]@{ G = $d.Name; K = $(if ($_.Name -eq 'nvngx_dlssg.dll') { 'frame generation' } else { 'DLSS' }); V = "$($_.VersionInfo.FileVersion)" -replace ',\s*', '.' } } }) -Compress }
+$DlssBox = Add-ToolCard 'PageGpu' 'DLSS in your games' 'Shows which DLSS version each game comes with. It only reads the files.' ([ordered]@{ 'Look' = {
+        $l = @($script:LibGames | Where-Object { $_.Dir -and (Test-Path -LiteralPath $_.Dir) } | ForEach-Object { @{ Name = $_.Name; Dir = $_.Dir } }); Set-ToolText $DlssBox 'Looking through your games...'; Invoke-Bg $DlssWork (, $l) { param($out) Show-Dlss $out } } })
+function Show-Dlss([string]$Out) { $r = @(try { ($Out | ConvertFrom-Json) | ForEach-Object { $_ } } catch { }) | Where-Object { $_ }; Set-ToolText $DlssBox $(if ($r) { $r | Group-Object G | Sort-Object Name | ForEach-Object { "$($_.Name): $(@($_.Group | ForEach-Object { "$([HT.Live]::Of($_.K)) $($_.V)" }) -join ', ')" } } else { 'No DLSS found in the games of your Game Hub.' }) }
+
+# ---------------------------------------------------------------- speaker test: a tone from each speaker in turn
+function New-SpeakerWav([int]$Ch) {
+    $rate = 44100; $n = [int]($rate * 0.6); $gap = [int]($rate * 0.25); $size = ($n + $gap) * $Ch * $Ch * 2; $ms = New-Object IO.MemoryStream; $w = New-Object IO.BinaryWriter $ms; $txt = { param($s) $w.Write([Text.Encoding]::ASCII.GetBytes($s)) }
+    & $txt 'RIFF'; $w.Write([int](60 + $size)); & $txt 'WAVEfmt '; $w.Write(40); $w.Write([uint16]0xFFFE); $w.Write([uint16]$Ch); $w.Write($rate); $w.Write([int]($rate * $Ch * 2)); $w.Write([uint16]($Ch * 2)); $w.Write([uint16]16); $w.Write([uint16]22); $w.Write([uint16]16)
+    $w.Write([int]$(switch ($Ch) { 6 { 0x3F } 8 { 0x63F } default { 3 } })); $w.Write(([guid]'00000001-0000-0010-8000-00aa00389b71').ToByteArray()); & $txt 'data'; $w.Write([int]$size)
+    $tone = New-Object 'int16[]' $n; for ($i = 0; $i -lt $n; $i++) { $tone[$i] = [int16](7000 * [math]::Sin(2 * [math]::PI * 440 * $i / $rate) * [math]::Min(1, [math]::Min($i, $n - $i) / 800)) }
+    for ($c = 0; $c -lt $Ch; $c++) { $buf = New-Object 'int16[]' (($n + $gap) * $Ch); for ($i = 0; $i -lt $n; $i++) { $buf[$i * $Ch + $c] = $tone[$i] }; $b = New-Object byte[] ($buf.Length * 2); [Buffer]::BlockCopy($buf, 0, $b, 0, $b.Length); $w.Write($b) }
+    $w.Flush(); $ms.Position = 0; $ms
+}
+function Get-SpeakerCount { try { if ([HT.MicTest]::DefaultId(0) -match '\{[0-9a-fA-F-]{36}\}$') { $b = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render\$($Matches[0])\Properties" -ErrorAction Stop).'{f19f064d-082c-4e27-bc73-6882a1bb8e4c},0'; $n = [BitConverter]::ToUInt16($b, 10); if ($n -in 6, 8) { return $n } } } catch { }; 2 }
+$SpkBox = Add-ToolCard 'PageAudio' 'Speaker test' 'Plays a tone from each speaker in turn. Turn the volume down first.' ([ordered]@{ 'Play' = {
+        $n = Get-SpeakerCount; $names = @(@('left', 'right', 'center', 'subwoofer', 'back left', 'back right', 'side left', 'side right')[0..($n - 1)] | ForEach-Object { [HT.Live]::Of($_) })
+        try { $script:Spk = New-Object Media.SoundPlayer (New-SpeakerWav $n); $script:Spk.Play(); Set-ToolText $SpkBox "$([HT.Live]::Of('You should hear, in this order')): $($names -join ', ')." } catch { Set-Status "Failed: $($_.Exception.Message)" $true } } })
+
+# ---------------------------------------------------------------- window places
+$PlaceBox = Add-ToolCard 'PageToolbox' 'Window places' 'Remembers where the windows of your open programs are, and puts them back later. Good after a game or a second screen moved them.' ([ordered]@{ 'Save places' = { Save-Places }; 'Put back' = { Restore-Places } })
+function Get-Places { Use-Extra; foreach ($w in [HT.Places]::All()) { if ([int]$w[1] -eq $PID) { continue }; $n = try { [Diagnostics.Process]::GetProcessById([int]$w[1]).ProcessName } catch { }; if ($n -and $n -notin 'explorer', 'TextInputHost', 'SystemSettings', 'ApplicationFrameHost' -or ($n -eq 'explorer' -and $w[2] -ne 'Program Manager')) { [pscustomobject]@{ H = [long]$w[0]; N = $n; T = $w[2]; S = [int]$w[3]; R = @([int]$w[4], [int]$w[5], [int]$w[6], [int]$w[7]) } } } }
+function Save-Places { $l = @(Get-Places | Select-Object N, T, S, R); Save-List 'window-places.json' $l; Set-Status "Saved the places of $($l.Count) windows." }
+function Join-Places($Saved, $Now) {   # same program and title first, then any window of the program
+    $left = New-Object Collections.ArrayList; foreach ($x in $Now) { [void]$left.Add($x) }
+    foreach ($exact in $true, $false) { foreach ($s in $Saved) { if ($s.Done) { continue }; $m = @($left | Where-Object { $_.N -eq $s.N -and (-not $exact -or $_.T -eq $s.T) })[0]; if ($m) { $left.Remove($m); $s | Add-Member Done $true -Force; [pscustomobject]@{ H = $m.H; S = $s.S; R = $s.R } } } }
+}
+function Restore-Places { $s = @(Read-List 'window-places.json'); if (-not $s) { Set-Status 'Save the places first.' $true; return }; $n = 0; foreach ($p in @(Join-Places $s @(Get-Places))) { if ([HT.Places]::Put($p.H, $p.S, $p.R[0], $p.R[1], $p.R[2], $p.R[3])) { $n++ } }; Set-Status "Put back $n windows." }
+
+# ---------------------------------------------------------------- restore points of Windows
+$PointWork = { try { ConvertTo-Json @(Get-CimInstance -Namespace root/default -ClassName SystemRestore -ErrorAction Stop | Sort-Object SequenceNumber -Descending | ForEach-Object { [pscustomobject]@{ N = "$($_.Description)"; D = "$($_.CreationTime)".Substring(0, 14) } }) -Compress } catch { "ERROR: $($_.Exception.Message)" } }
+$PointBox = Add-ToolCard 'PageSettings' 'Windows restore points' 'Every restore point on this PC, also those of other programs.' ([ordered]@{ 'Show' = { Set-ToolText $PointBox 'Reading...'; Invoke-Bg $PointWork $null { param($out) Show-Points $out } }; 'Open System Restore' = { Start-Process "$env:windir\System32\rstrui.exe" } })
+function Show-Points([string]$Out) {
+    if ($Out -like 'ERROR:*') { Set-ToolText $PointBox "Failed: $($Out.Substring(6).Trim())"; return }
+    $r = @(try { ($Out | ConvertFrom-Json) | ForEach-Object { $_ } } catch { }) | Where-Object { $_ }
+    Set-ToolText $PointBox $(if ($r) { $r | Select-Object -First 15 | ForEach-Object { "$([datetime]::SpecifyKind([datetime]::ParseExact($_.D, 'yyyyMMddHHmmss', [Globalization.CultureInfo]::InvariantCulture), 'Utc').ToLocalTime().ToString('g')): $($_.N)" } } else { 'No restore points found. System protection may be off.' })
+}
+
+# ---------------------------------------------------------------- clips: a smaller copy for Discord, or only the end. The clip itself is never changed
+function Get-ClipPlan([double]$Sec, [string]$Kind) {   # @{ From; Len; Kbps }; Discord takes 10 MB for free, so the copy aims at 9
+    if ($Kind -eq 'end') { return @{ From = [math]::Max(0, $Sec - 30); Len = [math]::Min(30, $Sec) } }
+    $k = [int][math]::Floor(9 * 8 * 1024 / [math]::Max(1, $Sec)) - 96; if ($k -lt 250) { return }; @{ From = 0; Len = $Sec; Kbps = [math]::Min(8000, $k); High = $(if ($k -ge 2500) { 1080 } elseif ($k -ge 1000) { 720 } else { 480 }) }
+}
+$ClipWork = {
+    param($o)
+    $run = { param($a) $i = New-Object Diagnostics.ProcessStartInfo $o.Exe, $a; $i.UseShellExecute = $false; $i.CreateNoWindow = $true; $i.RedirectStandardError = $true; $p = [Diagnostics.Process]::Start($i); $t = $p.StandardError.ReadToEnd(); $p.WaitForExit(); $script:code = $p.ExitCode; $p.Dispose(); $t }
+    try {
+        $t = & $run "-hide_banner -i `"$($o.In)`""; if ($t -notmatch 'Duration: (\d+):(\d+):(\d+\.?\d*)') { return 'ERROR: This clip cannot be read.' }
+        $inv = [Globalization.CultureInfo]::InvariantCulture; $sec = 3600 * [int]$Matches[1] + 60 * [int]$Matches[2] + [double]::Parse($Matches[3], $inv); $p = & ([scriptblock]::Create($o.Plan)) $sec $o.Kind; if (-not $p) { return 'ERROR: This clip is too long for 10 MB. Cut it first.' }
+        $base = Join-Path (Split-Path $o.In) ([IO.Path]::GetFileNameWithoutExtension($o.In) + $(if ($o.Kind -eq 'end') { ' - last 30 s' } else { ' - Discord' })); $out = "$base.mp4"; $n = 2; while (Test-Path -LiteralPath $out) { $out = "$base ($n).mp4"; $n++ }
+        $how = if ($o.Kind -eq 'end') { '-c copy' } else { "-vf `"scale=-2:'min($($p.High),ih)'`" -c:v libx264 -preset veryfast -b:v $($p.Kbps)k -maxrate $($p.Kbps)k -bufsize $(2 * $p.Kbps)k -pix_fmt yuv420p -c:a aac -b:a 96k -movflags +faststart" }
+        $t = & $run "-hide_banner -nostdin -n -ss $($p.From.ToString('0.###', $inv)) -i `"$($o.In)`" -t $($p.Len.ToString('0.###', $inv)) $how `"$out`""
+        if ($script:code -ne 0 -or -not (Test-Path -LiteralPath $out)) { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue; return "ERROR: $(@($t -split "`n" | Where-Object { $_.Trim() })[-1])" }
+        $out
+    } catch { "ERROR: $($_.Exception.Message)" }
+}
+function Start-ClipJob([string]$File, [string]$Kind) {
+    $exe = Join-Path $MediaDir 'ffmpeg.exe'; if (-not (Test-Path -LiteralPath $exe)) { Set-Status 'This needs the video tools. Get them once on Tools & Downloads, under Link to MP3 / MP4.' $true; Open-Page 'NavTools'; return }
+    if ($script:ClipJob) { Set-Status 'Another clip is still being made.' $true; return }; $script:ClipJob = $true; Set-Status 'Making a copy of the clip...'
+    Invoke-Bg $ClipWork @{ Exe = $exe; In = $File; Kind = $Kind; Plan = "${function:Get-ClipPlan}" } { param($out) $script:ClipJob = $false; if ($out -like 'ERROR:*') { Set-Status $out.Substring(6).Trim() $true } else { Set-Status "Saved: $([IO.Path]::GetFileName($out)) ($(Format-Size (Get-Item -LiteralPath $out).Length))"; Start-CapScan } }
+}
+
+# ---------------------------------------------------------------- use the app with a controller
+$script:PadWas = 0; $script:PadAt = 0
+$PadNavBox = Add-ToolCard 'PagePad' 'Use Hype Tweaks with a controller' 'D-pad moves, A presses, LB and RB change the page. Only while this window is in front and no game runs. Not on this page, so you can test your buttons.' ([ordered]@{ 'Turn on or off' = { Set-AppSetting 'PadNav' (-not $AppSettings.PadNav); Show-PadNav } })
+function Show-PadNav { Set-ToolText $PadNavBox $(if ($AppSettings.PadNav) { 'On' } else { 'Off' }); if ($AppSettings.PadNav -and -not $SelfTest) { $PadNavTimer.Start() } else { $PadNavTimer.Stop() } }
+function Step-PadNav([int]$Btn) {   # what a button does
+    $dir = switch ($Btn) { 1 { 'Up' } 2 { 'Down' } 4 { 'Left' } 8 { 'Right' } }
+    if ($dir) { $f = [Windows.Input.Keyboard]::FocusedElement; if ($f -isnot [Windows.UIElement]) { $f = $Window }; if (-not $f.MoveFocus((New-Object Windows.Input.TraversalRequest $dir)) -and $dir -in 'Up', 'Down') { [void]$f.MoveFocus((New-Object Windows.Input.TraversalRequest $(if ($dir -eq 'Down') { 'Next' } else { 'Previous' }))) } }
+    elseif ($Btn -eq 0x1000) { $f = [Windows.Input.Keyboard]::FocusedElement; if ($f -is [Windows.Controls.Primitives.ButtonBase] -and $f.IsEnabled) { [void][Windows.Controls.Primitives.ButtonBase].GetMethod('OnClick', [Reflection.BindingFlags]'NonPublic, Instance').Invoke($f, $null) } }
+    elseif ($Btn -eq 0x100) { Step-Page -1 } elseif ($Btn -eq 0x200) { Step-Page 1 }
+}
+$PadNavTimer = New-Object Windows.Threading.DispatcherTimer; $PadNavTimer.Interval = [TimeSpan]::FromMilliseconds(90)
+$PadNavTimer.Add_Tick({
+    if ([HT.Native]::ForegroundPid() -ne $PID -or $script:GameNow -or $ui.PagePad.IsVisible) { $script:PadWas = -1; return }
+    if ($script:PadGone -and (Get-Date) -lt $script:PadGone) { return }; $p = New-Object HT.Native+Pad; if ([HT.Native]::FirstPad([ref]$p) -lt 0) { $script:PadGone = (Get-Date).AddSeconds(4); return }   # asking for a missing controller is slow
+    $b = [int]$p.Buttons -band 0x130F; $script:PadAt = if ($b -eq $script:PadWas) { $script:PadAt + 1 } else { 0 }; $first = $script:PadWas -ge 0 -and $script:PadAt -eq 0; $script:PadWas = $b
+    if ($b -and ($first -or ($b -le 8 -and $script:PadAt -gt 4))) { foreach ($x in 1, 2, 4, 8, 0x100, 0x200, 0x1000) { if ($b -band $x) { Step-PadNav $x; break } } }   # a held D-pad repeats
+})
+$Window.Add_Closed({ $PadNavTimer.Stop() }); Show-PadNav
 
 # ---------------------------------------------------------------- self-test (no admin needed): .\Hype Tweaks.ps1 -SelfTest
 if ($SelfTest) {
@@ -25014,7 +25711,7 @@ if ($SelfTest) {
             function Get-ModeHz { }; Start-GameSet $s; if ($s.Undo.Mode -or $s.Bad -notmatch 'does not list') { throw 'unlisted resolution' }; Undo-GameSet $s.Undo; function Get-ModeHz { 144, 120, 60 }
             function Set-ScreenNow([string]$M) { $pc.Mode = $M -replace '@60/', '@59/'; 0 }; Set-GameOpt 'GameHz' $g.Name '60'; $pc.Dev = 'd'; Start-GameSet $s; $pc.Dev = 'headset'; Undo-GameSet $s.Undo   # 60 Hz that Windows calls 59, and another default device at the end
             if ($pc.Mode -ne '1920x1080@144/0' -or $pc.Vol -ne 50) { throw "game end on a 59 Hz screen or another sound device: $($pc.Mode) $($pc.Vol)" }; $GameExes.Remove('ht-selftest.exe')
-            Show-GamePanel $g; if ($ui.PageGame.Visibility -ne 'Visible' -or $ui.PageLib.Visibility -eq 'Visible' -or $ui.GameRows.Children.Count -ne 9 -or $ui.GameAlways.Children.Count -ne 1) { throw "game panel: $($ui.GameRows.Children.Count)" }
+            Show-GamePanel $g; if ($ui.PageGame.Visibility -ne 'Visible' -or $ui.PageLib.Visibility -eq 'Visible' -or $ui.GameRows.Children.Count -ne 9 + [bool](Get-CoreSets).Count -or $ui.GameAlways.Children.Count -ne 1) { throw "game panel: $($ui.GameRows.Children.Count)" }
             $g2 = [pscustomobject]@{ Name = 'Other'; Exe = $null }; Copy-GameSetup $g $g2; if ((Get-GameOpt 'GameColor' 'Other') -ne '50,4,4,125,5' -or (Get-StretchFor 'Other')[0] -ne 1440) { throw 'copy game settings' }; Copy-GameSetup $null $g2; if ((Test-GameSetup $g2) -or -not (Test-GameSetup $g)) { throw 'reset game settings' }
             $ui.NavDash.IsChecked = $true; if ($ui.PageGame.Visibility -eq 'Visible') { throw 'game panel stays open' }
         } finally {
@@ -26128,6 +26825,85 @@ exit 87
     }
     'auto tune tests: ok'
     # END TEST tune
+    # TEST check
+    & {
+        $td = Join-Path $env:TEMP "ht-check-$PID"; [void][IO.Directory]::CreateDirectory($td); $DataDir = $td; $TuneNoteFile = "$td\notes.json"; $say = New-Object Collections.ArrayList; $old = @{}; foreach ($k in 'Tourney', 'CrossOn', 'Hotkeys', 'Discord', 'PadNav', 'GameCores') { $old[$k] = $AppSettings[$k] }
+        try {
+            # facts to rows: every problem is seen, a clean PC has none, a fact that could not be read says nothing
+            & { $IsLaptop = $false; $GpuName = 'NVIDIA GeForce RTX 5070'
+                $bad = '{"Mem":1,"Cards":[{"N":"NVIDIA GeForce RTX 5070","On":false},{"N":"AMD Radeon(TM) Graphics","On":true}],"Pcie":"8, 16","Bios":"2019-01-02","Cable":100,"Router":{"Ms":12.4,"Lost":3},"Nat":["1.2.3.4:5","1.2.3.4:6"],"BtMic":true,"Remote":["AnyDesk"],"Rdp":true,"Odd":["x (C:\\t\\x.exe)"],"TestSign":true,"Secure":false,"Tpm":false,"Left":[{"N":"Old Game","P":"C:\\g","S":2000000000}],"Old":[{"N":"Big Game","S":90000000000,"D":200}],"Links":[{"P":"C:\\a\\Game.lnk","T":"C:\\no.exe"}]}' | ConvertFrom-Json
+                $sp = 0..10 | ForEach-Object { [pscustomobject]@{ D = (Get-Date).AddDays($_ - 10).ToString('yyyy-MM-dd'); F = 100GB - $_ * 2GB } }
+                $r = @(Get-CheckRows $bad $sp); $w = (@($r | Where-Object S -eq 'warn' | ForEach-Object K) | Sort-Object) -join ','; if ($w -ne 'btmic,cable,cheat,igpu,mem,nat,odd,pcie,remote,router,space,testsign') { throw "check rows: $w" }
+                if ((@($r | Where-Object S -eq 'info' | ForEach-Object K) | Sort-Object) -join ',' -ne 'bios,left,links,obs,old') { throw 'check infos' }; foreach ($x in $r) { [void]$say.Add($x.T); [void]$say.Add($x.D) }
+                $good = '{"Mem":2,"Cards":[{"N":"NVIDIA GeForce RTX 5070","On":true},{"N":"AMD Radeon(TM) Graphics","On":false}],"Pcie":"16, 16","Cable":2500,"Router":{"Ms":0.4,"Lost":0},"Nat":["1.2.3.4:5","1.2.3.4:5"],"Secure":true,"Tpm":true,"Remote":[],"Odd":[],"Links":[],"Left":[],"Old":[]}' | ConvertFrom-Json
+                $r = @(Get-CheckRows $good @()); if (@($r | Where-Object S -eq 'warn').Count) { throw "check: false alarm $(@($r | Where-Object S -eq 'warn')[0].T)" }; foreach ($x in $r) { [void]$say.Add($x.T); [void]$say.Add($x.D) }
+                $r = @(Get-CheckRows ('{}' | ConvertFrom-Json) @()); if (@($r | Where-Object { $_.S -eq 'warn' -or $_.K -in 'cable', 'nat', 'router', 'pcie', 'cheat', 'mem', 'remote', 'odd', 'links' }).Count) { throw 'check: unknown facts gave a row' }
+                $script:CheckRows = @(Get-CheckRows $bad $sp); Show-CheckRows; if ($ui.CheckList.Children.Count -ne 17 -or $ui.TxtCheck.Text -notmatch '^12 things') { throw "check page: $($ui.CheckList.Children.Count) $($ui.TxtCheck.Text)" }; [void]$say.Add($ui.TxtCheck.Text) }
+            foreach ($k in $CheckGo.Keys) { if (-not $Pages[$CheckGo[$k][1]]) { throw "check: no page $($CheckGo[$k][1])" }; [void]$say.Add($CheckGo[$k][0]) }
+            if (Get-DriveForecast @(0..10 | ForEach-Object { [pscustomobject]@{ D = (Get-Date).AddDays($_ - 10).ToString('yyyy-MM-dd'); F = 100GB + $_ } })) { throw 'forecast on a drive that is not filling' }
+            # a STUN answer: 203.0.113.7:50000 behind the cookie
+            $b = [byte[]](1, 1, 0, 12, 0x21, 0x12, 0xA4, 0x42) + (New-Object byte[] 12) + [byte[]](0, 0x20, 0, 8, 0, 1, (0xC3 -bxor 0x21), (0x50 -bxor 0x12), (203 -bxor 0x21), (0 -bxor 0x12), (113 -bxor 0xA4), (7 -bxor 0x42)); $a = & $StunRead $b; if ($a -ne '203.0.113.7:50000') { throw "stun: $a" }; if (& $StunRead ([byte[]](1, 2, 3))) { throw 'stun: junk' }
+            foreach ($x in @('"C:\Program Files\Steam\steam.exe" -silent', 'C:\Program Files\Steam\steam.exe', 'Valid', $false), @('powershell -w hidden -enc AAAA', '', '', $true), @('C:\Users\a\AppData\Local\Discord\Update.exe', 'C:\Users\a\AppData\Local\Discord\Update.exe', 'Valid', $false), @('C:\Users\a\AppData\Roaming\x\x.exe', 'C:\Users\a\AppData\Roaming\x\x.exe', 'NotSigned', $true), @('C:\Users\a\Downloads\y.exe', 'C:\Users\a\Downloads\y.exe', 'Valid', $true)) { if ([bool](& $OddStart $x[0] $x[1] $x[2]) -ne $x[3]) { throw "odd start: $($x[0])" } }
+            # the folder part of the check, in a made-up Steam library: finds the leftover, the old game and the dead shortcut, nothing else
+            $sa = "$td\steamapps"; foreach ($d in 'Kept', 'Gone', 'Tiny') { [void][IO.Directory]::CreateDirectory("$sa\common\$d") }; foreach ($d in 'Kept', 'Gone') { $fs = [IO.File]::Create("$sa\common\$d\a.bin"); $fs.SetLength(60MB); $fs.Close() }
+            Set-Content "$sa\appmanifest_5.acf" "`"AppState`"`n{`n`t`"name`"`t`t`"Kept Game`"`n`t`"installdir`"`t`t`"Kept`"`n`t`"LastUpdated`"`t`t`"1700000000`"`n`t`"LastPlayed`"`t`t`"1600000000`"`n`t`"SizeOnDisk`"`t`t`"123`"`n}"
+            $sh = New-Object -ComObject WScript.Shell; [void][IO.Directory]::CreateDirectory("$td\links"); foreach ($x in @('dead', "$td\nope.exe"), @('live', "$env:windir\notepad.exe")) { $l = $sh.CreateShortcut("$td\links\$($x[0]).lnk"); $l.TargetPath = $x[1]; $l.Save() }
+            $f = & $PcFactsWork @{ Smi = $null; Stun = 'param($r)'; Odd = "$OddStart"; Mic = ''; Steam = @($sa); LinkDirs = @("$td\links") } | ConvertFrom-Json
+            if (@($f.Left).Count -ne 1 -or $f.Left[0].N -ne 'Gone' -or @($f.Old).Count -ne 1 -or $f.Old[0].N -ne 'Kept Game' -or @($f.Links).Count -ne 1 -or $f.Links[0].P -notmatch 'dead') { throw "check folders: $(ConvertTo-Json @($f.Left, $f.Old, $f.Links) -Compress -Depth 4)" }
+            if ($f.PSObject.Properties['BtMic'] -or $f.PSObject.Properties['Pcie'] -or @($f.Nat).Count -gt 0 -and $f.Nat[0] -is [pscustomobject]) { throw 'check: a fact that was not read is in the answer' }
+            & { $script:LibGames = @([pscustomobject]@{ Name = 'Kept Game'; Dir = "$sa\common\Kept"; Launch = 'steam://rungameid/5'; Exe = "$sa\common\Kept\kept.exe" })
+                if ((Get-SteamDirs) -ne $sa -or (Get-GameUpdated 'kept') -ne [DateTimeOffset]::FromUnixTimeSeconds(1700000000).LocalDateTime) { throw 'steam folders' }
+                Save-List $TuneHistFile @([pscustomobject]@{ D = '2023-01-01T00:00:00'; Game = 'kept'; A = 100; AL = 60; B = 110; BL = 70; Kept = 2; Of = 3 }); if (@(Get-Retune).Count -ne 1) { throw 'retune: update not seen' }
+                Save-List $TuneNoteFile.Substring($td.Length + 1) @([pscustomobject]@{ Id = $Tweaks[0].Id; Game = 'kept'; With = 0; Same = $true; Avg = '+0%'; Low = '+1%' }, [pscustomobject]@{ Id = $Tweaks[1].Id; Game = 'kept'; With = 0; Same = $false; Avg = '+4%'; Low = '+9%' }); $t = @(Get-TestedTweaks); if ($t[0].T.Id -ne $Tweaks[1].Id -or $t.Count -ne 2) { throw 'tested tweaks: order' }
+                Show-TuneOld; if ($TuneOld.Children.Count -lt 4) { throw "tune history: $($TuneOld.Children.Count)" }; Save-List $TuneHistFile @([pscustomobject]@{ D = (Get-Date).ToString('s'); Game = 'kept'; A = 100; AL = 60; B = 110; BL = 70; Kept = 2; Of = 3 }); if (@(Get-Retune).Count) { throw 'retune: no update since' }
+                Add-TuneHist ([pscustomobject]@{ Game = 'g'; Base = @{ Avg = 1; Low1 = 1 }; Ref = @{ Avg = 2; Low1 = 2 }; Log = @([pscustomobject]@{ Kept = $true }) }); if (@(Read-List $TuneHistFile).Count -ne 2) { throw 'tune history: add' } }
+            # tournament mode turns off what was on, and only that comes back
+            & { function Switch-Overlay { $script:ckOv++ }; function Switch-Cross { Set-AppSetting 'CrossOn' (-not $AppSettings.CrossOn) }; function Set-Hotkeys { }; function Update-Discord { }; function Set-Status { }
+                $AppSettings.Tourney = $null; $AppSettings.CrossOn = $true; $AppSettings.Hotkeys = $true; $AppSettings.Discord = $false; Set-Tourney $true; if ($AppSettings.CrossOn -or $AppSettings.Hotkeys -or -not $ui.SwTourney.IsChecked) { throw 'tournament: on' }
+                Set-Tourney $true; Set-Tourney $false; if (-not $AppSettings.CrossOn -or -not $AppSettings.Hotkeys -or $AppSettings.Discord -or $AppSettings.Tourney) { throw 'tournament: back' } }
+            # programs: time by day, and one that keeps growing
+            $script:UseLast = @{}; $script:Grow = @{}; $script:UseDays = $null; for ($i = 0; $i -lt 8; $i++) { Add-UseSample @([pscustomobject]@{ Id = 5; Name = 'leaky'; Cpu = 100 + 60 * $i; Mb = 500 + 100 * $i }, [pscustomobject]@{ Id = 6; Name = 'calm'; Cpu = 9; Mb = 900 - $i }) '2026-01-05' }
+            $g = @(Get-Growing); $u = @(Get-TopUse); if ($g.Count -ne 1 -or $g[0].Name -ne 'leaky' -or $u.Count -ne 1 -or $u[0].Value -ne 420) { throw "use: $($g.Count) $($u.Count) $($u[0].Value)" }; Show-Usage; [void]$say.Add($ui.TxtTopUse.Text); [void]$say.Add($ui.TxtGrow.Text)
+            $h = @{}; foreach ($x in @(8, 20), @(12, 30), @(18, 44), @(21, 60)) { $h["2026-01-05 $('{0:00}' -f $x[0])"] = @((200.0 * $x[1]), 200) }; $t = Get-PingTimes $h; if ($t.Best.H -ne 8 -or $t.Worst.H -ne 21 -or $t.Worst.Ms -ne 60) { throw 'ping hours' }; $h.Remove('2026-01-05 08'); if (Get-PingTimes $h) { throw 'ping hours: too few' }
+            $script:PingHours = $null; Add-PingHour (Get-Date) 10; Add-PingHour (Get-Date) 30; if (@($script:PingHours.Values)[0][0] -ne 40) { throw 'ping hour sum' }; $script:PingHours = $null
+            # cores: on a process of our own
+            $c = Get-CoreSets; if ($c.Count) { $p = Start-Process "$env:windir\System32\ping.exe" '-n 20 127.0.0.1' -WindowStyle Hidden -PassThru
+                try { $all = [long]$p.ProcessorAffinity; $k = @($c.Keys)[0]; Set-GameOpt 'GameCores' 'Core Game' $k; $S = @{ Name = 'Core Game' }; Set-GameCores $S $p.Id; $p.Refresh(); if ([long]$p.ProcessorAffinity -ne ($c[$k].Mask -band $all) -or $c[$k].Mask -eq $all) { throw "cores: $($p.ProcessorAffinity)" } } finally { $p.Kill(); Set-GameOpt 'GameCores' 'Core Game' '' } }
+            # alerts only when it lasts
+            & { $script:ckA = @(); function Send-Alert($K, $T, $X) { $script:ckA += $K; [void]$say.Add($T); [void]$say.Add($X) }; $VramTotal = 100; $Sensors = @{ Vram = 99; CpuTemp = 95; CpuLimit = 60 }; $S = @{ Name = 'G' }; 1..9 | ForEach-Object { Test-PlayAlerts $S }; if ($script:ckA) { throw 'alert too early' }; 1..5 | ForEach-Object { Test-PlayAlerts $S }; if (($script:ckA -join ',') -ne 'vram,heat') { throw "play alerts: $($script:ckA)" } }
+            $l = 1..4 | ForEach-Object { [pscustomobject]@{ G = 'G'; S = "2026-01-0$($_)T10:00:00"; Fps = 100; Min = 20 } }; $x = Get-DropCause $l 'G' ([datetime]'2026-01-02T20:00:00'); if (-not $x -or (Get-DropCause $l 'G' ([datetime]'2026-01-01')) -or (Get-DropCause $l 'G' $null)) { throw 'driver hint' }; [void]$say.Add("Your last 2 sessions ran at 90 FPS, before that it was usually 140. A driver, a Windows update, a game update or other graphics settings can do that.$x")
+            # stutters: read from a PresentMon file in local time, and matched with the busy program
+            $at = [datetime]'2026-01-05T10:00:00'; $rows = @('Application,CPUStartDateTime,MsBetweenPresents'); $t = $at; for ($i = 0; $i -lt 1000; $i++) { $ms = if ($i -in 200, 500, 800) { 80 } else { 10 }; $t = $t.AddMilliseconds($ms); $rows += "g.exe,$($t.ToString('yyyy-M-d H:mm:ss.fffffff'))00,$ms" }
+            Set-Content "$td\s.csv" $rows; [IO.File]::SetLastWriteTimeUtc("$td\s.csv", $t.AddHours(5).AddSeconds(2)); $st = @(& $StutterTimes "$td\s.csv"); if ($st.Count -ne 3 -or [math]::Abs(($st[0] - $at.AddHours(5).AddMilliseconds(2080)).TotalMilliseconds) -gt 11) { throw "stutter times: $($st.Count) $($st[0].ToString('o'))" }
+            $log = 0..24 | ForEach-Object { $w = $at.AddHours(5).AddMilliseconds(400 * $_); $n = [bool]($st | Where-Object { [math]::Abs(($_ - $w).TotalSeconds) -lt 0.3 }); @{ T = $w; Use = @{ scanner = $(if ($n) { 350 } else { 5 }); steady = 300; g = 900 } } }
+            $b = & $BusyWork $st $log '^g$'; if ($b.N -ne 'scanner' -or $b.X -ne 3 -or $b.Of -ne 3) { throw "busy: $($b.N) $($b.X)" }; if (& $BusyWork $st @($log | ForEach-Object { @{ T = $_.T; Use = @{ steady = 300 } } }) '^g$') { throw 'busy: blamed a steady program' }
+            $fake = 'param($o) Copy-Item "' + "$td\s.csv" + '" $o.Csv; Start-Sleep -Milliseconds 900; "OK"'; $o = & $FrameRunsWork @{ Test = $fake; Stats = "${function:Get-FrameStats}"; Csv = "$td\r"; N = 2; Wait = 0; Proc = 'g.exe'; Watch = "$WatchWork"; Times = "$StutterTimes"; Judge = "$BusyWork" }; $l = @($o | ConvertFrom-Json | ForEach-Object { $_ }); if ($l.Count -ne 2 -or $l[0].Stutters -ne 3) { throw "watched runs: $o" }
+            Export-FpsRuns "$td\x.csv" @([pscustomobject]@{ Date = 'd'; Game = 'cs2'; Sec = 30; Avg = 100.5; Low1 = 60; Low01 = 40; Frames = 9; Stutters = 1; N = 3; Spread = 2 }); $x = @(Import-Csv "$td\x.csv"); if ($x[0].Game -ne 'Counter-Strike 2' -or -not $x[0].Avg) { throw 'fps csv' }
+            # FPS goal
+            $q = Get-GoalQuality $FpsGames[0] 1e6 1e6 1080 $false 30; if ($q -ne 'Ultra' -or (Get-GoalQuality $FpsGames[0] 0.01 0.01 2160 $false 360)) { throw "goal: $q" }; Show-Fps; if ($GoalBox.Children.Count -lt 2 -or $GoalBox.Children[0].Children.Count -ne 6) { throw 'goal card' }
+            # the stability test: passes on a good PC, and sees a wrong answer
+            Use-Extra; [HT.Stress]::Start(2, 128, $false); $w = [Diagnostics.Stopwatch]::StartNew(); while ([HT.Stress]::Running -and $w.Elapsed.TotalSeconds -lt 40) { Start-Sleep -Milliseconds 100 }; if ([HT.Stress]::Errors -or -not [HT.Stress]::Passes -or [HT.Stress]::Running) { throw "stability: $([HT.Stress]::Errors) errors" }
+            $script:Stab = @{ Temp = 71; Clock = 4.7 }; [void]$say.Add((Get-StabText $true)); [void]$say.Add((Get-StabText $false)); $script:Stab.Early = $true; [void]$say.Add((Get-StabText $false)); $script:Stab.Hot = $true; [void]$say.Add((Get-StabText $false))
+            [HT.Stress]::Start(2, 0, $true); $w.Restart(); while ([HT.Stress]::Running -and $w.Elapsed.TotalSeconds -lt 40) { Start-Sleep -Milliseconds 100 }; if (-not [HT.Stress]::Errors) { throw 'stability: a wrong answer was not seen' }; [void]$say.Add((Get-StabText $false))
+            # speaker file, window places, clip plan, DLSS list, restore points
+            foreach ($n in 2, 6, 8) { $m = New-SpeakerWav $n; $b = $m.ToArray(); if ([BitConverter]::ToInt32($b, 4) -ne $b.Length - 8 -or [BitConverter]::ToInt32($b, 64) -ne $b.Length - 68 -or $b[22] -ne $n) { throw "speaker file $n" }; (New-Object Media.SoundPlayer $m).Load() }
+            $j = @(Join-Places @([pscustomobject]@{ N = 'a'; T = 'one'; S = 1; R = 1, 2, 3, 4 }, [pscustomobject]@{ N = 'a'; T = 'two'; S = 3; R = 5, 6, 7, 8 }) @([pscustomobject]@{ N = 'a'; T = 'two'; H = 22 }, [pscustomobject]@{ N = 'a'; T = 'changed'; H = 11 }, [pscustomobject]@{ N = 'b'; T = 'one'; H = 33 })); if ($j.Count -ne 2 -or @($j | Where-Object H -eq 22)[0].S -ne 3 -or @($j | Where-Object H -eq 11)[0].R[0] -ne 1) { throw 'window places' }; [void]@(Get-Places)
+            $p = Get-ClipPlan 60 'small'; if ($p.High -ne 1080 -and $p.Kbps -ne 1132 -or ($p.Kbps + 96) * 60 / 8192 -gt 9.01 -or (Get-ClipPlan 900 'small') -or (Get-ClipPlan 100 'end').From -ne 70 -or (Get-ClipPlan 10 'end').From -ne 0) { throw "clip plan: $($p.Kbps)" }
+            Show-Dlss '[{"G":"A","K":"DLSS","V":"3.7.0.0"},{"G":"A","K":"frame generation","V":"3.7.0.0"}]'; if ($DlssBox.Children.Count -ne 1 -or $DlssBox.Children[0].Text -notmatch 'A: DLSS 3.7.0.0, ') { throw 'dlss list' }; [void](& $DlssWork @(@{ Name = 'none'; Dir = $td }))
+            Show-Points '[{"N":"Driver","D":"20260105101112"}]'; if ($PointBox.Children[0].Text -notmatch 'Driver$') { throw 'restore points' }; Show-Points '[]'
+            # controller: a focused button is pressed
+            $AppSettings.PadNav = $null; Show-PadNav; $b = New-Object Windows.Controls.Button; $script:ckP = 0; $b.Add_Click({ $script:ckP++ }); [void][Windows.Controls.Primitives.ButtonBase].GetMethod('OnClick', [Reflection.BindingFlags]'NonPublic, Instance').Invoke($b, $null); if ($script:ckP -ne 1) { throw 'pad press' }; Step-PadNav 2
+            [void]$say.AddRange(@('scanner was busy at 2 of 3 stutters. Close it and test again.', 'Turned off: 3 tweaks. Some need a restart.', 'Put back 4 windows.', 'chrome keeps using more memory', 'It grew by 2100 MB since it started being watched. Restart it to get the memory back.', 'Best: 08:00, 20 ms on average.', 'Counter-Strike 2: 100.5 to 110 FPS', '1/5/2026 10:00 AM. 1% low 60 to 70. 2 of 3 changes kept.', 'Tournament mode off. Everything is back.'))
+            # texts in the other languages
+            foreach ($to in 'es', 'pt') {
+                $m = Read-Lang $to; [HT.Live]::Map.Clear(); foreach ($k in $m.Keys) { [HT.Live]::Map[$k] = $m[$k] }; [HT.Live]::Ready(); $miss = @()
+                try { foreach ($x in @($say | Where-Object { $_ } | Select-Object -Unique)) { $t = [HT.Live]::Of($x); if ($t -eq $x -or $t -match '\b(the|your|was|and|with|found|errors|checks|lost|days|runs)\b') { $miss += "$x => $t" } } } finally { [HT.Live]::Map.Clear(); [HT.Live]::Ready() }
+                if ($miss) { throw "not translated ($to):`n$($miss -join "`n")" }
+            }
+        } finally { foreach ($k in $old.Keys) { $AppSettings[$k] = $old[$k] }; $script:CheckRows = $null; $script:UseDays = $null; $script:PingHours = $null; $StabTimer.Stop(); $PadNavTimer.Stop(); [IO.Directory]::Delete($td, $true) }
+    }
+    'pc check tests: ok'
+    # END TEST check
     "SELFTEST OK: $($Tweaks.Count) tweaks, $(@(Get-StartupItems).Count) startup items, XAML loaded"
     exit 0
 }
@@ -26163,7 +26939,7 @@ if ($ScreenshotDir) {
     $Window.WindowStartupLocation = 'Manual'; $Window.Left = -5000; $Window.Top = 0
     $script:Shots = @('NavDash', 'NavAbout', 'NavPerf', 'NavMon', 'NavClean', 'NavSettings', 'NavDisplay', 'NavNet', 'NavPad', 'NavApps', 'NavTools', 'NavFixer', 'NavInput', 'NavProfiles', 'NavColor', 'NavTasks', 'NavBench', 'NavDebloat', 'NavFans', 'NavRec', 'NavMouse', 'NavKeys', 'NavBoost', 'NavGpu', 'NavAudio', 'NavSvc', 'NavStorage', 'NavSec', 'NavLib', 'NavFpsTool', 'NavHist', 'NavHwid', 'NavSpecs', 'NavStretch', 'NavOc', 'Tcp', 'GamePing', 'LibCfg', 'SetGen', 'Curves', 'Health', 'MonMore', 'CleanMore', 'Speed', 'Sys', 'Upd', 'Mac', 'FpsBa'); $script:ShotIdx = -1
     $script:Shots += 'NavCross', 'NavAim', 'NavTime', 'NavAch', 'Desk'
-    $script:Shots += 'NavPotato', 'NavFiles', 'NavToolbox'; $script:Shots += 'NavTune', 'TuneMore';  $script:Shots += 'NavNetTools', 'WifiTool'
+    $script:Shots += 'NavPotato', 'NavFiles', 'NavToolbox'; $script:Shots += 'NavTune', 'TuneMore';  $script:Shots += 'NavCheck';  $script:Shots += 'NavNetTools', 'WifiTool'
     $script:Shots += 'NavRoutines', 'Quick', 'News', 'NavCtx', 'Rename', 'Shred', 'Clips'
     $ShotScroll = @{ Mac = 'NavNet', 'MacList'; SetGen = 'NavSettings', 'ThemeRow'; GamePing = 'NavNet', 'GamePingList'; LibCfg = 'NavLib', 'GameCfgList'; Tcp = 'NavNet', 'ListTcp'; Curves = 'NavPad', 'CurveLine'; Health = 'NavDash', 'HealthList'; MonMore = 'NavMon', 'BtnGpuBack'; CleanMore = 'NavClean', 'BtnCleanAll'; FpsBa = 'NavFpsTool', 'FpsRuns' }   # page, element scrolled into view
     $ShotScroll.WifiTool = 'NavNetTools', 'WifiOut'
