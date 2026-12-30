@@ -10,7 +10,7 @@ $ProgressPreference = 'SilentlyContinue'   # in the exe every progress bar (web 
 # In the exe (ps2exe) every non-fatal error also pops up as its own window. Failures are reported in the status bar instead;
 # code that must stop on an error already uses -ErrorAction Stop, which this does not change. The .ps1 keeps showing errors.
 if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -notmatch '^(powershell|pwsh)$') { $ErrorActionPreference = 'SilentlyContinue' }
-$AppVersion = '3.1'                           # bump for each release; the GitHub release tag must be v<this>
+$AppVersion = '3.2'                           # bump for each release; the GitHub release tag must be v<this>
 $WinBuild   = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber   # not OSVersion: Windows tells the .exe it is an old version (no Windows 10/11 entry in its manifest)
 $UpdateRepo = 'stayhypedordie/HypeTweaks'   # auto-update source: latest GitHub release with an .exe attached
 $DiscordUrl = 'https://discord.gg/DPeFnvBUHM'
@@ -227,16 +227,30 @@ public static string[][] Monitors() {
         var t = new DcTarget(); t.H.Type = 2; t.H.Size = Marshal.SizeOf(t); t.H.Lo = p.TgtLo; t.H.Hi = p.TgtHi; t.H.Id = p.TgtId; DisplayConfigGetDeviceInfo(ref t);
         var s = new DcSource(); s.H.Type = 1; s.H.Size = Marshal.SizeOf(s); s.H.Lo = p.SrcLo; s.H.Hi = p.SrcHi; s.H.Id = p.SrcId; DisplayConfigGetDeviceInfo(ref s);
         var c = new DcColor(); c.H.Type = 9; c.H.Size = Marshal.SizeOf(c); c.H.Lo = p.TgtLo; c.H.Hi = p.TgtHi; c.H.Id = p.TgtId;
-        bool colorOk = DisplayConfigGetDeviceInfo(ref c) == 0;
+        bool colorOk = DisplayConfigGetDeviceInfo(ref c) == 0; int hdr = Hdr(p, -2);   // not from c: on Windows 11 24H2 that one also says yes for wide color without HDR
         var cur = new DevMode(); cur.Size = (short)Marshal.SizeOf(cur); EnumDisplaySettings(s.Gdi, -1, ref cur);
         var m = new DevMode(); m.Size = (short)Marshal.SizeOf(m); int max = 0;
-        for (int k = 0; EnumDisplaySettings(s.Gdi, k, ref m); k++) if (m.Width == cur.Width && m.Height == cur.Height && m.Hz > max) max = m.Hz;
+        for (int k = 0; EnumDisplaySettings(s.Gdi, k, ref m); k++) if (m.Width == cur.Width && m.Height == cur.Height && m.Hz > max && !Gone(s.Gdi, m.Hz)) max = m.Hz;
         list.Add(new[] { s.Gdi, t.Path, t.Name, ((int)p.Tech).ToString(), p.HzDen > 0 ? (p.HzNum / (double)p.HzDen).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) : "0",
-            colorOk && (c.Value & 1) != 0 ? "1" : "0", colorOk && (c.Value & 2) != 0 ? "1" : "0", colorOk ? c.Bits.ToString() : "0",
+            hdr >= 0 ? "1" : "0", hdr == 1 ? "1" : "0", colorOk ? c.Bits.ToString() : "0",
             cur.Width.ToString(), cur.Height.ToString(), max.ToString(), cur.X.ToString(), cur.Y.ToString() });
     }
     return list.ToArray();
 }
+// one entry per active screen: \\.\DISPLAYn, device path, "1" for the main one. Unlike Monitors() it does not list modes, so it is cheap enough to run during a game
+public static string[][] Screens() {
+    uint np, nm; var list = new System.Collections.Generic.List<string[]>(); if (GetDisplayConfigBufferSizes(2, out np, out nm) != 0) return list.ToArray();
+    var p = new DcPath[np]; var m = new DcMode[nm]; if (QueryDisplayConfig(2, ref np, p, ref nm, m, IntPtr.Zero) != 0) return list.ToArray();
+    for (int i = 0; i < np; i++) {
+        var s = new DcSource(); s.H.Type = 1; s.H.Size = Marshal.SizeOf(s); s.H.Lo = p[i].SrcLo; s.H.Hi = p[i].SrcHi; s.H.Id = p[i].SrcId;
+        if (DisplayConfigGetDeviceInfo(ref s) != 0 || list.Exists(x => x[0] == s.Gdi)) continue;   // two screens with the same picture count as one
+        bool main = p[i].SrcMode < nm && m[p[i].SrcMode].Type == 1 && m[p[i].SrcMode].X == 0 && m[p[i].SrcMode].Y == 0;
+        list.Add(new[] { s.Gdi, DcName(p[i]), main ? "1" : "" });
+    }
+    return list.ToArray();
+}
+// every "dev" below is a \\.\DISPLAYn name; empty = the main screen
+static string Dev(string dev) { if (!string.IsNullOrEmpty(dev)) return dev; var m = Array.Find(Screens(), x => x[2] == "1"); return m == null ? null : m[0]; }
 // screen setups: one line per active screen, "hdr,w,h,hz up,hz down,x,y,rotation,scaling,device path" (hdr -1 = the screen has none). null when it cannot be read or two screens show the same picture
 [StructLayout(LayoutKind.Sequential)] struct DcColor2 { public DcHeader H; public uint Value, Encoding, Bits, Mode; }
 [StructLayout(LayoutKind.Sequential)] struct DcSet { public DcHeader H; public uint Value; }
@@ -283,11 +297,12 @@ public static int ScreenBack(string[] old) { int r = ScreenSet(old, 0x80); retur
     public short LogPixels; public int Bpp, Width, Height, Flags, Hz, Icm, IcmIntent, Media, Dither, R1, R2, PanW, PanH; }
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettings(string dev, int mode, ref DevMode dm);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int ChangeDisplaySettings(ref DevMode dm, int flags);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int ChangeDisplaySettingsEx(string dev, ref DevMode dm, IntPtr h, int flags, IntPtr p);
 public static int[] DisplayHz() {
     var cur = new DevMode(); cur.Size = (short)Marshal.SizeOf(cur);
     if (!EnumDisplaySettings(null, -1, ref cur)) return new[] { 0, 0 };
     int max = cur.Hz; var m = new DevMode(); m.Size = cur.Size;
-    for (int i = 0; EnumDisplaySettings(null, i, ref m); i++) if (m.Width == cur.Width && m.Height == cur.Height && m.Bpp == cur.Bpp && m.Hz > max) max = m.Hz;
+    for (int i = 0; EnumDisplaySettings(null, i, ref m); i++) if (m.Width == cur.Width && m.Height == cur.Height && m.Bpp == cur.Bpp && m.Hz > max && !Gone(null, m.Hz)) max = m.Hz;
     return new[] { cur.Hz, max };
 }
 public static int SetHz(int hz) {
@@ -322,9 +337,10 @@ public static bool PadState(int i, out Pad p) { return XInputGetState(i, out p) 
 // {type, level}: type 0 disconnected, 1 wired, 2 alkaline, 3 NiMH, 255 unknown; level 0 empty .. 3 full
 public static int[] PadBattery(int i) { Battery b; if (XInputGetBatteryInformation(i, 0, out b) != 0) return new[] { 0, 0 }; return new int[] { b.Type, b.Level }; }
 
-// ---- screen color: gamma ramp (any GPU, main screen). brightness/contrast -1..1, gamma 0.3..3, temp -1 (warm)..1 (cool)
-[DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
-[DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
+// ---- screen color: gamma ramp (any GPU, one screen). brightness/contrast -1..1, gamma 0.3..3, temp -1 (warm)..1 (cool)
+[DllImport("gdi32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateDCW(string driver, string dev, string port, IntPtr mode);
+[DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+static IntPtr GammaDc(string dev) { dev = Dev(dev); return CreateDCW(dev ?? "DISPLAY", dev, null, IntPtr.Zero); }   // of that one screen: with several screens Windows refuses a curve for the whole desktop (GetDC(0))
 [DllImport("gdi32.dll")] static extern bool SetDeviceGammaRamp(IntPtr dc, ushort[] ramp);
 public static ushort[] GammaRamp(double bright, double contrast, double gamma, double temp) {
     var r = new ushort[768];
@@ -338,22 +354,25 @@ public static ushort[] GammaRamp(double bright, double contrast, double gamma, d
 }
 [DllImport("gdi32.dll")] static extern bool GetDeviceGammaRamp(IntPtr dc, ushort[] ramp);
 // true if the screen already shows this curve (drivers round a little); also true if the ramp cannot be read
-public static bool GammaIs(double bright, double contrast, double gamma, double temp) {
-    var want = GammaRamp(bright, contrast, gamma, temp); var cur = new ushort[768]; IntPtr dc = GetDC(IntPtr.Zero);
-    try { if (!GetDeviceGammaRamp(dc, cur)) return true; } finally { ReleaseDC(IntPtr.Zero, dc); }
+public static bool GammaIs(double bright, double contrast, double gamma, double temp) { return GammaIs(bright, contrast, gamma, temp, null); }
+public static bool GammaIs(double bright, double contrast, double gamma, double temp, string dev) {
+    var want = GammaRamp(bright, contrast, gamma, temp); var cur = new ushort[768]; IntPtr dc = GammaDc(dev);
+    try { if (!GetDeviceGammaRamp(dc, cur)) return true; } finally { DeleteDC(dc); }
     for (int i = 0; i < 768; i++) if (Math.Abs(cur[i] - want[i]) > 600) return false;
     return true;
 }
-public static bool SetGamma(double bright, double contrast, double gamma, double temp) {
-    IntPtr dc = GetDC(IntPtr.Zero);
-    try { return SetDeviceGammaRamp(dc, GammaRamp(bright, contrast, gamma, temp)); } finally { ReleaseDC(IntPtr.Zero, dc); }
+public static bool SetGamma(double bright, double contrast, double gamma, double temp) { return SetGamma(bright, contrast, gamma, temp, null); }
+public static bool SetGamma(double bright, double contrast, double gamma, double temp, string dev) {
+    IntPtr dc = GammaDc(dev);
+    try { return SetDeviceGammaRamp(dc, GammaRamp(bright, contrast, gamma, temp)); } finally { DeleteDC(dc); }
 }
 
 // ---- NVIDIA driver (NVAPI): digital vibrance and global driver settings. Every call is looked up by id; missing = not NVIDIA.
 [DllImport("nvapi64.dll", EntryPoint = "nvapi_QueryInterface")] static extern IntPtr NvQI(uint id);
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvV();
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvP(IntPtr a);
-[UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvIOutP(int i, out IntPtr h);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvNameH([MarshalAs(UnmanagedType.LPStr)] string dev, out IntPtr h);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvNameId([MarshalAs(UnmanagedType.LPStr)] string dev, out uint id);
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvDvcGet(IntPtr h, uint o, ref DvcInfo d);
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvDvcSet(IntPtr h, uint o, uint level);
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvOutP(out IntPtr a);
@@ -369,29 +388,92 @@ public static bool NvInit() {
     try { var init = Nv<NvV>(0x0150E828); nvReady = init != null && init() == 0; } catch { nvReady = false; }
     return nvReady;
 }
-static IntPtr[] NvDisplays() {
-    var list = new System.Collections.Generic.List<IntPtr>(); var en = Nv<NvIOutP>(0x9ABDD40D);
-    if (en != null) { IntPtr h; for (int i = 0; i < 8 && en(i, out h) == 0; i++) list.Add(h); }
-    return list.ToArray();
-}
+static IntPtr NvDisplay(string dev) { IntPtr h; var f = Nv<NvNameH>(0x35C29134); dev = Dev(dev); return f != null && dev != null && f(dev, out h) == 0 ? h : IntPtr.Zero; }
 // vibrance as NVIDIA Control Panel shows it: 50 (default) .. 100 (%); -1 = not available
-public static int GetVibrance() {
-    if (!NvInit()) return -1; var get = Nv<NvDvcGet>(0x4085DE45); var d = NvDisplays();
-    if (get == null || d.Length == 0) return -1;
+public static int GetVibrance() { return GetVibrance(null); }
+public static int GetVibrance(string dev) {
+    if (!NvInit()) return -1; var get = Nv<NvDvcGet>(0x4085DE45); IntPtr h = NvDisplay(dev);
+    if (get == null || h == IntPtr.Zero) return -1;
     var info = new DvcInfo { Version = (uint)Marshal.SizeOf(typeof(DvcInfo)) | 0x10000 };
-    if (get(d[0], 0, ref info) != 0 || info.Max == 0) return -1;
+    if (get(h, 0, ref info) != 0 || info.Max == 0) return -1;
     return 50 + (int)Math.Round(50.0 * info.Current / info.Max);
 }
-public static bool SetVibrance(int pct) {
-    if (!NvInit()) return false; var get = Nv<NvDvcGet>(0x4085DE45); var set = Nv<NvDvcSet>(0x172409B4);
-    if (get == null || set == null) return false; bool ok = false;
-    foreach (var h in NvDisplays()) {
-        var info = new DvcInfo { Version = (uint)Marshal.SizeOf(typeof(DvcInfo)) | 0x10000 };
-        if (get(h, 0, ref info) != 0) continue;
-        uint lvl = (uint)Math.Round(Math.Max(0, Math.Min(50, pct - 50)) / 50.0 * info.Max);
-        ok |= set(h, 0, lvl) == 0;
+public static bool SetVibrance(int pct) { return SetVibrance(pct, null); }
+public static bool SetVibrance(int pct, string dev) {
+    if (!NvInit()) return false; var get = Nv<NvDvcGet>(0x4085DE45); var set = Nv<NvDvcSet>(0x172409B4); IntPtr h = NvDisplay(dev);
+    if (get == null || set == null || h == IntPtr.Zero) return false;
+    var info = new DvcInfo { Version = (uint)Marshal.SizeOf(typeof(DvcInfo)) | 0x10000 };
+    return get(h, 0, ref info) == 0 && set(h, 0, (uint)Math.Round(Math.Max(0, Math.Min(50, pct - 50)) / 50.0 * info.Max)) == 0;
+}
+// monitor overclock (NVIDIA): the signal the monitor gets now, only faster. Tried first, and saved in the driver only after Keep
+[StructLayout(LayoutKind.Sequential)] struct NvTimIn { public uint Version, W, H; public float Hz; public uint F1, F2, F3; public int Type; }
+[StructLayout(LayoutKind.Sequential)] struct NvTim { public ushort HV, HB, HFront, HSync, HT; public byte HPol; public ushort VV, VB, VFront, VSync, VT; public byte VPol; public ushort Interlaced; public uint Clock;   // 10 kHz
+    public uint Flag; public ushort Hz; public uint MHz, Aspect; public ushort Rep; public uint Status, N0, N1, N2, N3, N4, N5, N6, N7, N8, N9; }
+[StructLayout(LayoutKind.Sequential)] struct NvCustom { public uint Version, W, H, Depth, Format; public float X, Y, PartW, PartH, RatioX, RatioY; public NvTim T; public uint HwOnly; }
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvTiming(uint id, ref NvTimIn i, out NvTim t);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvTryF([In] uint[] ids, uint n, [In] NvCustom[] c);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvSaveF([In] uint[] ids, uint n, uint thisOutput, uint thisMonitor);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvIdsF([In] uint[] ids, uint n);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvEnumF(uint id, uint i, ref NvCustom c);
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int NvDelF([In] uint[] ids, uint n, ref NvCustom c);
+static uint NvId(string dev) { uint id; if (!NvInit()) return 0; var f = Nv<NvNameId>(0xAE457190); dev = Dev(dev); return f != null && dev != null && f(dev, out id) == 0 ? id : 0; }
+static bool NvSignal(string dev, out NvTim t) {
+    t = new NvTim(); uint id = NvId(dev); var f = Nv<NvTiming>(0x175167E9); if (id == 0 || f == null) return false; var c = CurrentMode(dev);
+    var i = new NvTimIn { W = (uint)c[0], H = (uint)c[1], Hz = c[2] }; i.Version = (uint)Marshal.SizeOf(i) | 0x10000; return f(id, ref i, out t) == 0 && t.HT > 0 && t.VT > 0;   // type 0 = the signal of now
+}
+public static int NvHz(string dev) { NvTim t; return NvSignal(dev, out t) ? (int)Math.Round(t.Clock * 1e7 / ((double)t.HT * t.VT)) : 0; }   // what the monitor really gets, in 0.001 Hz. 0 = not on an NVIDIA card
+public static int NvTry(string[] devs, int[] hz) {   // all of them in one step. 0 = done, -3 = a screen is not at its own resolution, else the NVIDIA error
+    var f = Nv<NvTryF>(0x1F7DB630); if (f == null) return -2; var ids = new uint[devs.Length]; var c = new NvCustom[devs.Length];
+    for (int i = 0; i < devs.Length; i++) {
+        NvTim t; var m = CurrentMode(devs[i]); ids[i] = NvId(devs[i]); if (!NvSignal(devs[i], out t)) return -2; if (t.HV != m[0] || t.VV != m[1] || t.Interlaced != 0) return -3;
+        t.Clock = (uint)Math.Round((double)t.HT * t.VT * hz[i] / 10000); t.Hz = (ushort)hz[i]; t.MHz = (uint)Math.Round(t.Clock * 1e7 / ((double)t.HT * t.VT));
+        c[i] = new NvCustom { Version = (uint)Marshal.SizeOf(typeof(NvCustom)) | 0x10000, W = (uint)m[0], H = (uint)m[1], Depth = 32, Format = 21, PartW = 1, PartH = 1, RatioX = 1, RatioY = 1, T = t };   // 21 = the normal A8R8G8B8
     }
-    return ok;
+    return f(ids, (uint)ids.Length, c);
+}
+public static void NvTryEnd(string[] devs) { var f = Nv<NvIdsF>(0xCBBD40F0); if (f != null) foreach (var d in devs) { uint id = NvId(d); if (id != 0) f(new[] { id }, 1); } }
+public static byte[] EdidTiming(string dev, int hz) {   // the signal of now at another rate, as a DisplayID type 1 timing
+    NvTim t; if (!NvSignal(dev, out t)) return null; int clk = (int)Math.Round((double)t.HT * t.VT * hz / 10000) - 1; var b = new byte[20]; b[0] = (byte)clk; b[1] = (byte)(clk >> 8); b[2] = (byte)(clk >> 16); b[3] = 8;
+    int[] v = { t.HV - 1, t.HT - t.HV - 1, (t.HFront - 1) | (t.HPol == 0 ? 0x8000 : 0), t.HSync - 1, t.VV - 1, t.VT - t.VV - 1, (t.VFront - 1) | (t.VPol == 0 ? 0x8000 : 0), t.VSync - 1 };
+    for (int i = 0; i < 8; i++) { b[4 + 2 * i] = (byte)v[i]; b[5 + 2 * i] = (byte)(v[i] >> 8); } return b;
+}
+static byte Sum0(byte[] b, int from, int to) { int s = 0; for (int i = from; i < to; i++) s += b[i]; return (byte)(256 - s % 256); }   // makes the sum 0
+public static byte[] EdidAdd(byte[] e, byte[] t) {   // a copy of the monitor's data with one more block that lists the timings, 1 to 5 of them
+    if (e == null || t == null || e.Length < 128 || e.Length % 128 != 0 || e.Length != 128 * (1 + e[126]) || e[126] > 3 || t.Length == 0 || t.Length % 20 != 0 || t.Length > 100) return null;
+    while (e.Length > 128 && e[e.Length - 128] == 0x70 && e[e.Length - 127] == 0x13 && e[e.Length - 125] == 0 && e[e.Length - 123] == 3 && e[e.Length - 117] == 8) { Array.Resize(ref e, e.Length - 128); e = (byte[])e.Clone(); e[126]--; }   // Windows can store the added block in its own copy: do not stack them
+    var n = new byte[e.Length + 128]; e.CopyTo(n, 0); n[126]++; n[127] = Sum0(n, 0, 127); int x = e.Length;
+    n[x] = 0x70; n[x + 1] = 0x13; n[x + 2] = (byte)(3 + t.Length); n[x + 5] = 3; n[x + 7] = (byte)t.Length; t.CopyTo(n, x + 8); int c = x + 8 + t.Length; n[c] = Sum0(n, x + 1, c); n[x + 127] = Sum0(n, x, x + 127); return n;
+}
+public static int NvKeep(string[] devs) { var f = Nv<NvSaveF>(0x49882876); return f == null ? -2 : f(Array.ConvertAll(devs, NvId), (uint)devs.Length, 1, 1); }   // for this monitor on this port only
+public static int NvDrop(string dev, int w, int h, int hz) {   // takes one saved rate out of the driver; others, also those made in NVIDIA Control Panel, stay. 0 = gone
+    var en = Nv<NvEnumF>(0xA2072D59); var del = Nv<NvDelF>(0x552E5B9B); uint id = NvId(dev); if (en == null || del == null || id == 0) return -2;
+    for (uint i = 0; i < 64; i++) { var c = new NvCustom { Version = (uint)Marshal.SizeOf(typeof(NvCustom)) | 0x10000 }; if (en(id, i, ref c) != 0) return 0; if (c.W == w && c.H == h && Math.Abs((long)c.T.MHz - hz * 1000L) < 600) return del(new[] { id }, 1, ref c); }
+    return 0;
+}
+// the monitor's own settings over the cable (DDC/CI), any graphics card: 0x10 brightness, 0x12 contrast. value -1 = only read. {now, highest}, null when the monitor does not answer
+delegate bool MonEach(IntPtr m, IntPtr dc, IntPtr r, IntPtr p);
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct MonBox { public int Size, L, T, R, B, WL, WT, WR, WB, Flags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Gdi; }
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode, Pack = 1)] struct MonPhys { public IntPtr H; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Name; }
+[DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, MonEach cb, IntPtr p);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfoW(IntPtr m, ref MonBox i);
+[DllImport("dxva2.dll")] static extern bool GetNumberOfPhysicalMonitorsFromHMONITOR(IntPtr m, out uint n);
+[DllImport("dxva2.dll", CharSet = CharSet.Unicode)] static extern bool GetPhysicalMonitorsFromHMONITOR(IntPtr m, uint n, [Out] MonPhys[] p);
+[DllImport("dxva2.dll")] static extern bool DestroyPhysicalMonitor(IntPtr h);
+[DllImport("dxva2.dll")] static extern bool GetVCPFeatureAndVCPFeatureReply(IntPtr h, byte code, IntPtr type, out uint now, out uint max);
+[DllImport("dxva2.dll")] static extern bool SetVCPFeature(IntPtr h, byte code, uint value);
+public static int[] Ddc(string dev, byte code, int value) {
+    int[] got = null;
+    EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (m, dc, r, x) => {
+        var b = new MonBox(); b.Size = Marshal.SizeOf(b); uint n; if (!GetMonitorInfoW(m, ref b) || b.Gdi != dev || !GetNumberOfPhysicalMonitorsFromHMONITOR(m, out n) || n == 0) return true;
+        var p = new MonPhys[n]; if (!GetPhysicalMonitorsFromHMONITOR(m, n, p)) return true;
+        foreach (var q in p) {
+            if (value >= 0) { if (SetVCPFeature(q.H, code, (uint)value)) got = new[] { value, 0 }; }
+            else for (int k = 0; k < 2 && got == null; k++) { uint a, z; if (GetVCPFeatureAndVCPFeatureReply(q.H, code, IntPtr.Zero, out a, out z) && z > 0) got = new[] { (int)a, (int)z }; }   // some monitors miss the first question
+            DestroyPhysicalMonitor(q.H);
+        }
+        return false;
+    }, IntPtr.Zero);
+    return got;
 }
 // global driver profile (what NVIDIA Control Panel > Manage 3D settings > Global shows). NVDRS_SETTING v1 is 12320 bytes.
 const int SettingSize = 12320;
@@ -436,35 +518,41 @@ public static int NvReset(uint id) {   // back to the driver default
     return Drs((s, p) => { int r = del(s, p, id); return r == -160 ? 0 : r; }, true);
 }
 
-// display modes of the main screen: "W x H @ Hz" for the current color depth, biggest first
-public static string[] ListModes() {
-    var cur = new DevMode(); cur.Size = (short)Marshal.SizeOf(cur); EnumDisplaySettings(null, -1, ref cur);
+// display modes of one screen: "W x H @ Hz" for the current color depth, biggest first
+public static string[] GoneHz = new string[0];   // "device path|hz"
+static bool Gone(string dev, int hz) { if (!Array.Exists(GoneHz, x => x.EndsWith("|" + hz))) return false; dev = Dev(dev); var s = Array.Find(Screens(), x => x[0] == dev); return s != null && Array.IndexOf(GoneHz, s[1] + "|" + hz) >= 0; }
+public static string[] ListModes() { return ListModes(null); }
+public static string[] ListModes(string dev) {
+    if (dev == "") dev = null; var cur = new DevMode(); cur.Size = (short)Marshal.SizeOf(cur); EnumDisplaySettings(dev, -1, ref cur);
     var seen = new System.Collections.Generic.List<int[]>(); var m = new DevMode(); m.Size = cur.Size;
-    for (int i = 0; EnumDisplaySettings(null, i, ref m); i++) {
-        if (m.Bpp != cur.Bpp || m.Width < 800) continue;
+    for (int i = 0; EnumDisplaySettings(dev, i, ref m); i++) {
+        if (m.Bpp != cur.Bpp || m.Width < 800 || Gone(dev, m.Hz)) continue;
         if (!seen.Exists(x => x[0] == m.Width && x[1] == m.Height && x[2] == m.Hz)) seen.Add(new[] { m.Width, m.Height, m.Hz });
     }
     seen.Sort((a, b) => a[0] != b[0] ? b[0] - a[0] : a[1] != b[1] ? b[1] - a[1] : b[2] - a[2]);
     return seen.ConvertAll(x => x[0] + " x " + x[1] + " @ " + x[2] + " Hz").ToArray();
 }
-public static int[] CurrentMode() { var d = new DevMode(); d.Size = (short)Marshal.SizeOf(d); EnumDisplaySettings(null, -1, ref d); return new[] { d.Width, d.Height, d.Hz }; }
-public static int SetMode(int w, int h, int hz) {   // 0 = done; tested first so an unsupported mode is never applied
-    var dm = new DevMode(); dm.Size = (short)Marshal.SizeOf(dm);
-    if (!EnumDisplaySettings(null, -1, ref dm)) return -1;
+public static int[] CurrentMode() { return CurrentMode(null); }
+public static int[] CurrentMode(string dev) { var d = new DevMode(); d.Size = (short)Marshal.SizeOf(d); EnumDisplaySettings(dev == "" ? null : dev, -1, ref d); return new[] { d.Width, d.Height, d.Hz }; }
+public static int SetMode(int w, int h, int hz, string dev, int flags) {   // 0 = done; tested first so an unsupported mode is never applied. flags as for SetScaled
+    if (dev == "") dev = null; var dm = new DevMode(); dm.Size = (short)Marshal.SizeOf(dm);
+    if (!EnumDisplaySettings(dev, -1, ref dm)) return -1;
     dm.Width = w; dm.Height = h; dm.Hz = hz; dm.Fields = 0x80000 | 0x100000 | 0x400000;
-    if (ChangeDisplaySettings(ref dm, 2) != 0) return -2;   // CDS_TEST
-    return ChangeDisplaySettings(ref dm, 1);
+    if (ChangeDisplaySettingsEx(dev, ref dm, IntPtr.Zero, 2, IntPtr.Zero) != 0) return -2;   // CDS_TEST
+    return flags == 2 ? 0 : ChangeDisplaySettingsEx(dev, ref dm, IntPtr.Zero, flags, IntPtr.Zero);
 }
 // stretched resolution: fixedOut 1 = stretch to fill, 0 = driver default. flags: 0 = until restart, 1 = saved, 2 = only test.
 // Tested first, so an unsupported mode is never applied; drivers that ignore the scaling field still get the resolution.
-public static int SetScaled(int w, int h, int hz, int fixedOut, int flags) {
-    var dm = new DevMode(); dm.Size = (short)Marshal.SizeOf(dm);
-    if (!EnumDisplaySettings(null, -1, ref dm)) return -1;
+public static int SetScaled(int w, int h, int hz, int fixedOut, int flags) { return SetScaled(w, h, hz, fixedOut, flags, null); }
+public static int SetScaled(int w, int h, int hz, int fixedOut, int flags, string dev) {
+    if (dev == "") dev = null; var dm = new DevMode(); dm.Size = (short)Marshal.SizeOf(dm);
+    if (!EnumDisplaySettings(dev, -1, ref dm)) return -1;
     dm.Width = w; dm.Height = h; dm.Hz = hz; dm.Fixed = fixedOut; dm.Fields = 0x80000 | 0x100000 | 0x400000 | 0x20000000;
-    if (ChangeDisplaySettings(ref dm, 2) != 0) { dm.Fields &= ~0x20000000; if (ChangeDisplaySettings(ref dm, 2) != 0) return -2; }
-    return flags == 2 ? 0 : ChangeDisplaySettings(ref dm, flags);
+    if (ChangeDisplaySettingsEx(dev, ref dm, IntPtr.Zero, 2, IntPtr.Zero) != 0) { dm.Fields &= ~0x20000000; if (ChangeDisplaySettingsEx(dev, ref dm, IntPtr.Zero, 2, IntPtr.Zero) != 0) return -2; }
+    return flags == 2 ? 0 : ChangeDisplaySettingsEx(dev, ref dm, IntPtr.Zero, flags, IntPtr.Zero);
 }
-public static int CurrentFixed() { var d = new DevMode(); d.Size = (short)Marshal.SizeOf(d); EnumDisplaySettings(null, -1, ref d); return d.Fixed; }
+public static int CurrentFixed() { return CurrentFixed(null); }
+public static int CurrentFixed(string dev) { var d = new DevMode(); d.Size = (short)Marshal.SizeOf(d); EnumDisplaySettings(dev == "" ? null : dev, -1, ref d); return d.Fixed; }
 // desktop widget: above the wallpaper, below every other window. 0x80 | 0x08000000 = no Alt+Tab entry, never takes the focus; through: clicks reach the icons below
 [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, System.Text.StringBuilder s, int n);
@@ -2681,6 +2769,13 @@ function New-NvTweak([hashtable]$T, [uint32]$Setting, [uint32]$Value) {
 }
 [HT.Native]::NvEarly(@(0x1057EB71, 0x007BA09E, 0x00CE2691))
 $NvOk = [HT.Native]::NvGet(0x1057EB71)[0] -ne -2
+# several monitors: settings remember one by its device path, because Windows hands out \\.\DISPLAY1 anew. '' = the main monitor, whichever that is
+function Get-MonGdi([string]$Path) { foreach ($x in [HT.Native]::Screens()) { if ($(if ($Path) { $x[1] -eq $Path } else { $x[2] })) { return $x[0] } }; if (-not $Path) { '' } }   # $null = not connected
+function Get-ModeHz([int]$W, [int]$H, [string]$Gdi = (Get-StretchGdi)) { @([HT.Native]::ListModes($Gdi) | ForEach-Object { if ($_ -match "^$W x $H @ (\d+) Hz$") { [int]$Matches[1] } } | Sort-Object -Unique -Descending) }
+function Get-HzList {   # each screen: the refresh rate now and the highest one at its resolution
+    $s = [HT.Native]::Screens(); if (-not $s.Count) { $s = , @('', '', '1') }
+    foreach ($x in $s) { $c = [HT.Native]::CurrentMode($x[0]); if ($c[0]) { [pscustomobject]@{ Gdi = $x[0]; Path = $x[1]; W = $c[0]; H = $c[1]; Hz = $c[2]; Max = [math]::Max($c[2], [int]@(Get-ModeHz $c[0] $c[1] $x[0])[0]) } } }
+}
 
 $Tweaks = @(
     # ---- Performance
@@ -2929,12 +3024,28 @@ $Tweaks = @(
 
     # ---- Display
     @{ Id='maxhz'; Cat='Display'; Rec=$true; Title='Use your monitor''s highest refresh rate'
-       Desc='Windows often leaves 144/165/240 Hz monitors running at 60 Hz. Sets your main monitor to the highest refresh rate it supports at its current resolution.'
-       Check={ $h = [HT.Native]::DisplayHz(); $h[1] -gt 0 -and $h[0] -ge $h[1] }
-       Apply={ $h = [HT.Native]::DisplayHz(); if (-not $h[1]) { throw 'Could not read your monitor''s modes.' }
-               if ($h[0] -lt $h[1] -and [HT.Native]::SetHz($h[1]) -ne 0) { throw "Windows refused $($h[1]) Hz. Try a different cable (DisplayPort / HDMI 2.1)." }
-               $h[0] }
-       Revert={ param($prev) if ([HT.Native]::SetHz([int]$prev) -ne 0) { throw "Windows refused $prev Hz." } } }
+       Desc='Windows often leaves 144/165/240 Hz monitors running at 60 Hz. Sets every connected monitor to the highest refresh rate it supports at its current resolution.'
+       Check={ $l = @(Get-HzList); $l.Count -and -not @($l | Where-Object { $_.Max - $_.Hz -gt 1 }).Count }   # 1 less is the same rate: Windows calls 60 Hz 59 on many screens
+       Apply={ $l = @(Get-HzList); if (-not $l) { throw 'Could not read your monitor''s modes.' }; $done = @()
+               foreach ($m in @($l | Where-Object { $_.Max - $_.Hz -gt 1 })) {
+                   if ([HT.Native]::SetMode($m.W, $m.H, $m.Max, $m.Gdi, 1) -eq 0) { $done += $m; continue }
+                   foreach ($d in $done) { [void][HT.Native]::SetMode($d.W, $d.H, $d.Hz, $d.Gdi, 1) }; throw "Windows refused $($m.Max) Hz. Try a different cable (DisplayPort / HDMI 2.1)."
+               }
+               $done | ForEach-Object { "$($_.Hz) $($_.Path)" } }
+       Merge={ param($old, $new) @($old) + @($new | Where-Object { $p = "$_" -replace '^\d+ '; -not @($old | Where-Object { "$_" -replace '^\d+ ' -eq $p }).Count }) | Where-Object { $_ } }
+       Revert={ param($prev) foreach ($x in @($prev | Sort-Object { "$_" -notmatch ' ' })) {   # a bare number is from before 3.2: only the main monitor. Last, because it is the older value
+           if ("$x" -match '^\d+$') { $r = [HT.Native]::SetHz([int]$x) }
+           elseif ("$x" -match '^(\d+) (.+)$') { $hz = [int]$Matches[1]; $g = Get-MonGdi $Matches[2]; if ($null -eq $g) { continue }; $c = [HT.Native]::CurrentMode($g); $r = [HT.Native]::SetMode($c[0], $c[1], $hz, $g, 1) } else { continue }
+           if ($r -ne 0) { throw "Windows refused $($x -replace ' .*') Hz." } } } }
+    @{ Id='monleave'; Cat='Display'; Min=22000; Title='Keep windows open when a monitor turns off'
+       Desc='Windows 11 minimizes the windows of a monitor that turns off or is unplugged. This leaves them open on the monitors that stay.'
+       Regs=@((Reg 'HKCU:\Control Panel\Desktop' 'MonitorRemovalRecalcBehavior' 1)) }
+    @{ Id='montask'; Cat='Display'; Restart='Sign out'; Title='Taskbar only on the main monitor'
+       Desc='The other monitors get no taskbar, so games, chats and videos there have the whole screen.'
+       Regs=@((Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'MMTaskbarEnabled' 0)) }
+    @{ Id='montaskown'; Cat='Display'; Restart='Sign out'; Title='Each taskbar shows only its own windows'
+       Desc='With a taskbar on every monitor, an open window has its button only on the monitor it is on.'
+       Regs=@((Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'MMTaskbarMode' 2)) }
     (New-PowerTweak @{ Id='adaptivebright'; Cat='Display'; Rec=$IsLaptop; Title='Disable adaptive brightness'
        Desc='Stops the screen dimming and brightening by itself during dark and bright scenes (laptops; applies when plugged in).' } `
        '7516b95f-f776-4464-8c53-06167f40cc99' 'fbd9aa66-9553-4097-ba44-ed6e9d65eab8' 0)
@@ -5072,6 +5183,7 @@ $Xaml = @'
             <TextBlock x:Name="TxtKeep" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="White" Margin="0,0,200,0" TextWrapping="Wrap"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"><Button x:Name="BtnKeep" Content="Keep" Style="{StaticResource Btn}"/><Button x:Name="BtnRevert" Content="Revert" Style="{StaticResource Ghost}" Margin="0"/></StackPanel>
           </Grid></Border>
+          <WrapPanel x:Name="ColorMons" Margin="0,0,0,8"/>
           <Border Style="{StaticResource Card}" Margin="0,0,0,12"><Grid>
             <StackPanel Margin="0,0,250,0"><TextBlock Text="OLED LOOK" Style="{StaticResource Label}"/>
               <TextBlock Text="Deep blacks, punchy colors" FontSize="20" FontWeight="SemiBold" Foreground="White" Margin="0,4,0,2"/>
@@ -5916,6 +6028,7 @@ $Xaml = @'
           <Border x:Name="StretchKeepBar" Visibility="Collapsed" CornerRadius="10" Padding="18,12" Margin="0,0,0,12" Background="#24161A" BorderBrush="#FF2E4A" BorderThickness="1"><Grid>
             <TextBlock x:Name="TxtStretchKeep" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="White"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"><Button x:Name="BtnStretchKeep" Content="Keep" Style="{StaticResource Btn}"/><Button x:Name="BtnStretchRevert" Content="Go back" Style="{StaticResource Ghost}" Margin="0"/></StackPanel></Grid></Border>
+          <WrapPanel x:Name="StretchMons" Margin="0,0,0,8"/>
           <Border Style="{StaticResource Card}"><StackPanel>
             <Grid><StackPanel Margin="0,0,320,0"><TextBlock Text="YOUR SCREEN" FontSize="11" FontWeight="SemiBold" Foreground="#8E8E96"/>
                 <TextBlock x:Name="TxtStretchCur" FontSize="20" FontWeight="Bold" Foreground="White" Margin="0,4,0,0"/>
@@ -6191,6 +6304,15 @@ $Xaml = @'
           </Grid></Border>
           <TextBlock Text="Your monitors" Style="{StaticResource H2}"/>
           <StackPanel x:Name="MonList"/>
+          <TextBlock Text="Monitor overclock" Style="{StaticResource H2}"/>
+          <Border Style="{StaticResource Card}"><StackPanel>
+            <TextBlock x:Name="TxtMonOc" Style="{StaticResource Small}" TextWrapping="Wrap"/>
+            <StackPanel x:Name="MonOcList" Margin="0,8,0,0"/>
+            <WrapPanel Margin="0,14,0,0">
+              <Button x:Name="BtnMonOc" Content="Test the new refresh rates" Style="{StaticResource Btn}" Margin="0,0,8,0"/>
+              <Button x:Name="BtnMonOcUndo" Content="Remove overclock" Style="{StaticResource Ghost}" Margin="0,0,8,0"/>
+              <Button x:Name="BtnMonOcSkip" Content="Check for skipped frames" Style="{StaticResource Ghost}" Margin="0"/></WrapPanel>
+          </StackPanel></Border>
           <Grid><TextBlock Text="Screen setups" Style="{StaticResource H2}"/><Button x:Name="BtnScreenSave" Content="Save current setup" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0"/></Grid>
           <TextBlock Style="{StaticResource Small}" Margin="0,0,0,10" Text="Saves the resolution, refresh rate, position, rotation and HDR of every connected screen, and which one is the main screen. One click switches back to it, or a game does it by itself (Game Hub, right-click a game, Settings for this game). Screens that are off stay off, and the Windows text size (scale) stays as it is: Windows has no official way for apps to change it."/>
           <StackPanel x:Name="ScreenSets"/>
@@ -7063,7 +7185,7 @@ Undo and remove	Deshacer y quitar	Desfazer e remover
 Only remove	Solo quitar	Só remover
 Remove anyway	Quitar de todos modos	Remover mesmo assim
 Not everything went back	No todo volvió a su estado	Nem tudo voltou ao normal
-Your tweaks stay on when you only remove the app. Undo first puts back your tweaks, the right-click menu, program settings, DNS, cooling, screen colors and blocked programs. Startup apps and game priorities stay as they are.	Tus ajustes siguen activos si solo quitas la app. Deshacer devuelve antes tus ajustes, el menú contextual, los ajustes por programa, el DNS, la refrigeración, los colores de pantalla y los programas bloqueados. Las apps de inicio y las prioridades de juegos se quedan como están.	Seus ajustes continuam ativos se você só remover o app. Desfazer antes restaura seus ajustes, o menu de contexto, as configurações por programa, o DNS, o resfriamento, as cores da tela e os programas bloqueados. Apps de inicialização e prioridades de jogos ficam como estão.
+Your tweaks stay on when you only remove the app. Undo first puts back your tweaks, the right-click menu, program settings, DNS, cooling, monitor overclock, screen colors and blocked programs. Startup apps and game priorities stay as they are.	Tus ajustes siguen activos si solo quitas la app. Deshacer devuelve antes tus ajustes, el menú contextual, los ajustes por programa, el DNS, la refrigeración, el overclock del monitor, los colores de pantalla y los programas bloqueados. Las apps de inicio y las prioridades de juegos se quedan como están.	Seus ajustes continuam ativos se você só remover o app. Desfazer antes restaura seus ajustes, o menu de contexto, as configurações por programa, o DNS, o resfriamento, o overclock do monitor, as cores da tela e os programas bloqueados. Apps de inicialização e prioridades de jogos ficam como estão.
 Your license and backups stay in {1}, in case you come back.	Tu licencia y tus copias se quedan en {1}, por si vuelves.	Sua licença e seus backups ficam em {1}, caso você volte.
 These could not be undone: {1}.	No se pudo deshacer: {1}.	Não foi possível desfazer: {1}.
 Undo DNS change	Deshacer cambio de DNS	Desfazer mudança de DNS
@@ -8262,7 +8384,7 @@ Makes the graphics card signal the CPU with MSI instead of shared line interrupt
 Disable CPU idle states (C-states)	Desactivar reposo de la CPU (C-states)	Desativar repouso da CPU (C-states)
 Cores never sleep, so there is no wake-up delay at all. Lowest latency, but the CPU runs hot and uses much more power even at idle. Desktop only.	Los núcleos nunca duermen, así que no hay espera. La menor latencia, pero la CPU se calienta y gasta mucho más incluso en reposo. Solo sobremesa.	Os núcleos nunca dormem, então não há espera. A menor latência, mas a CPU esquenta e gasta bem mais mesmo em repouso. Só desktop.
 Use your monitor's highest refresh rate	Usar la frecuencia más alta del monitor	Usar a maior taxa do monitor
-Windows often leaves 144/165/240 Hz monitors running at 60 Hz. Sets your main monitor to the highest refresh rate it supports at its current resolution.	Windows a menudo deja monitores de 144/165/240 Hz a 60 Hz. Pone el principal en la frecuencia más alta para su resolución actual.	O Windows muitas vezes deixa monitores de 144/165/240 Hz em 60 Hz. Coloca o principal na maior taxa para a resolução atual.
+Windows often leaves 144/165/240 Hz monitors running at 60 Hz. Sets every connected monitor to the highest refresh rate it supports at its current resolution.	Windows a menudo deja monitores de 144/165/240 Hz a 60 Hz. Pone cada monitor conectado en la frecuencia más alta para su resolución actual.	O Windows muitas vezes deixa monitores de 144/165/240 Hz em 60 Hz. Coloca cada monitor conectado na maior taxa para a resolução atual.
 Disable adaptive brightness	Desactivar brillo adaptativo	Desativar brilho adaptável
 Stops the screen dimming and brightening by itself during dark and bright scenes (laptops; applies when plugged in).	Evita que la pantalla cambie de brillo sola en escenas oscuras y claras (portátiles; con cable).	Impede a tela de mudar o brilho sozinha em cenas escuras e claras (notebooks; na tomada).
 Ethernet: disable power saving (Green / EEE)	Ethernet: sin ahorro de energía (Green / EEE)	Ethernet: sem economia de energia (Green / EEE)
@@ -10109,7 +10231,7 @@ Fan speeds and temperatures, your fan software and the cooling profile Windows u
 CPU, GPU and scheduler tweaks for higher, steadier FPS.	Ajustes de CPU, gráfica y planificador para más FPS y más estables.	Ajustes de CPU, placa e agendador para mais FPS e mais estáveis.
 Live clocks, power, temperature and PCIe link of your graphics card, and tools to tune it.	Relojes, consumo, temperatura y enlace PCIe de tu gráfica en directo, y herramientas para ajustarla.	Clocks, consumo, temperatura e PCIe da placa ao vivo, e ferramentas para ajustá-la.
 Where your CPU, memory and graphics card stand, safe one-click limits (like the GPU power limit), and a step-by-step plan for the rest.	Cómo están tu CPU, memoria y gráfica, límites seguros en un clic y un plan paso a paso para el resto.	Como estão sua CPU, memória e placa, limites seguros em um clique e um plano passo a passo para o resto.
-Refresh rate, monitor details, screen tests (dead pixels, motion blur) and frame presentation tweaks for smoother motion.	Frecuencia, datos del monitor, pruebas de pantalla (píxeles muertos, desenfoque) y ajustes para un movimiento más fluido.	Taxa, dados do monitor, testes de tela (pixels mortos, borrão) e ajustes para um movimento mais fluido.
+Refresh rate, brightness and HDR of each monitor, overclocking several monitors at once, screen tests and tweaks for smoother motion.	Frecuencia, brillo y HDR de cada monitor, overclock de varios monitores a la vez, pruebas de pantalla y ajustes para un movimiento más fluido.	Taxa, brilho e HDR de cada monitor, overclock de vários monitores ao mesmo tempo, testes de tela e ajustes para um movimento mais fluido.
 Play at 4:3 or any lower resolution stretched (or native), with scaling and refresh rate choices and per-game settings for Valorant and Fortnite.	Juega en 4:3 o menos estirado (o nativo), con escalado, frecuencia y ajustes por juego para Valorant y Fortnite.	Jogue em 4:3 ou menos esticado (ou nativo), com escala, taxa e opções por jogo para Valorant e Fortnite.
 Vibrance, brightness, contrast, gamma and color temperature with live preview, presets including the OLED look, and dark mode.	Intensidad, brillo, contraste, gamma y temperatura con vista previa, preajustes como el aspecto OLED, y modo oscuro.	Vibração, brilho, contraste, gama e temperatura com prévia, predefinições como o visual OLED, e modo escuro.
 Mouse, keyboard and system latency tweaks for responsive input.	Ajustes de latencia de ratón, teclado y sistema para una respuesta rápida.	Ajustes de latência de mouse, teclado e sistema para uma resposta rápida.
@@ -11793,6 +11915,49 @@ Smaller clips	Clips más pequeños	Clipes menores
 Right-click a clip in the Game Hub for a copy that fits on Discord, or only the last 30 seconds.	Clic derecho en un clip del Game Hub para una copia que cabe en Discord o solo los últimos 30 segundos.	Clique direito em um clipe do Game Hub para uma cópia que cabe no Discord ou só os últimos 30 segundos.
 More small tools	Más herramientas pequeñas	Mais ferramentas pequenas
 Window places, speaker test, DLSS versions, best time to play, FPS goal, cores per game, and the app with a controller.	Lugar de las ventanas, prueba de altavoces, versiones de DLSS, mejor hora para jugar, meta de FPS, núcleos por juego y la app con mando.	Lugar das janelas, teste de alto-falantes, versões de DLSS, melhor hora para jogar, meta de FPS, núcleos por jogo e o app com controle.
+The driver takes a new refresh rate for a monitor only once per PC start. Restart the PC, then test this one.	El controlador acepta una nueva frecuencia por monitor solo una vez por cada inicio del PC. Reinicia el PC y prueba esta.	O driver aceita uma nova taxa por monitor só uma vez a cada início do PC. Reinicie o PC e teste esta.
+Monitor overclock	Overclock del monitor	Overclock do monitor
+Test the new refresh rates	Probar las nuevas frecuencias	Testar as novas taxas
+Remove overclock	Quitar el overclock	Remover o overclock
+Check for skipped frames	Comprobar si se salta fotogramas	Ver se pula quadros
+Make it the main monitor	Convertir en monitor principal	Tornar o monitor principal
+Turn HDR on	Activar HDR	Ligar HDR
+Turn HDR off	Desactivar HDR	Desligar HDR
+Monitor brightness	Brillo del monitor	Brilho do monitor
+Monitor contrast	Contraste del monitor	Contraste do monitor
+All monitors	Todos los monitores	Todos os monitores
+{1} (was {2})	{1} (antes {2})	{1} (antes {2})
+Runs your monitors faster than they are sold for. Move one slider or several, then test them together. Go up in steps of 5 to 10 Hz; a higher one may need a PC restart in between. A black screen is normal when it is too much: wait, and after 15 seconds everything goes back by itself. Not every monitor can do it, and makers do not cover it.	Hace que tus monitores vayan más rápido de lo que anuncia el fabricante. Mueve uno o varios controles y pruébalos juntos. Sube de 5 a 10 Hz cada vez; para subir más quizá haya que reiniciar el PC. Una pantalla negra es normal si es demasiado: espera, y a los 15 segundos todo vuelve solo. No todos los monitores pueden, y la garantía no lo cubre.	Faz seus monitores rodarem mais rápido do que o anunciado. Mova um ou vários controles e teste todos juntos. Suba de 5 a 10 Hz por vez; para subir mais talvez seja preciso reiniciar o PC. Tela preta é normal quando passa do limite: espere, e em 15 segundos tudo volta sozinho. Nem todo monitor consegue, e a garantia não cobre.
+Overclocking from here needs a monitor on an NVIDIA card. With AMD: AMD Software > Display > Custom Resolutions. With Intel: Intel Graphics Software > Display.	El overclock desde aquí necesita un monitor conectado a una gráfica NVIDIA. Con AMD: AMD Software > Pantalla > Resoluciones personalizadas. Con Intel: Intel Graphics Software > Pantalla.	O overclock por aqui precisa de um monitor ligado a uma placa NVIDIA. Com AMD: AMD Software > Tela > Resoluções personalizadas. Com Intel: Intel Graphics Software > Tela.
+Not connected to an NVIDIA card.	No está conectado a una gráfica NVIDIA.	Não está ligado a uma placa NVIDIA.
+Set it to {1} Hz above first: it can do that without an overclock.	Ponlo antes a {1} Hz arriba: llega sin overclock.	Coloque antes em {1} Hz acima: ele chega lá sem overclock.
+Set the monitor to its own (native) resolution first, then overclock it.	Pon antes el monitor en su resolución nativa y luego haz el overclock.	Coloque antes o monitor na resolução nativa e depois faça o overclock.
+The monitor did not get the new refresh rate, so everything was put back.	El monitor no recibió la nueva frecuencia, así que todo volvió a como estaba.	O monitor não recebeu a nova taxa, então tudo voltou como era.
+The NVIDIA driver refused these refresh rates (error {1}). Try a lower one, or one monitor at a time.	El controlador de NVIDIA rechazó estas frecuencias (error {1}). Prueba una más baja o un monitor cada vez.	O driver da NVIDIA recusou essas taxas (erro {1}). Tente uma menor ou um monitor por vez.
+The NVIDIA driver did not save the overclock (error {1}), so the old refresh rate is back.	El controlador de NVIDIA no guardó el overclock (error {1}), así que volvió la frecuencia anterior.	O driver da NVIDIA não salvou o overclock (erro {1}), então a taxa anterior voltou.
+The overclock is saved in the NVIDIA driver, but Windows did not switch to it for good. After a restart, pick the new refresh rate above.	El overclock está guardado en el controlador de NVIDIA, pero Windows no lo fijó. Tras reiniciar, elige arriba la nueva frecuencia.	O overclock está salvo no driver da NVIDIA, mas o Windows não o fixou. Depois de reiniciar, escolha a nova taxa acima.
+The new refresh rate is on, but Windows did not save it: after a restart the old one is back.	La nueva frecuencia está activa, pero Windows no la guardó: al reiniciar vuelve la anterior.	A nova taxa está ativa, mas o Windows não a salvou: ao reiniciar, a anterior volta.
+Not every monitor went back. Connect the monitors you overclocked and try again.	No todos los monitores volvieron. Conecta los que tienen overclock e inténtalo otra vez.	Nem todos os monitores voltaram. Conecte os que têm overclock e tente de novo.
+Your monitors run at their normal refresh rate again.	Tus monitores vuelven a su frecuencia normal.	Seus monitores voltaram à taxa normal.
+Your monitor overclock is removed too.	También se quita el overclock del monitor.	O overclock do monitor também é removido.
+Your monitor did not take that. Check that DDC/CI is on in its own menu.	Tu monitor no lo aceptó. Comprueba que DDC/CI esté activado en su propio menú.	Seu monitor não aceitou. Veja se DDC/CI está ligado no menu dele.
+Your main monitor is at its highest refresh rate, but another one is not. Turn on "Use your monitor's highest refresh rate" below.	Tu monitor principal va a su frecuencia más alta, pero otro no. Activa abajo "Usar la frecuencia más alta de tu monitor".	Seu monitor principal está na maior taxa, mas outro não. Ative abaixo "Usar a maior taxa do seu monitor".
+Answer the question at the top first: Keep or Go back.	Responde antes a la pregunta de arriba: Mantener o Volver.	Responda antes à pergunta no topo: Manter ou Voltar.
+Stretched to fill your screen. Set the same size inside the game. More sizes, and which monitor: Stretched Res page.	Estirada para llenar tu pantalla. Pon el mismo tamaño en el juego. Más tamaños y en qué monitor: página Res. estirada.	Esticada para preencher sua tela. Coloque o mesmo tamanho no jogo. Mais tamanhos e em qual monitor: página Res. esticada.
+Keep windows open when a monitor turns off	Dejar las ventanas abiertas al apagarse un monitor	Manter as janelas abertas quando um monitor desliga
+Windows 11 minimizes the windows of a monitor that turns off or is unplugged. This leaves them open on the monitors that stay.	Windows 11 minimiza las ventanas de un monitor que se apaga o se desconecta. Esto las deja abiertas en los monitores que quedan.	O Windows 11 minimiza as janelas de um monitor que desliga ou é desconectado. Isto as deixa abertas nos monitores que ficam.
+Taskbar only on the main monitor	Barra de tareas solo en el monitor principal	Barra de tarefas só no monitor principal
+The other monitors get no taskbar, so games, chats and videos there have the whole screen.	Los demás monitores se quedan sin barra de tareas, así los juegos, chats y vídeos tienen toda la pantalla.	Os outros monitores ficam sem barra de tarefas, assim jogos, chats e vídeos têm a tela inteira.
+Each taskbar shows only its own windows	Cada barra de tareas muestra solo sus ventanas	Cada barra de tarefas mostra só as suas janelas
+With a taskbar on every monitor, an open window has its button only on the monitor it is on.	Con una barra de tareas en cada monitor, una ventana abierta tiene su botón solo en el monitor donde está.	Com uma barra de tarefas em cada monitor, uma janela aberta tem seu botão só no monitor em que está.
+Run one or several monitors faster than they are sold for. You test it first, and it goes back by itself.	Haz que uno o varios monitores vayan más rápido de lo anunciado. Primero lo pruebas, y vuelve solo.	Faça um ou vários monitores rodarem mais rápido do que o anunciado. Você testa antes, e volta sozinho.
+HDR is on for this monitor, so Windows ignores these sliders, except vibrance. Turn HDR off on the Display page to use them.	Este monitor tiene el HDR activado, así que Windows ignora estos controles, menos la vibración. Desactiva el HDR en la página Pantalla para usarlos.	O HDR está ligado neste monitor, então o Windows ignora estes controles, menos a vibração. Desligue o HDR na página Tela para usá-los.
+Every monitor on its own	Cada monitor por separado	Cada monitor por conta própria
+Refresh rate, HDR, brightness and contrast for each monitor, and a button to make it the main one.	Frecuencia, HDR, brillo y contraste de cada monitor, y un botón para hacerlo el principal.	Taxa, HDR, brilho e contraste de cada monitor, e um botão para torná-lo o principal.
+Stretched on any monitor	Estirada en cualquier monitor	Esticada em qualquer monitor
+Pick which monitor gets the stretched resolution. Games and the hotkey use it too.	Elige qué monitor usa la resolución estirada. Los juegos y el atajo también lo usan.	Escolha qual monitor usa a resolução esticada. Os jogos e o atalho também usam.
+Colors for each monitor	Colores para cada monitor	Cores para cada monitor
+Set colors and resolution for one monitor or all of them. Colors now also work with several monitors connected.	Ajusta colores y resolución de un monitor o de todos. Los colores ahora también funcionan con varios monitores conectados.	Ajuste cores e resolução de um monitor ou de todos. As cores agora também funcionam com vários monitores conectados.
 '@
 $Langs = [ordered]@{ '' = 'English'; es = "Espa$([char]0xF1)ol"; pt = "Portugu$([char]0xEA)s" }
 function Read-Lang([string]$To) {   # English -> translation
@@ -12845,14 +13010,139 @@ function Get-MonitorInfo {
             Maker = $(if ($edid) { $(if ($PnpMakers[$edid.Maker]) { $PnpMakers[$edid.Maker] } else { $edid.Maker }) })
             Link = $(if ($DcTech[$m[3]]) { $DcTech[$m[3]] } else { 'Other' }); Hz = [double]$m[4]; MaxHz = [int]$m[10]
             Hdr = $(if ($m[5] -ne '1') { 'not supported' } elseif ($m[6] -eq '1') { 'on' } else { 'off' }); Bits = [int]$m[7]
-            W = [int]$m[8]; H = [int]$m[9]; Main = $m[11] -eq '0' -and $m[12] -eq '0'
+            Path = $m[1]; W = [int]$m[8]; H = [int]$m[9]; Main = $m[11] -eq '0' -and $m[12] -eq '0'
             NativeW = $edid.W; NativeH = $edid.H; Inch = $edid.Inch; Cm = $edid.Cm; Serial = $edid.Serial
             Year = $(if ($edid -and $edid.Year -gt 1995) { $edid.Year }); Week = $(if ($edid.Week -ge 1 -and $edid.Week -le 53) { $edid.Week })
         }
     }
 }
+function Get-Mons {   # for picking one: the main monitor first, each with a label of its own
+    $l = @(Get-MonitorInfo | Sort-Object Gdi -Unique | Sort-Object { -not $_.Main }); $n = @{}
+    foreach ($m in $l) { $n[$m.Name]++; $m | Add-Member Label "$($m.Name)$(if ($n[$m.Name] -gt 1) { " #$($n[$m.Name])" })$(if ($m.Main) { ' (main)' })" -PassThru }
+}
+function Show-MonPick($Row, [string]$Cur, [bool]$All, [scriptblock]$Click) {   # gives '' for the main monitor, '*' for all, else the device path
+    $l = @(Get-Mons); $Row.Children.Clear(); $Row.Visibility = if ($l.Count -gt 1) { 'Visible' } else { 'Collapsed' }; if ($l.Count -lt 2) { return }
+    foreach ($x in @(if ($All) { , @('All monitors', '*') }) + @($l | ForEach-Object { , @($_.Label, $(if ($_.Main) { '' } else { $_.Path })) })) { $b = New-Pill $x[0] ($x[1] -eq $Cur) $x[1] $Click; $b.Margin = '0,0,6,6'; [void]$Row.Children.Add($b) }
+}
+function New-MonSlider([string]$Label, [int]$Min, [int]$Max, [int]$Val, $Tag, [string]$Name, [scriptblock]$Changed) {   # $Tag.Text is the number behind the slider
+    $d = New-Object Windows.Controls.DockPanel -Property @{ Margin = '0,8,0,0'; Width = 640; HorizontalAlignment = 'Left' }
+    $l = New-Object Windows.Controls.TextBlock -Property @{ Text = $Label; Style = $Window.FindResource('Small'); Width = 200; VerticalAlignment = 'Center'; TextTrimming = 'CharacterEllipsis' }
+    $v = New-Object Windows.Controls.TextBlock -Property @{ Text = "$Val"; Style = $Window.FindResource('Small'); Width = 130; Margin = '12,0,0,0'; VerticalAlignment = 'Center' }; [Windows.Controls.DockPanel]::SetDock($v, 'Right'); $Tag.Text = $v
+    $s = New-Object Windows.Controls.Slider -Property @{ Minimum = $Min; Maximum = $Max; Value = $Val; SmallChange = 1; LargeChange = 5; TickFrequency = 1; IsSnapToTickEnabled = $true; VerticalAlignment = 'Center'; Tag = $Tag }
+    [Windows.Automation.AutomationProperties]::SetName($s, $Name); $s.Add_ValueChanged($Changed); foreach ($e in $l, $v, $s) { [void]$d.Children.Add($e) }; $d
+}
+function Test-ScreenBusy { if ($script:ScreenWait -or $script:Keep -or $StretchTimer.IsEnabled) { Set-Status 'Answer the question at the top first: Keep or Revert.' $true; $true } }
+function Edit-Screens([string]$Snap, [string]$Dev, [string]$What, [int]$Value) {   # a screen setup with one thing changed: Hdr 0/1, or Main
+    $l = @($Snap -split ';' | ForEach-Object { , ($_ -split ',') }); $me = @($l | Where-Object { $_[9] -eq $Dev } | ForEach-Object { , $_ }); if ($me.Count -ne 1) { return }; $me = $me[0]
+    if ($What -eq 'Hdr') { $me[0] = $Value } else { $x = [int]$me[5]; $y = [int]$me[6]; foreach ($s in $l) { $s[5] = [int]$s[5] - $x; $s[6] = [int]$s[6] - $y } }   # the main screen is the one at 0,0
+    @($l | ForEach-Object { $_ -join ',' }) -join ';'
+}
+# a refresh rate for one or more monitors: @(@{ Gdi; Path; W; H; Hz }) in $script:MonPlan
+function Test-MonPlan { foreach ($m in $script:MonPlan) { $m.Gdi = Get-MonGdi $m.Path; if (-not $m.Gdi) { return $false } }; $true }   # before every step: Windows can swap the \\.\DISPLAYn names when a mode changes
+$MonHzDo = @{
+    Go = { if ($SelfTest -or $ScreenshotDir) { return -9 }; if (-not (Test-MonPlan)) { return -1 }; foreach ($m in $script:MonPlan) { $r = [HT.Native]::SetMode($m.W, $m.H, $m.Hz, $m.Gdi, 0); if ($r -ne 0) { return $r } }; 0 }
+    Save = { [void](Test-MonPlan); foreach ($m in $script:MonPlan) { if ([HT.Native]::SetMode($m.W, $m.H, $m.Hz, $m.Gdi, 1) -ne 0) { Set-Status 'The new refresh rate is on, but Windows did not save it: after a restart the old one is back.' $true } } } }
+function Add-MonTools($Box, $M) {
+    $w = New-Object Windows.Controls.WrapPanel -Property @{ Margin = '0,12,0,0' }; $now = [HT.Native]::CurrentMode($M.Gdi)
+    $hz = @(Get-ModeHz $M.W $M.H $M.Gdi); $hz = @($hz | Where-Object { ($_ + 1) -notin $hz } | Select-Object -First 7)   # 59 and 60 are the same rate
+    foreach ($h in $hz) { $on = $h - $now[2] -in 0, 1; $b = New-Pill "$h Hz" $on @{ Gdi = $M.Gdi; Path = $M.Path; W = $M.W; H = $M.H; Hz = $h } { if (Test-ScreenBusy) { return }; $script:MonPlan = @($this.Tag); Start-ScreenSwitch '' $MonHzDo }; $b.IsEnabled = -not $on; $b.Margin = '0,0,6,6'; [Windows.Automation.AutomationProperties]::SetName($b, "$h Hz: $($M.Name)"); [void]$w.Children.Add($b) }
+    $x = @(if ($M.Hdr -eq 'on') { , @('Turn HDR off', 'Hdr', 0) } elseif ($M.Hdr -eq 'off') { , @('Turn HDR on', 'Hdr', 1) }; if (-not $M.Main) { , @('Make it the main monitor', 'Main', 0) })
+    foreach ($i in $x) { $b = New-Pill $i[0] $false @($M.Path, $i[1], $i[2]) { if (Test-ScreenBusy) { return }; $n = Edit-Screens (Get-ScreensNow) $this.Tag[0] $this.Tag[1] $this.Tag[2]; if ($n) { Start-ScreenSwitch $n } else { Set-Status (Get-ScreensError -1) $true } }; $b.Margin = '0,0,6,6'; [Windows.Automation.AutomationProperties]::SetName($b, "$($i[0]): $($M.Name)"); [void]$w.Children.Add($b) }
+    $d = New-Object Windows.Controls.StackPanel; $script:DdcBox[$M.Gdi] = $d; foreach ($e in $w, $d) { [void]$Box.Children.Add($e) }
+}
+# brightness and contrast in the monitor itself. Asking takes ~0.1 s per question, so it never happens on the window's thread
+$DdcWork = { param($A) ConvertTo-Json -Compress @(foreach ($g in $A.Gdi) { foreach ($c in 0x10, 0x12) { $r = [HT.Native]::Ddc($g, $c, -1); if ($r) { @{ G = $g; C = $c; Now = $r[0]; Max = $r[1] } } } }) }
+$script:DdcBox = @{}; $script:DdcWant = @{}; $script:DdcWas = @{}
+$DdcTimer = New-Object Windows.Threading.DispatcherTimer; $DdcTimer.Interval = [TimeSpan]::FromMilliseconds(250)   # a moment after the slider stops: monitors are slow, and some store every value
+$DdcTimer.Add_Tick({ $DdcTimer.Stop(); $l = @($script:DdcWant.Values); $script:DdcWant = @{}; if ($l -and -not $SelfTest -and -not $ScreenshotDir) { Invoke-Bg { param($A) foreach ($x in $A.L) { if (-not [HT.Native]::Ddc($x.G, $x.C, $x.V)) { 'no' } } } @{ L = $l } { param($out) if ($out) { Set-Status 'Your monitor did not take that. Check that DDC/CI is on in its own menu.' $true } } } })
+function Get-DdcText([string]$Key, [int]$V) { "$V$(if ($script:DdcWas[$Key] -ne $V) { " (was $($script:DdcWas[$Key]))" })" }
+function Show-Ddc([string]$Json) {
+    foreach ($b in $script:DdcBox.Values) { $b.Children.Clear() }
+    foreach ($x in @(try { $Json | ConvertFrom-Json | ForEach-Object { $_ } } catch { })) {
+        $b = $script:DdcBox["$($x.G)"]; if (-not $b) { continue }; $k = "$($x.G)|$($x.C)"; if ($null -eq $script:DdcWas[$k]) { $script:DdcWas[$k] = [int]$x.Now }; $n = if ($x.C -eq 0x10) { 'Monitor brightness' } else { 'Monitor contrast' }; $tag = @{ G = "$($x.G)"; C = [byte]$x.C; K = $k }
+        [void]$b.Children.Add((New-MonSlider $n 0 $x.Max $x.Now $tag $n { $t = $this.Tag; $v = [int]$this.Value; $t.Text.Text = Get-DdcText $t.K $v; $script:DdcWant[$t.K] = @{ G = $t.G; C = $t.C; V = $v }; $DdcTimer.Stop(); $DdcTimer.Start() })); $tag.Text.Text = Get-DdcText $k $x.Now
+    }
+}
+
+# monitor overclock: saved as "device path|width,height,hz,hz before"
+# The NVIDIA driver can refuse a rate the monitor does not list. Then the rate is listed for Windows (EDID_OVERRIDE, a Windows feature; nothing is written to the monitor).
+# The driver reads that once per PC start and keeps it until the next one, so those rates stay hidden here (MonGone = "device path#hz|start number") unless one is kept.
+$BootId = "$((Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters' 'BootId').Value)"
+function Update-GoneHz { [HT.Native]::GoneHz = [string[]]@(foreach ($x in @($AppSettings.MonGone)) { if ("$x" -match '^(.+)#(\d+)\|(\d+)$' -and $Matches[3] -eq $BootId) { "$($Matches[1])|$($Matches[2])" } }) }
+Update-GoneHz
+function Get-KeptHz([string]$Path) { [int]@("$(Get-GameOpt 'MonOc' $Path)" -split ',')[2] }
+function Get-EdidRates([int]$Hz, [int]$Old, [int]$Kept) { @(@($Hz) + $(if ($Kept) { $Kept }) + @(for ($h = $Hz - 5; $h -gt $Old; $h -= 5) { $h }) | Select-Object -Unique -First 5) }   # lower ones too: then stepping down needs no restart
+function Set-EdidHz([string]$Path, [int[]]$Hz) {   # none = take it out again. $true = done
+    $id = $Path -replace '^\\\\\?\\' -replace '#\{.*$' -replace '#', '\'; $k = "HKLM:\SYSTEM\CurrentControlSet\Enum\$id\Device Parameters"; $o = "$k\EDID_OVERRIDE"; $mine = [bool](Get-GameOpt 'MonEdid' $Path); $Hz = @($Hz | Where-Object { $_ })
+    if (-not $Hz -and -not $mine) { return $true }
+    if ($id -notmatch '^DISPLAY\\[^\\]+\\[^\\]+$' -or -not (Test-Path -LiteralPath $k)) { return $false }
+    if ((Test-Path -LiteralPath $o) -and -not $mine) { return $false }   # made by another program such as CRU: not ours to change
+    try {
+        if ($Hz) { $g = Get-MonGdi $Path; $n = [HT.Native]::EdidAdd([byte[]](Get-ItemProperty -LiteralPath $k -ErrorAction Stop).EDID, [byte[]]@($Hz | ForEach-Object { [HT.Native]::EdidTiming($g, $_) })); if (-not $n) { return $false }; Set-GameOpt 'MonEdid' $Path '1' }
+        if (Test-Path -LiteralPath $o) { Remove-Item -LiteralPath $o -Recurse -Force -ErrorAction Stop }
+        if ($Hz) { [void](New-Item $o -Force -ErrorAction Stop); for ($i = 0; $i -lt $n.Length / 128; $i++) { [void](New-ItemProperty -LiteralPath $o -Name "$i" -PropertyType Binary -Value ([byte[]]$n[(128 * $i)..(128 * $i + 127)]) -ErrorAction Stop) } }
+        else { Set-GameOpt 'MonEdid' $Path '' }
+        $true
+    } catch { $false }
+}
+function Add-MonRates {   # lists the rates of $script:MonPlan and tries them again. Gives the NVIDIA error, -5 = only after a restart. The 0 Hz note marks a monitor that had its turn
+    foreach ($m in $script:MonPlan) { if (@([HT.Native]::GoneHz | Where-Object { $_.StartsWith("$($m.Path)|") }).Count) { return -5 } }
+    foreach ($m in $script:MonPlan) {
+        $l = Get-EdidRates $m.Hz $m.Old (Get-KeptHz $m.Path); if (-not (Set-EdidHz $m.Path $l)) { return -1 }
+        foreach ($h in @(0) + $l) { if ($h -ne (Get-KeptHz $m.Path) -or -not $h) { Set-GameOpt 'MonGone' "$($m.Path)#$h" $BootId } }
+        & "$env:SystemRoot\System32\pnputil.exe" /restart-device ($m.Path -replace '^\\\\\?\\' -replace '#\{.*$' -replace '#', '\') | Out-Null   # so the driver reads it now
+    }
+    Update-GoneHz; $r = -1; for ($i = 0; $i -lt 12 -and $r -eq -1; $i++) { Start-Sleep -Milliseconds 700; if (Test-MonPlan) { $r = [HT.Native]::NvTry([string[]]@($script:MonPlan.Gdi), [int[]]@($script:MonPlan.Hz)) } }; $r
+}
+$MonOcDo = @{
+    Go = { if ($SelfTest -or $ScreenshotDir) { return -9 }; if (-not (Test-MonPlan)) { return -1 }; $r = [HT.Native]::NvTry([string[]]@($script:MonPlan.Gdi), [int[]]@($script:MonPlan.Hz))
+        if ($r -eq -1) { $r = Add-MonRates }
+        if ($r -eq 0) { Start-Sleep -Milliseconds 800 }; if ($r -eq 0 -and (Test-MonPlan) -and @($script:MonPlan | Where-Object { [math]::Abs([HT.Native]::NvHz($_.Gdi) - 1000 * $_.Hz) -gt 1000 })) { $r = -4 }; $r }
+    Back = { [void](Test-MonPlan); [HT.Native]::NvTryEnd([string[]]@($script:MonPlan.Gdi | Where-Object { $_ })); foreach ($m in $script:MonPlan) { if (Get-GameOpt 'MonEdid' $m.Path) { [void](Set-EdidHz $m.Path (Get-KeptHz $m.Path)) } } }
+    Fail = { param($r) switch ($r) { -3 { 'Set the monitor to its own (native) resolution first, then overclock it.' } -5 { 'The driver takes a new refresh rate for a monitor only once per PC start. Restart the PC, then test this one.' } -4 { 'The monitor did not get the new refresh rate, so everything was put back.' } default { "The NVIDIA driver refused these refresh rates (error $r). Try a lower one, or one monitor at a time." } } }
+    Save = {
+        [void](Test-MonPlan); $r = [HT.Native]::NvKeep([string[]]@($script:MonPlan.Gdi))
+        if ($r -ne 0) { & $MonOcDo.Back; [void](Set-ScreensBack $script:ScreenOld); Set-Status "The NVIDIA driver did not save the overclock (error $r), so the old refresh rate is back." $true; return }
+        $bad = 0; foreach ($m in $script:MonPlan) {
+            $was = "$(Get-GameOpt 'MonOc' $m.Path)" -split ','; $new = "$($m.W),$($m.H),$($m.Hz),$(if ($was.Count -eq 4) { $was[3] } else { $m.Old })"; Set-GameOpt 'MonOc' $m.Path $new
+            if ([HT.Native]::SetMode($m.W, $m.H, $m.Hz, (Get-MonGdi $m.Path), 1) -ne 0) { $bad++ }
+            if ($was.Count -eq 4 -and [int]$was[2] -ne $m.Hz) { [void][HT.Native]::NvDrop((Get-MonGdi $m.Path), [int]$was[0], [int]$was[1], [int]$was[2]) }
+            if (Get-GameOpt 'MonEdid' $m.Path) { [void](Set-EdidHz $m.Path $m.Hz) }; Set-GameOpt 'MonGone' "$($m.Path)#$($m.Hz)" ''; Update-GoneHz   # from the next start only the kept rate is listed
+            Add-History 'monoc' "Monitor overclock $($m.Hz) Hz" 'Applied'
+        }
+        if ($bad) { Set-Status 'The overclock is saved in the NVIDIA driver, but Windows did not switch to it for good. After a restart, pick the new refresh rate above.' $true } } }
+function Undo-MonOc {   # gives the title when something did not go back
+    if ($SelfTest -or $ScreenshotDir) { return }; $bad = $false
+    foreach ($x in @($AppSettings.MonOc)) {
+        if ("$x" -notmatch '^(.+)\|(\d+),(\d+),(\d+),(\d+)$') { continue }; $p = $Matches[1]; $w, $h, $hz, $old = [int]$Matches[2], [int]$Matches[3], [int]$Matches[4], [int]$Matches[5]
+        $g = Get-MonGdi $p; if ($null -eq $g) { $bad = $true; continue }; $c = [HT.Native]::CurrentMode($g)
+        if ([math]::Abs($c[2] - $hz) -le 1 -and [HT.Native]::SetMode($c[0], $c[1], $old, $g, 1) -ne 0 -and [HT.Native]::SetMode($w, $h, $old, $g, 1) -ne 0) { $bad = $true; continue }
+        if ([HT.Native]::NvDrop((Get-MonGdi $p), $w, $h, $hz) -eq 0) { Set-GameOpt 'MonOc' $p ''; if (Get-GameOpt 'MonEdid' $p) { Set-GameOpt 'MonGone' "$p#$hz" $BootId; Update-GoneHz }; Add-History 'monoc' 'Monitor overclock' 'Undone' } else { $bad = $true }
+    }
+    foreach ($x in @($AppSettings.MonEdid)) { if ("$x" -match '^(.+)\|\d+$' -and -not (Get-GameOpt 'MonOc' $Matches[1]) -and -not (Set-EdidHz $Matches[1])) { $bad = $true } }
+    if ($bad) { 'Monitor overclock' }
+}
+function Show-MonOc {
+    $ui.MonOcList.Children.Clear(); $script:MonOcRows = @(); $ui.BtnMonOcUndo.Visibility = if (@(@($AppSettings.MonOc) + @($AppSettings.MonEdid) | Where-Object { $_ }).Count) { 'Visible' } else { 'Collapsed' }
+    $l = if ($ScreenshotDir) { @('Main monitor', 165), @('Second monitor', 144) | ForEach-Object { [pscustomobject]@{ Label = $_[0]; Hz = $_[1]; MaxHz = $_[1]; Gdi = ''; Path = ''; W = 1920; H = 1080 } } } else { @(Get-Mons) }
+    foreach ($m in $l) {
+        $hz = [int][math]::Round($m.Hz); $why = if (-not $ScreenshotDir -and [HT.Native]::NvHz($m.Gdi) -le 0) { 'Not connected to an NVIDIA card.' } elseif ($m.MaxHz - $hz -gt 1) { "Set it to $($m.MaxHz) Hz above first: it can do that without an overclock." }
+        if ($why) { [void]$ui.MonOcList.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = "$($m.Label): $([HT.Live]::Of($why))"; Style = $Window.FindResource('Small'); Margin = '0,8,0,0'; TextWrapping = 'Wrap' })); continue }
+        $tag = @{ M = $m; Hz = $hz; Old = $hz }; [void]$ui.MonOcList.Children.Add((New-MonSlider $m.Label $hz ([int][math]::Min(1000, $hz * 1.4)) $hz $tag "Refresh rate: $($m.Label)" { $t = $this.Tag; $t.Hz = [int]$this.Value; $t.Text.Text = "$($t.Hz) Hz$(if ($t.Hz -gt $t.Old) { " (+$($t.Hz - $t.Old))" })"; $ui.BtnMonOc.IsEnabled = [bool]@($script:MonOcRows | Where-Object { $_.Hz -gt $_.Old }).Count }))
+        $tag.Text.Text = "$hz Hz"; $script:MonOcRows += $tag
+    }
+    $ui.BtnMonOc.IsEnabled = $false; $ui.BtnMonOc.Visibility = if ($script:MonOcRows) { 'Visible' } else { 'Collapsed' }
+    $ui.TxtMonOc.Text = if ($script:MonOcRows) { 'Runs your monitors faster than they are sold for. Move one slider or several, then test them together. Go up in steps of 5 to 10 Hz; a higher one may need a PC restart in between. A black screen is normal when it is too much: wait, and after 15 seconds everything goes back by itself. Not every monitor can do it, and makers do not cover it.' }
+        else { 'Overclocking from here needs a monitor on an NVIDIA card. With AMD: AMD Software > Display > Custom Resolutions. With Intel: Intel Graphics Software > Display.' }
+}
+$ui.BtnMonOc.Add_Click({
+    if (Test-ScreenBusy) { return }; $l = @($script:MonOcRows | Where-Object { $_.Hz -gt $_.Old }); if (-not $l) { return }
+    $script:MonPlan = @($l | ForEach-Object { [pscustomobject]@{ Gdi = $_.M.Gdi; Path = $_.M.Path; W = $_.M.W; H = $_.M.H; Hz = $_.Hz; Old = $_.Old } }); Start-ScreenSwitch '' $MonOcDo
+})
+$ui.BtnMonOcUndo.Add_Click({ if (Test-ScreenBusy) { return }; $b = Undo-MonOc; Show-Display; if ($b) { Set-Status 'Not every monitor went back. Connect the monitors you overclocked and try again.' $true } else { Set-Status 'Your monitors run at their normal refresh rate again.' } })
+$ui.BtnMonOcSkip.Add_Click({ Start-Process explorer.exe '"https://www.testufo.com/frameskipping"' })
 function Show-Monitors {
-    $ui.MonList.Children.Clear()
+    $ui.MonList.Children.Clear(); $script:DdcBox = @{}
     $mons = @(Get-MonitorInfo | Sort-Object { -not $_.Main })
     if (-not $mons) { $t = New-Object Windows.Controls.TextBlock; $t.Text = 'No monitor information available.'; $t.Style = $Window.FindResource('Small'); [void]$ui.MonList.Children.Add($t); return }
     foreach ($m in $mons) {
@@ -12869,7 +13159,7 @@ function Show-Monitors {
   <TextBlock Text="$(ConvertTo-XmlText $_[1])" Foreground="White" FontSize="17" FontWeight="SemiBold" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
   <TextBlock Text="$(ConvertTo-XmlText $_[2])" Foreground="$(if ($_[3]) { '#FFB648' } else { '#9A9AA2' })" FontSize="11.5" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/></StackPanel></Border>
 "@ }) -join ''
-        [void]$ui.MonList.Children.Add([HT.Theme]::Parse(@"
+        $card = [HT.Theme]::Parse(@"
 <Border Margin="0,0,0,10" CornerRadius="10" Background="#111113" BorderBrush="$(if ($m.Main) { '#FF2E4A' } else { '#232327' })" BorderThickness="1.5" Padding="18,16" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
   <StackPanel>
     <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
@@ -12881,17 +13171,20 @@ function Show-Monitors {
     <UniformGrid Columns="6" Margin="-5,0">$cx</UniformGrid>
   </StackPanel>
 </Border>
-"@))
+"@); Add-MonTools $card.Child $m; [void]$ui.MonList.Children.Add($card)
     }
+    if ($ScreenshotDir) { Show-Ddc (ConvertTo-Json @($mons | ForEach-Object { @{ G = $_.Gdi; C = 16; Now = 75; Max = 100 }, @{ G = $_.Gdi; C = 18; Now = 50; Max = 100 } })) }
+    elseif (-not $SelfTest) { Invoke-Bg $DdcWork @{ Gdi = @($mons.Gdi) } { param($out) Show-Ddc $out } }
 }
 function Show-Display {
-    Show-Monitors
-    $h = [HT.Native]::DisplayHz()
+    Show-Monitors; Show-MonOc
+    $h = [HT.Native]::DisplayHz(); $low = @(Get-HzList | Where-Object { $_.Max - $_.Hz -gt 1 }).Count
     $ui.TxtMonHz.Text = if ($h[0]) { "$($h[0]) Hz" } else { 'Unknown refresh rate' }
     $ui.TxtMonSub.Text = if (-not $h[1]) { 'Could not read your main monitor.' }
-        elseif ($h[0] -lt $h[1]) { "Your main monitor can run at $($h[1]) Hz at this resolution. Turn on ""Use your monitor's highest refresh rate"" below." }
+        elseif ($h[1] - $h[0] -gt 1) { "Your main monitor can run at $($h[1]) Hz at this resolution. Turn on ""Use your monitor's highest refresh rate"" below." }
+        elseif ($low) { 'Your main monitor is at its highest refresh rate, but another one is not. Turn on "Use your monitor''s highest refresh rate" below.' }
         else { 'Your main monitor is already at its highest refresh rate.' }
-    $ui.TxtMonSub.Foreground = if ($h[0] -lt $h[1]) { '#FFB648' } else { '#9A9AA2' }
+    $ui.TxtMonSub.Foreground = if ($low) { '#FFB648' } else { '#9A9AA2' }
 }
 $ui.BtnDispAdv.Add_Click({ Start-Process 'ms-settings:display-advanced' })
 
@@ -13828,11 +14121,24 @@ $ColorPresets = [ordered]@{
 }
 $ColorSliders = [ordered]@{ Vib = 'SlVib'; Bright = 'SlBright'; Contrast = 'SlContrast'; Gamma = 'SlGamma'; Temp = 'SlTemp' }
 function Read-ColorFile {
-    $c = $ColorDefault.Clone()
-    if (Test-Path $ColorFile) { try { $j = Get-Content $ColorFile -Raw | ConvertFrom-Json; foreach ($k in $ColorSliders.Keys) { if ($null -ne $j.$k) { $c[$k] = [int]$j.$k } } } catch { } }
+    $script:ColorMore = @{}; $c = $ColorDefault.Clone()
+    if (Test-Path $ColorFile) {
+        try {
+            $j = Get-Content $ColorFile -Raw | ConvertFrom-Json; foreach ($k in $ColorSliders.Keys) { if ($null -ne $j.$k) { $c[$k] = [int]$j.$k } }
+            if ($j.More) { foreach ($p in $j.More.PSObject.Properties) { $o = $ColorDefault.Clone(); foreach ($k in $ColorSliders.Keys) { if ($null -ne $p.Value.$k) { $o[$k] = [int]$p.Value.$k } }; $script:ColorMore[$p.Name] = $o } }
+        } catch { }
+    }
     $c
 }
-$script:ColorKept = Read-ColorFile
+# ColorKept is the main monitor, ColorMore the others by device path. ColorDraft holds what the Keep question is about, ColorBase what a monitor without kept colors had
+$script:ColorKept = Read-ColorFile; $script:ColorDraft = @{}; $script:ColorBase = @{}; $script:ColorDev = ''
+function Get-KeptColor([string]$Path) { if (-not $Path) { $script:ColorKept } elseif ($script:ColorMore[$Path]) { $script:ColorMore[$Path] } elseif ($script:ColorBase[$Path]) { $script:ColorBase[$Path] } else { $ColorDefault } }
+function Get-OtherMons { foreach ($x in [HT.Native]::Screens()) { if (-not $x[2]) { $x[1] } } }
+function Get-ColorPaths { if ($script:ColorDev -eq '*') { ''; Get-OtherMons } else { $script:ColorDev } }
+function Save-ColorFile {
+    New-Item $DataDir -ItemType Directory -Force | Out-Null
+    if (Test-NoColors) { Remove-Item $ColorFile -ErrorAction SilentlyContinue } else { $j = $script:ColorKept.Clone(); $j.More = $script:ColorMore; $j | ConvertTo-Json -Depth 4 | Set-Content $ColorFile }
+}
 function Get-ColorUi { $c = @{}; foreach ($k in $ColorSliders.Keys) { $c[$k] = [int]$ui[$ColorSliders[$k]].Value }; $c }
 function Set-ColorUi($c) {
     $script:ColorLoading = $true
@@ -13847,9 +14153,11 @@ function Update-ColorLabels {
     $ui.ValTemp.Text = if ($c.Temp -lt 0) { "warmer $(-$c.Temp)" } elseif ($c.Temp -gt 0) { "cooler $($c.Temp)" } else { 'neutral' }
 }
 function Test-ColorDefault($c) { -not @($ColorSliders.Keys | Where-Object { $c[$_] -ne $ColorDefault[$_] }).Count }
-function Set-ScreenColor($c) {
-    $ok = [HT.Native]::SetGamma($c.Bright / 100, $c.Contrast / 100, $c.Gamma / 100, $c.Temp / 100)
-    if ($NvOk) { [void][HT.Native]::SetVibrance($c.Vib) }
+function Test-NoColors { (Test-ColorDefault $script:ColorKept) -and -not $script:ColorMore.Count }
+function Set-ScreenColor($c, [string]$Path) {
+    $g = Get-MonGdi $Path; if ($null -eq $g) { return }
+    $ok = [HT.Native]::SetGamma($c.Bright / 100, $c.Contrast / 100, $c.Gamma / 100, $c.Temp / 100, $g)
+    if ($NvOk) { [void][HT.Native]::SetVibrance($c.Vib, $g) }
     if (-not $ok) {   # Windows refuses strong gamma curves until GdiIcmGammaRange is raised, which needs one restart
         try { Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ICM' 'GdiIcmGammaRange' 256 'DWord' } catch { }
         Set-Status 'Windows refused this color change. With HDR on, Windows ignores these sliders (turn HDR off to use them). Otherwise the range limit is now lifted: restart your PC once.' $true
@@ -13870,9 +14178,13 @@ while (Test-Path `$f) {
         try {
             `$c = Get-Content `$f -Raw | ConvertFrom-Json
             if (-not `$c.Gamma) { throw 'no colors' }   # gamma 0 would be a black screen
-            `$g = (`$c.Bright / 100), (`$c.Contrast / 100), (`$c.Gamma / 100), (`$c.Temp / 100)
-            if (-not [HT.Native]::GammaIs(`$g[0], `$g[1], `$g[2], `$g[3])) { [void][HT.Native]::SetGamma(`$g[0], `$g[1], `$g[2], `$g[3]) }
-            if (`$i % 6 -eq 0) { `$v = [HT.Native]::GetVibrance(); if (`$v -ge 0 -and `$v -ne [int]`$c.Vib) { [void][HT.Native]::SetVibrance([int]`$c.Vib) } }
+            `$mons = [HT.Native]::Screens(); if (-not `$mons.Count) { `$mons = , @('', '', '1') }
+            foreach (`$m in `$mons) {
+                `$x = if (`$m[2]) { `$c } elseif (`$c.More) { `$c.More.(`$m[1]) }; if (-not `$x -or -not `$x.Gamma) { continue }
+                `$g = (`$x.Bright / 100), (`$x.Contrast / 100), (`$x.Gamma / 100), (`$x.Temp / 100)
+                if (-not [HT.Native]::GammaIs(`$g[0], `$g[1], `$g[2], `$g[3], `$m[0])) { [void][HT.Native]::SetGamma(`$g[0], `$g[1], `$g[2], `$g[3], `$m[0]) }
+                if (`$i % 6 -eq 0) { `$v = [HT.Native]::GetVibrance(`$m[0]); if (`$v -ge 0 -and `$v -ne [int]`$x.Vib) { [void][HT.Native]::SetVibrance([int]`$x.Vib, `$m[0]) } }
+            }
         } catch { }
     }
     `$i++; Start-Sleep -Seconds 5
@@ -13880,7 +14192,7 @@ while (Test-Path `$f) {
 "@
 }
 function Update-ColorKeeper {
-    if (Test-ColorDefault $script:ColorKept) { Unregister-ScheduledTask -TaskName $ColorTask -Confirm:$false -ErrorAction SilentlyContinue; return }
+    if (Test-NoColors) { Unregister-ScheduledTask -TaskName $ColorTask -Confirm:$false -ErrorAction SilentlyContinue; return }
     try {
         Set-Content $ColorKeeperFile (Get-ColorKeeperScript) -Encoding UTF8
         $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
@@ -13893,8 +14205,8 @@ function Update-ColorKeeper {
     } catch { Set-Status "Colors are kept while $AppName is open, but they could not be made permanent: $($_.Exception.Message)" $true }
 }
 function Reset-ScreenColor {
-    $script:ColorKept = $ColorDefault.Clone(); Remove-Item $ColorFile -ErrorAction SilentlyContinue
-    Set-ScreenColor $ColorDefault; Update-ColorKeeper
+    $l = @('') + @($script:ColorMore.Keys); $script:ColorKept = $ColorDefault.Clone(); $script:ColorMore = @{}; $script:ColorBase = @{}; Remove-Item $ColorFile -ErrorAction SilentlyContinue
+    foreach ($p in $l) { Set-ScreenColor $ColorDefault $p }; Update-ColorKeeper
 }
 
 # the Keep / Revert bar: one pending change at a time; nothing confirmed in 15 s goes back by itself
@@ -13962,28 +14274,32 @@ $ScreenTimer.Add_Tick({
     $g = $script:ScreenWait; if (-not $g) { $ScreenTimer.Stop(); return }; Close-GuardPipe $g
     if (-not $g.Ready.IsCompleted) { if (((Get-Date) - $g.At).TotalSeconds -lt 15) { return } }
     $ScreenTimer.Stop(); $script:ScreenWait = $null
-    if ($g.Ready.IsCompleted -and "$(try { $g.Ready.Result } catch { })" -eq 'READY') { Complete-ScreenSwitch $g.Old $g.New } else { try { $g.P.Kill() } catch { }; Set-Status 'Not switched: the helper that puts your screens back if something goes wrong did not start.' $true }
+    if ($g.Ready.IsCompleted -and "$(try { $g.Ready.Result } catch { })" -eq 'READY') { Complete-ScreenSwitch $g.Old $g.New $g.Do } else { try { $g.P.Kill() } catch { }; Set-Status 'Not switched: the helper that puts your screens back if something goes wrong did not start.' $true }
 })
-function Complete-ScreenSwitch([string]$Old, [string]$New) {   # the helper is watching now
+function Complete-ScreenSwitch([string]$Old, [string]$New, $Do) {   # the helper is watching now. $Do = @{ Go; Save; Back; Fail } for a change that is not a whole setup
     try { [IO.File]::WriteAllText($ScreenUndoFile, $Old) } catch { Set-Status "Not switched: $($_.Exception.Message)" $true; return }
-    $script:ScreenOld = $Old; $script:ScreenNew = $New; $r = Set-ScreensNow $New 0x80
-    if ($r -eq 0 -and -not (Test-ScreensSame (Get-ScreensNow) $New -NoHdr)) { $r = -4 }
-    if ($r -ne 0) { [void](Set-ScreensBack $Old); Remove-Item -LiteralPath $ScreenUndoFile -Force -ErrorAction SilentlyContinue; Set-Status $(if ($r -eq -4) { 'Windows picked other values than the saved ones, so your screens were put back.' } else { Get-ScreensError $r }) $true; return }
-    Start-Keep 'screens' { if ((Set-ScreensBack $script:ScreenOld) -ne 0) { Set-Status 'Windows did not take the old setup back. Restart the PC to get it.' $true }; Remove-Item -LiteralPath $ScreenUndoFile -Force -ErrorAction SilentlyContinue; Show-Monitors; Show-ScreenSets } {
+    $script:ScreenOld = $Old; $script:ScreenNew = $New; $script:ScreenDo = $Do; $r = if ($Do) { & $Do.Go } else { Set-ScreensNow $New 0x80 }
+    if ($r -eq 0 -and -not $Do -and -not (Test-ScreensSame (Get-ScreensNow) $New -NoHdr)) { $r = -4 }
+    if ($r -ne 0) { if ($Do.Back) { & $Do.Back }; [void](Set-ScreensBack $Old); Remove-Item -LiteralPath $ScreenUndoFile -Force -ErrorAction SilentlyContinue; Set-Status $(if ($Do.Fail) { & $Do.Fail $r } elseif ($r -eq -4) { 'Windows picked other values than the saved ones, so your screens were put back.' } else { Get-ScreensError $r }) $true; return }
+    Start-Keep 'screens' { if ($script:ScreenDo.Back) { & $script:ScreenDo.Back }; if ((Set-ScreensBack $script:ScreenOld) -ne 0) { Set-Status 'Windows did not take the old setup back. Restart the PC to get it.' $true }; Remove-Item -LiteralPath $ScreenUndoFile -Force -ErrorAction SilentlyContinue; Show-Display; Show-ScreenSets } {
         Remove-Item -LiteralPath $ScreenUndoFile -Force -ErrorAction SilentlyContinue   # first, so the helper lets go
-        Set-AppSetting 'NativeMode' $null   # it may be of another main screen
+        if ($script:ScreenDo) { & $script:ScreenDo.Save; Show-Display; Show-ScreenSets; return }
+        Set-AppSetting 'NativeMode' $null; Set-AppSetting 'NativeModes' $null   # they may be of other resolutions
         if ((Set-ScreensNow $script:ScreenNew 0x280) -ne 0) { Set-Status 'The setup is on, but Windows did not save it: after a restart the old one is back.' $true } }
-    Show-Monitors; Show-ScreenSets; $ui.PageDisplay.ScrollToTop(); [void]$ui.BtnRevert2.Focus()
-    if (-not (Test-ScreensSame (Get-ScreensNow) $New)) { Set-Status 'Your screens are switched, but HDR stayed as it was.' $true }
+    Show-Display; Show-ScreenSets; $ui.PageDisplay.ScrollToTop(); [void]$ui.BtnRevert2.Focus()
+    if (-not $Do -and -not (Test-ScreensSame (Get-ScreensNow) $New)) { Set-Status 'Your screens are switched, but HDR stayed as it was.' $true }
+}
+function Start-ScreenSwitch([string]$New, $Do) {
+    $old = Get-ScreensNow; if (-not $old) { Set-Status 'Windows does not tell this PC''s screen setup, or two screens show the same picture. Use "Extend these displays" in Windows.' $true; return }
+    if (-not $Do) { $r = Set-ScreensNow $New 0x40; if ($r -ne 0) { Set-Status (Get-ScreensError $r) $true; return } }
+    try { $script:ScreenWait = Start-ScreenGuard (Get-ScreenGuardScript $old $PID) } catch { Set-Status "Not switched: $($_.Exception.Message)" $true; return }
+    $script:ScreenWait.Old = $old; $script:ScreenWait.New = $New; $script:ScreenWait.Do = $Do; Set-Status 'Switching your screens in a moment...'; $ScreenTimer.Start()
 }
 function Switch-Screens([string]$Name) {
-    if ($script:ScreenWait -or $script:Keep -or $StretchTimer.IsEnabled) { Set-Status 'Answer the question at the top first: Keep or Revert.' $true; return }
-    $new = "$(Get-GameOpt 'DispProfiles' $Name)"; $old = Get-ScreensNow
-    if (-not $old) { Set-Status 'Windows does not tell this PC''s screen setup, or two screens show the same picture. Use "Extend these displays" in Windows.' $true; return }
-    if (Test-ScreensSame $old $new) { Set-Status "$Name is already on."; return }
-    $r = Set-ScreensNow $new 0x40; if ($r -ne 0) { Set-Status (Get-ScreensError $r) $true; return }
-    try { $script:ScreenWait = Start-ScreenGuard (Get-ScreenGuardScript $old $PID) } catch { Set-Status "Not switched: $($_.Exception.Message)" $true; return }
-    $script:ScreenWait.Old = $old; $script:ScreenWait.New = $new; Set-Status 'Switching your screens in a moment...'; $ScreenTimer.Start()
+    if (Test-ScreenBusy) { return }
+    $new = "$(Get-GameOpt 'DispProfiles' $Name)"
+    if (Test-ScreensSame (Get-ScreensNow) $new) { Set-Status "$Name is already on."; return }
+    Start-ScreenSwitch $new
 }
 function Get-ScreenNames { @(@($AppSettings.DispProfiles) | ForEach-Object { $i = "$_".LastIndexOf('|'); if ($i -gt 0) { "$_".Substring(0, $i) } }) }
 function Show-ScreenSets {
@@ -14010,29 +14326,31 @@ $ui.BtnScreenSave.Add_Click({
     Set-GameOpt 'DispProfiles' $n $s; Show-ScreenSets; Set-Status "$n saved."
 })
 if (-not $SelfTest -and -not $ScreenshotDir -and (Test-Path -LiteralPath $ScreenUndoFile)) { try { [void](Set-ScreensBack ([IO.File]::ReadAllText($ScreenUndoFile))) } catch { }; Remove-Item -LiteralPath $ScreenUndoFile -Force -ErrorAction SilentlyContinue }   # the PC went down while the question was open
-$ColorRevert = { Set-ColorUi $script:ColorKept; Set-ScreenColor $script:ColorKept }
-$ColorSave = {
-    $script:ColorKept = Get-ColorUi
-    New-Item $DataDir -ItemType Directory -Force | Out-Null
-    if (Test-ColorDefault $script:ColorKept) { Remove-Item $ColorFile -ErrorAction SilentlyContinue } else { $script:ColorKept | ConvertTo-Json | Set-Content $ColorFile }
-    Update-ColorKeeper
-    Set-Status $(if (Test-ColorDefault $script:ColorKept) { 'Colors back to default.' } else { 'Kept. These colors now stay on, even after a restart or a game, until you change them here.' })
+$ColorRevert = {
+    $l = @($script:ColorDraft.Keys); $script:ColorDraft = @{}; foreach ($p in $l) { Set-ScreenColor (Get-KeptColor $p) $p }
+    Set-ColorUi (Get-KeptColor (@(Get-ColorPaths)[0]))
 }
+$ColorSave = {
+    foreach ($p in @($script:ColorDraft.Keys)) { $c = $script:ColorDraft[$p]; if (-not $p) { $script:ColorKept = $c } elseif (Test-ColorDefault $c) { $script:ColorMore.Remove($p); $script:ColorBase.Remove($p) } else { $script:ColorMore[$p] = $c } }
+    $script:ColorDraft = @{}; Save-ColorFile; Update-ColorKeeper
+    Set-Status $(if (Test-NoColors) { 'Colors back to default.' } else { 'Kept. These colors now stay on, even after a restart or a game, until you change them here.' })
+}
+function Set-ColorPreview($C) { Start-Keep 'color' $ColorRevert $ColorSave; foreach ($p in @(Get-ColorPaths)) { $script:ColorDraft[$p] = $C.Clone(); Set-ScreenColor $C $p } }   # on the picked monitor, or all of them
 # the samples are set here, not in the window text: a theme recolors that, and you would judge your screen by wrong colors
 foreach ($x in @($ui.PvGray, '#000000 #1A1A1A #333333 #4D4D4D #666666 #808080 #999999 #B3B3B3 #CCCCCC #E6E6E6 #FFFFFF'), @($ui.PvDark, '#000000 #060606 #0C0C0C #131313 #1A1A1A #222222')) { $h = -split $x[1]; for ($i = 0; $i -lt $h.Count; $i++) { $x[0].Children[$i].Fill = $h[$i] } }
 $ui.PvEnemy.Background = '#C81E3A'
 foreach ($n in $ColorSliders.Values) {
-    $ui[$n].Add_ValueChanged({ if ($script:ColorLoading) { return }; Update-ColorLabels; Start-Keep 'color' $ColorRevert $ColorSave; Set-ScreenColor (Get-ColorUi) })
+    $ui[$n].Add_ValueChanged({ if ($script:ColorLoading) { return }; Update-ColorLabels; Set-ColorPreview (Get-ColorUi) })
 }
 foreach ($k in $ColorPresets.Keys) {
     $b = New-Object Windows.Controls.Button; $b.Style = $Window.FindResource('Ghost'); $b.Content = $k; $b.Tag = $k; $b.Margin = '0,0,8,8'
-    $b.Add_Click({ $c = $ColorPresets[$this.Tag]; Set-ColorUi $c; Start-Keep 'color' $ColorRevert $ColorSave; Set-ScreenColor $c; Set-Status "Previewing $($this.Tag). Click Keep to keep it." })
+    $b.Add_Click({ $c = $ColorPresets[$this.Tag]; Set-ColorUi $c; Set-ColorPreview $c; Set-Status "Previewing $($this.Tag). Click Keep to keep it." })
     [void]$ui.PresetPanel.Children.Add($b)
 }
 function Get-OledColor([int]$Pct) { $c = @{}; foreach ($k in $ColorDefault.Keys) { $c[$k] = [int][math]::Round($ColorDefault[$k] + ($ColorPresets['OLED look'][$k] - $ColorDefault[$k]) * $Pct / 100) }; $c }
 $ui.SlOled.Add_ValueChanged({ $ui.TxtOledPct.Text = "Strength $([int]$ui.SlOled.Value)%"; $AppSettings.OledPct = [int]$ui.SlOled.Value })
 $ui.SlOled.Value = if ([int]$AppSettings.OledPct -ge 20 -and [int]$AppSettings.OledPct -le 100) { [int]$AppSettings.OledPct } else { 100 }
-$ui.BtnOled.Add_Click({ Set-AppSetting 'OledPct' ([int]$ui.SlOled.Value); $c = Get-OledColor $ui.SlOled.Value; Set-ColorUi $c; Start-Keep 'color' $ColorRevert $ColorSave; Set-ScreenColor $c; Set-Status 'Previewing the OLED look. Click Keep to keep it.' })
+$ui.BtnOled.Add_Click({ Set-AppSetting 'OledPct' ([int]$ui.SlOled.Value); $c = Get-OledColor $ui.SlOled.Value; Set-ColorUi $c; Set-ColorPreview $c; Set-Status 'Previewing the OLED look. Click Keep to keep it.' })
 $DarkKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
 $ui.SwDarkMode.IsChecked = (Get-ItemProperty $DarkKey -ErrorAction SilentlyContinue).AppsUseLightTheme -eq 0
 $ui.SwDarkMode.Add_Click({
@@ -14042,13 +14360,17 @@ $ui.SwDarkMode.Add_Click({
 function Show-Color {
     if (-not $script:Keep) {
         if ($NvOk -and -not $script:GameNow.Undo.ColorSet -and (Test-ColorDefault $script:ColorKept)) { $v = [HT.Native]::GetVibrance(); if ($v -ge 50) { $script:ColorKept.Vib = $v } }   # start from the vibrance set in NVIDIA Control Panel
-        Set-ColorUi $script:ColorKept
+        foreach ($p in @(Get-OtherMons)) { if (-not $script:ColorMore[$p]) { $b = $ColorDefault.Clone(); $v = [HT.Native]::GetVibrance((Get-MonGdi $p)); if ($v -ge 50) { $b.Vib = $v }; $script:ColorBase[$p] = $b } }
     }
+    if ($script:ColorDev -notin '', '*' -and $script:ColorDev -notin @(Get-OtherMons)) { $script:ColorDev = '' }   # unplugged, or the main one by now
+    Show-MonPick $ui.ColorMons $script:ColorDev $true { $script:ColorDev = $this.Tag; Show-Color }
+    $p = @(Get-ColorPaths)[0]; Set-ColorUi $(if ($script:ColorDraft[$p]) { $script:ColorDraft[$p] } else { Get-KeptColor $p }); $g = Get-MonGdi $p
     $ui.SlVib.IsEnabled = $NvOk
     $ui.TxtColorNote.Text = if ($NvOk) { 'Vibrance uses your NVIDIA driver (same as NVIDIA Control Panel). The other sliders work on any GPU. Colors you keep stay on until you change them here, even after a restart.' }
         else { 'Digital vibrance needs an NVIDIA GPU (AMD: use Saturation in AMD Software). The other sliders work on any GPU. Colors you keep stay on until you change them here, even after a restart.' }
-    $cur = [HT.Native]::CurrentMode(); $ui.TxtModeCur.Text = "$($cur[0]) x $($cur[1]) @ $($cur[2]) Hz"
-    $modes = @([HT.Native]::ListModes()); $ui.ModeList.ItemsSource = $modes
+    if (@(Get-MonitorInfo | Where-Object { $_.Gdi -eq $g -and $_.Hdr -eq 'on' }).Count) { $ui.TxtColorNote.Text = "HDR is on for this monitor, so Windows ignores these sliders, except vibrance. Turn HDR off on the Display page to use them." }
+    $cur = [HT.Native]::CurrentMode($g); $ui.TxtModeCur.Text = "$($cur[0]) x $($cur[1]) @ $($cur[2]) Hz"
+    $modes = @([HT.Native]::ListModes($g)); $ui.ModeList.ItemsSource = $modes
     $ui.ModeList.SelectedItem = "$($cur[0]) x $($cur[1]) @ $($cur[2]) Hz"; if ($ui.ModeList.SelectedItem) { $ui.ModeList.ScrollIntoView($ui.ModeList.SelectedItem) }
 }
 $ui.ModeList.Add_RequestBringIntoView({ $_.Handled = $true })   # the list scrolls itself; without this the whole page jumps down to it
@@ -14056,11 +14378,13 @@ $ui.BtnModeApply.Add_Click({
     if ($script:ScreenWait -or "$($script:Keep.Kind)" -eq 'screens') { Set-Status 'Answer the question about your screens first: Keep or Revert.' $true; return }
     $m = [regex]::Match("$($ui.ModeList.SelectedItem)", '^(\d+) x (\d+) @ (\d+) Hz$')
     if (-not $m.Success) { Set-Status 'Pick a mode in the list first.' $true; return }
-    if (-not ($script:Keep -and $script:Keep.Kind -eq 'mode')) { $script:ModeOld = [HT.Native]::CurrentMode() }   # a second try goes back to the original, not to the first try
-    $r = [HT.Native]::SetMode([int]$m.Groups[1].Value, [int]$m.Groups[2].Value, [int]$m.Groups[3].Value)
+    $p = @(Get-ColorPaths)[0]; $g = Get-MonGdi $p; if ($null -eq $g) { Show-Color; return }; $again = $script:Keep -and $script:Keep.Kind -eq 'mode'
+    if ($again -and $script:ModePath -ne $p) { Set-Status 'Answer the question at the top first: Keep or Revert.' $true; return }
+    if (-not $again) { $script:ModeOld = [HT.Native]::CurrentMode($g); $script:ModePath = $p }   # a second try goes back to the original, not to the first try
+    $r = [HT.Native]::SetMode([int]$m.Groups[1].Value, [int]$m.Groups[2].Value, [int]$m.Groups[3].Value, $g, 1)
     if ($r -ne 0) { Set-Status "Your screen or driver does not accept that mode (code $r)." $true; return }
     Show-Color
-    Start-Keep 'mode' { $o = $script:ModeOld; [void][HT.Native]::SetMode($o[0], $o[1], $o[2]); Show-Color } { }
+    Start-Keep 'mode' { $o = $script:ModeOld; [void][HT.Native]::SetMode($o[0], $o[1], $o[2], (Get-MonGdi $script:ModePath), 1); Show-Color } { }
 })
 $ui.BtnHdr.Add_Click({ Start-Process 'ms-settings:display-hdr' })
 $ui.BtnScaling.Add_Click({ Start-Process 'ms-settings:display' })
@@ -18198,18 +18522,23 @@ $StretchPresets = @(@(1440, 1080, '4:3 (most popular)'), @(1600, 1200, '4:3'), @
     @(1728, 1080, '16:10'), @(1680, 1050, '16:10'), @(1440, 900, '16:10'), @(1600, 900, '16:9'), @(1280, 720, '16:9'))
 $StretchFits = [ordered]@{ 'Stretch to fill' = 1; 'Centered (black border)' = 2; 'Let the GPU / monitor decide' = 0 }   # Windows' DMDFO_ values
 function Get-StretchFit { $f = $AppSettings.StretchFit; if ($null -ne $f -and [int]$f -in 0, 1, 2) { [int]$f } else { 1 } }
-function Get-ModeHz([int]$W, [int]$H) { @([HT.Native]::ListModes() | ForEach-Object { if ($_ -match "^$W x $H @ (\d+) Hz$") { [int]$Matches[1] } } | Sort-Object -Unique -Descending) }
-function Get-StretchModes {   # @{ 'WxH' = highest Hz } for the main screen
-    $m = @{}; foreach ($x in [HT.Native]::ListModes()) { if ($x -match '^(\d+) x (\d+) @ (\d+) Hz$') { $k = "$($Matches[1])x$($Matches[2])"; if ([int]$Matches[3] -gt [int]$m[$k]) { $m[$k] = [int]$Matches[3] } } }; $m
+function Get-StretchPath { $p = "$($AppSettings.StretchDev)"; if ($p -and $p -in @(Get-OtherMons)) { $p } else { '' } }   # the monitor to stretch; '' = the main one, also when the picked one is unplugged
+function Get-StretchGdi { Get-MonGdi (Get-StretchPath) }
+function Set-NativeSaved([string]$Path, $Mode) { if ($Path) { Set-GameOpt 'NativeModes' $Path $Mode } else { Set-AppSetting 'NativeMode' $Mode } }
+function Get-NativeSaved([string]$Path) { if ($Path) { Get-GameOpt 'NativeModes' $Path } else { $AppSettings.NativeMode } }
+function Get-StretchModes([string]$Gdi = (Get-StretchGdi)) {   # @{ 'WxH' = highest Hz }
+    $m = @{}; foreach ($x in [HT.Native]::ListModes($Gdi)) { if ($x -match '^(\d+) x (\d+) @ (\d+) Hz$') { $k = "$($Matches[1])x$($Matches[2])"; if ([int]$Matches[3] -gt [int]$m[$k]) { $m[$k] = [int]$Matches[3] } } }; $m
 }
 function Get-NativeMode {   # remembered before the first stretch; otherwise the current mode (when not stretched) or the biggest one
-    if ("$($AppSettings.NativeMode)" -match '^(\d+)x(\d+)@(\d+)$') { return @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3]) }
-    $c = [HT.Native]::CurrentMode(); if ([HT.Native]::CurrentFixed() -ne 1) { return $c }
-    $f = @([HT.Native]::ListModes())[0]; if ($f -match '^(\d+) x (\d+) @ (\d+) Hz$') { @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3]) } else { $c }
+    $p = Get-StretchPath; $g = Get-MonGdi $p
+    if ("$(Get-NativeSaved $p)" -match '^(\d+)x(\d+)@(\d+)$') { return @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3]) }
+    $c = [HT.Native]::CurrentMode($g); if ([HT.Native]::CurrentFixed($g) -ne 1) { return $c }
+    $f = @([HT.Native]::ListModes($g))[0]; if ($f -match '^(\d+) x (\d+) @ (\d+) Hz$') { @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3]) } else { $c }
 }
 function Show-Stretch {
-    $c = [HT.Native]::CurrentMode(); $n = Get-NativeMode; $modes = Get-StretchModes
-    $ui.TxtStretchCur.Text = "$($c[0]) x $($c[1]) @ $($c[2]) Hz$(if ([HT.Native]::CurrentFixed() -eq 1 -or $c[0] -ne $n[0]) { '  ·  stretched' })"
+    $g = Get-StretchGdi; $c = [HT.Native]::CurrentMode($g); $n = Get-NativeMode; $modes = Get-StretchModes $g
+    Show-MonPick $ui.StretchMons (Get-StretchPath) $false { if ($StretchTimer.IsEnabled) { Set-Status 'Answer the question at the top first: Keep or Go back.' $true; return }; Set-AppSetting 'StretchDev' $this.Tag; $script:StretchHz = $null; Show-Stretch }
+    $ui.TxtStretchCur.Text = "$($c[0]) x $($c[1]) @ $($c[2]) Hz$(if ([HT.Native]::CurrentFixed($g) -eq 1 -or $c[0] -ne $n[0]) { '  ·  stretched' })"
     $ui.TxtStretchNative.Text = "Normal: $($n[0]) x $($n[1]) @ $($n[2]) Hz"
     if (-not $script:StretchPick) { $script:StretchPick = @(1440, 1080) }
     $ui.StretchPresets.Children.Clear()
@@ -18231,11 +18560,11 @@ function Show-Stretch {
         else { "$($script:StretchPick[0]) x $($script:StretchPick[1]) is not in your screen's list yet. Add it as a custom resolution: NVIDIA Control Panel > Change resolution > Customize > Create custom resolution. AMD Software > Display > Custom Resolutions. Then come back and press Refresh (switch pages)." }
     Show-StretchGames
 }
-function Set-StretchMode([int[]]$M, [int]$Fixed, [int]$Flags) { [HT.Native]::SetScaled($M[0], $M[1], $M[2], $Fixed, $Flags) }
+function Set-StretchMode([int[]]$M, [int]$Fixed, [int]$Flags, [string]$Gdi = (Get-StretchGdi)) { [HT.Native]::SetScaled($M[0], $M[1], $M[2], $Fixed, $Flags, $Gdi) }
 $StretchTimer = New-Object Windows.Threading.DispatcherTimer; $StretchTimer.Interval = [TimeSpan]::FromSeconds(1)
 function Stop-StretchKeep([bool]$Keep) {
     $StretchTimer.Stop(); $ui.StretchKeepBar.Visibility = 'Collapsed'
-    if (-not $Keep) { [void](Set-StretchMode $script:StretchOld 0 $script:StretchFlags); Set-Status 'Changed back.' } else { Set-Status 'Stretched resolution kept.' }
+    if (-not $Keep) { $o = $script:StretchOld; [void](Set-StretchMode $o.Mode $o.Fixed $script:StretchFlags (Get-MonGdi $o.Path)); Set-Status 'Changed back.' } else { Set-Status 'Stretched resolution kept.' }
     Show-Stretch
 }
 $StretchTimer.Add_Tick({ $script:StretchLeft--; if ($script:StretchLeft -le 0) { Stop-StretchKeep $false } else { $ui.TxtStretchKeep.Text = "Keep this resolution? Going back in $($script:StretchLeft) s." } })
@@ -18245,8 +18574,9 @@ $ui.BtnStretchRevert.Add_Click({ Stop-StretchKeep $false })
 $ui.BtnStretchApply.Add_Click({
     if ($script:ScreenWait -or "$($script:Keep.Kind)" -eq 'screens') { Set-Status 'Answer the question about your screens first: Keep or Revert.' $true; return }
     $modes = Get-StretchModes; $k = "$($script:StretchPick[0])x$($script:StretchPick[1])"; if (-not $modes.ContainsKey($k)) { return }
-    if ([HT.Native]::CurrentFixed() -ne 1 -and -not $AppSettings.NativeMode) { $c = [HT.Native]::CurrentMode(); Set-AppSetting 'NativeMode' "$($c[0])x$($c[1])@$($c[2])" }
-    if (-not $StretchTimer.IsEnabled) { $script:StretchOld = [HT.Native]::CurrentMode() }
+    $p = Get-StretchPath; $g = Get-MonGdi $p; $c = [HT.Native]::CurrentMode($g)
+    if ([HT.Native]::CurrentFixed($g) -ne 1 -and -not (Get-NativeSaved $p)) { Set-NativeSaved $p "$($c[0])x$($c[1])@$($c[2])" }
+    if (-not $StretchTimer.IsEnabled) { $script:StretchOld = @{ Mode = $c; Fixed = [HT.Native]::CurrentFixed($g); Path = $p } }
     $script:StretchFlags = if ($ui.SwStretchKeep.IsChecked) { 1 } else { 0 }   # going back undoes a saved mode too
     $hz = if ($script:StretchHz) { $script:StretchHz } else { $modes[$k] }
     $r = Set-StretchMode @($script:StretchPick[0], $script:StretchPick[1], $hz) (Get-StretchFit) $script:StretchFlags
@@ -18258,7 +18588,7 @@ $ui.BtnStretchNative.Add_Click({
     if ($script:ScreenWait -or "$($script:Keep.Kind)" -eq 'screens') { Set-Status 'Answer the question about your screens first: Keep or Revert.' $true; return }
     $r = Set-StretchMode (Get-NativeMode) 0 1   # saved, so a stretch that was kept after restart is undone too
     if ($r -ne 0) { Set-Status "Could not switch back (code $r). Use Windows Display settings." $true; return }
-    Set-AppSetting 'NativeMode' $null; Add-History 'stretch' 'Normal resolution' 'Undone'; Set-Status 'Back to your normal resolution.'; Show-Stretch
+    Set-NativeSaved (Get-StretchPath) $null; Add-History 'stretch' 'Normal resolution' 'Undone'; Set-Status 'Back to your normal resolution.'; Show-Stretch
 })
 $ui.BtnStretchCustom.Add_Click({
     $w = 0; $h = 0
@@ -19607,7 +19937,7 @@ $PageWords.NavCrash += ' pc health drive battery wear cycles uptime restart smar
 $PageWords.NavCross = 'crosshair overlay reticle dot aim center share code'; $PageWords.NavAim = 'aim trainer reaction time test click speed targets accuracy mouse ms'
 $Pages.NavTime = 'PageTime'; $PageWords.NavTime = 'sleep timer shutdown shut down turn off pc later keep awake caffeine break reminder pause weekly recap playtime free games epic steam gog giveaway alert goal limit parental sleep'
 $Pages.NavRoutines = 'PageRoutines'; $PageWords.NavRoutines = 'routine routines automation automatic automate rule rules when then trigger schedule scheduled idle battery charger hot temperature start close program dim mute plan'
-$PageWords.NavMon += ' temperature history graph heat days'; $PageWords.NavAudio += ' mute mic hotkey swap switch output device headset speakers'; $PageWords.NavDisplay += ' screen setup display profile save switch position main hdr second monitor dim dimmer darken other screens'; $PageWords.NavSettings += ' language idioma espanol spanish portuguese portugues matrix theme rain'
+$PageWords.NavDisplay += ' overclock monitor hz brightness contrast ddc hdr main second screen'; $PageWords.NavMon += ' temperature history graph heat days'; $PageWords.NavAudio += ' mute mic hotkey swap switch output device headset speakers'; $PageWords.NavDisplay += ' screen setup display profile save switch position main hdr second monitor dim dimmer darken other screens'; $PageWords.NavSettings += ' language idioma espanol spanish portuguese portugues matrix theme rain'
 $Pages.NavRgb = 'PageRgb'; $PageWords.NavRgb = 'rgb lighting lights led color keyboard mouse headset openrgb dynamic lighting rainbow breathing wave'; $PageWords.NavProfiles = 'fortnite overwatch marvel rivals gta v fivem rainbow six siege r6 roblox fast flags fps limit unlock graphics settings per game competitive'
 $Pages.NavPotato = 'PagePotato'; $PageWords.NavPotato = 'potato graphics low end lowest settings ultra low blurry more fps boost siege r6 fortnite roblox cs2 apex pubg rust tarkov battlefield dota rdr2 minecraft'
 $Pages.NavTips = 'PageTips'; $PageWords.NavTips = 'tips tricks help advice how to more fps lower ping delay shortcuts upgrade ideas for your pc'
@@ -19987,13 +20317,13 @@ function Undo-Everything {   # gives the names of what did not go back
     if (@($b.Keys -like 'fan|*' | Where-Object { $b[$_][0].Cool }).Count) { Undo-Was 'fan' }   # the last change goes back first: the profile was picked on top of the Active cooling tweak
     foreach ($t in $set) { try { [void](Undo-Tweak $t) } catch { $t.Title } }
     if (@($b.Keys -like 'ctx|*').Count -and (Undo-Ctx)) { 'Right-Click Menu' }
-    Undo-Was 'dns'; Undo-Was 'fan'
+    Undo-Was 'dns'; Undo-Was 'fan'; Undo-MonOc
 }
 $ui.BtnRevertAll.Add_Click({
     $b = Read-Backup
-    $set = @(@($Tweaks) + $UpdPause | Where-Object { $b.ContainsKey($_.Id) }); $menu = @($b.Keys -like 'ctx|*').Count; $own = @($b.Keys -match '^(dns|fan)\|').Count
-    if (-not $set -and -not $menu -and -not $own) { Set-Status 'Nothing to revert. No changes have been made by Hype Tweaks.'; return }
-    if ((Show-Dialog $AppName "Restore the original settings for $($set.Count) optimization$(if ($set.Count -ne 1) { 's' })?$(if ($menu) { ' Your changes to the right-click menu go back too.' })$(if ($own) { ' Your DNS servers and cooling settings go back too.' })" @('Revert', 'Cancel') 'question') -ne 'Revert') { return }
+    $set = @(@($Tweaks) + $UpdPause | Where-Object { $b.ContainsKey($_.Id) }); $menu = @($b.Keys -like 'ctx|*').Count; $own = @($b.Keys -match '^(dns|fan)\|').Count; $oc = @($AppSettings.MonOc | Where-Object { $_ }).Count
+    if (-not $set -and -not $menu -and -not $own -and -not $oc) { Set-Status 'Nothing to revert. No changes have been made by Hype Tweaks.'; return }
+    if ((Show-Dialog $AppName "Restore the original settings for $($set.Count) optimization$(if ($set.Count -ne 1) { 's' })?$(if ($menu) { ' Your changes to the right-click menu go back too.' })$(if ($own) { ' Your DNS servers and cooling settings go back too.' })$(if ($oc) { ' Your monitor overclock is removed too.' })" @('Revert', 'Cancel') 'question') -ne 'Revert') { return }
     $fail = @(Undo-Everything); if ($menu) { $script:CtxRows = $null; if ($ui.NavCtx.IsChecked) { Start-Ctx } }
     if ($own) { Show-Dns; Show-FanProfile }; Update-AllSwitches; Show-UpdPause
     if ($fail) { Set-Status "Reverted with errors: $($fail -join ', ')" $true } else { Set-Status "Restored $($set.Count) optimization$(if ($set.Count -ne 1) { 's' }) to original. Restart to fully apply." }
@@ -20799,11 +21129,11 @@ function Test-GmFor([string]$Name) { switch ("$(Get-GameOpt 'GmGames' $Name)") {
 
 # ---------------------------------------------------------------- hotkeys (Ctrl+Alt+S / G / O)
 function Switch-Stretch {   # returns what it did
-    $n = Get-NativeMode; $c = [HT.Native]::CurrentMode()
-    if ([HT.Native]::CurrentFixed() -eq 1 -or $c[0] -ne $n[0]) { [void](Set-StretchMode $n 0 0); return 'Normal resolution' }
+    $n = Get-NativeMode; $w = Get-StretchPath; $g = Get-MonGdi $w; $c = [HT.Native]::CurrentMode($g)
+    if ([HT.Native]::CurrentFixed($g) -eq 1 -or $c[0] -ne $n[0]) { [void](Set-StretchMode $n 0 0); return 'Normal resolution' }
     $p = if ($script:StretchPick) { $script:StretchPick } else { @(1440, 1080) }; $modes = Get-StretchModes; $k = "$($p[0])x$($p[1])"
     if (-not $modes.ContainsKey($k)) { return "$($p[0]) x $($p[1]) is not available on this screen" }
-    if (-not $AppSettings.NativeMode) { Set-AppSetting 'NativeMode' "$($c[0])x$($c[1])@$($c[2])" }
+    if (-not (Get-NativeSaved $w)) { Set-NativeSaved $w "$($c[0])x$($c[1])@$($c[2])" }
     if ((Set-StretchMode @($p[0], $p[1], $modes[$k]) (Get-StretchFit) 0) -eq 0) { "Stretched $($p[0]) x $($p[1])" } else { 'The screen refused that resolution' }
 }
 function Show-Toast([string]$Text) { if (-not $Text) { return }; Set-Status $Text; if ($script:Tray) { $script:Tray.ShowBalloonTip(2500, $AppName, [HT.Live]::Of($Text), [System.Windows.Forms.ToolTipIcon]::None) } }
@@ -21845,7 +22175,7 @@ $AboutInfo = [ordered]@{
     NavPerf = 'CPU, GPU and scheduler tweaks for higher, steadier FPS.'
     NavGpu = 'Live clocks, power, temperature and PCIe link of your graphics card, and tools to tune it.'
     NavOc = 'Where your CPU, memory and graphics card stand, safe one-click limits (like the GPU power limit), and a step-by-step plan for the rest.'
-    NavDisplay = 'Refresh rate, monitor details, screen tests (dead pixels, motion blur) and frame presentation tweaks for smoother motion.'
+    NavDisplay = 'Refresh rate, brightness and HDR of each monitor, overclocking several monitors at once, screen tests and tweaks for smoother motion.'
     NavStretch = 'Play at 4:3 or any lower resolution stretched (or native), with scaling and refresh rate choices and per-game settings for Valorant and Fortnite.'
     NavColor = 'Vibrance, brightness, contrast, gamma and color temperature with live preview, presets including the OLED look, and dark mode.'
     NavInput = 'Mouse, keyboard and system latency tweaks for responsive input.'
@@ -22436,15 +22766,15 @@ function Format-GameColor($C) { @($ColorSliders.Keys | ForEach-Object { [int]$C[
 function Get-GamePlan([string]$Name) { switch ("$(Get-GameOpt 'GamePlan' $Name)") { 'high' { 'high' } 'balanced' { 'balanced' } 'keep' { '' } default { if ((Test-GmFor $Name) -and $AppSettings.GmPower -and -not $DualX3d) { 'high' } else { '' } } } }
 function Get-GameMode([string]$Name) {   # @(w, h, hz, fixed) this game should run at, $null for no change; -1 as hz: the screen does not list that size
     $r = Get-StretchFor $Name; $hz = Get-GameNum 'GameHz' $Name 24 1000; if (-not $r -and -not $hz) { return }
-    $n = if ($r) { $r } else { $c = [HT.Native]::CurrentMode(); @($c[0], $c[1]) }
-    $all = @(Get-ModeHz $n[0] $n[1]); @($n[0], $n[1], $(if (-not $all) { -1 } elseif ($hz -in $all) { $hz } else { $all[0] }), $(if ($r) { Get-StretchFit } else { [HT.Native]::CurrentFixed() }))
+    $n = if ($r) { $r } else { $c = [HT.Native]::CurrentMode((Get-StretchGdi)); @($c[0], $c[1]) }
+    $all = @(Get-ModeHz $n[0] $n[1]); @($n[0], $n[1], $(if (-not $all) { -1 } elseif ($hz -in $all) { $hz } else { $all[0] }), $(if ($r) { Get-StretchFit } else { [HT.Native]::CurrentFixed((Get-StretchGdi)) }))
 }
 function Test-GameSet([string]$Name) { [bool]@('GameDisp', 'StretchGames', 'GameHz', 'GameColor', 'GameVol', 'GameAppVol' | Where-Object { Get-GameOpt $_ $Name }).Count -or "$(Get-GameOpt 'GamePlan' $Name)" -in 'high', 'balanced' }   # does something even with Game Mode off
 function Test-GameSetup($G) { [bool]@($GameKeys | Where-Object { Get-GameOpt $_ $G.Name }).Count }
 # what the PC is set to now; small so the self-test can stand in for them
 function Get-PlanNow { [regex]::Match((powercfg /getactivescheme | Out-String), '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}').Value }
-function Get-ScreenNow { $c = [HT.Native]::CurrentMode(); "$($c[0])x$($c[1])@$($c[2])/$([HT.Native]::CurrentFixed())" }
-function Set-ScreenNow([string]$M) { if ($M -match '^(\d{3,5})x(\d{3,5})@(\d{2,4})/([012])$') { Set-StretchMode @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3]) ([int]$Matches[4]) 0 } else { -1 } }   # not saved in Windows: a restart always brings the normal resolution back
+function Get-ScreenNow([string]$Gdi = (Get-StretchGdi)) { $c = [HT.Native]::CurrentMode($Gdi); "$($c[0])x$($c[1])@$($c[2])/$([HT.Native]::CurrentFixed($Gdi))" }   # of the monitor picked on the Stretched Res page
+function Set-ScreenNow([string]$M, [string]$Gdi = (Get-StretchGdi)) { if ($M -match '^(\d{3,5})x(\d{3,5})@(\d{2,4})/([012])$') { Set-StretchMode @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3]) ([int]$Matches[4]) 0 $Gdi } else { -1 } }   # not saved in Windows: a restart always brings the normal resolution back
 function Get-SoundNow([string]$Id = [HT.MicTest]::DefaultId(0)) { $d = if ($Id) { [HT.MicTest]::Volume($Id) }; if ($d) { @{ Dev = $Id; Vol = [int]$d[1] } } }   # of one device: another may be the default by the time the game closes
 function Test-ColorNow($C) { [HT.Native]::GammaIs($C.Bright / 100, $C.Contrast / 100, $C.Gamma / 100, $C.Temp / 100) }
 function Set-GammaNow($C) { [void][HT.Native]::SetGamma($C.Bright / 100, $C.Contrast / 100, $C.Gamma / 100, $C.Temp / 100) }
@@ -22465,8 +22795,8 @@ function Start-GameSet($S) {
     elseif ($m) {
         $cur = Get-ScreenNow; $want = "$($m[0])x$($m[1])@$($m[2])/$($m[3])"
         if (($cur -replace '/.*') -ne ($want -replace '/.*')) {
-            if (-not $u.Disp -and (Get-StretchFor $n) -and $cur -notmatch '/1$' -and -not $AppSettings.NativeMode) { Set-AppSetting 'NativeMode' ($cur -replace '/.*') }
-            $u.Mode = $cur; $u.ModeSet = $want; Save-GameUndo $u
+            if (-not $u.Disp -and (Get-StretchFor $n) -and $cur -notmatch '/1$' -and -not (Get-NativeSaved (Get-StretchPath))) { Set-NativeSaved (Get-StretchPath) ($cur -replace '/.*') }
+            $u.ModeDev = Get-StretchPath; $u.Mode = $cur; $u.ModeSet = $want; Save-GameUndo $u
             if ((Set-ScreenNow $want) -ne 0) { $u.Remove('Mode'); $u.Remove('ModeSet'); Save-GameUndo $u; $S.Bad = ' The screen refused its resolution.' }
             else { $u.ModeSet = Get-ScreenNow; Save-GameUndo $u }   # what it really became: Windows calls 60 Hz 59 on many screens
         }
@@ -22487,7 +22817,7 @@ function Update-GameSet($S, [int]$Id) {   # every 3 s while it runs
 function Undo-GameSet($U) {   # each thing goes back only if it is still what the game start set: what you changed by hand since stays
     if (-not $U -or -not $U.Count) { return }
     if ("$($U.Plan)" -match '^[0-9a-fA-F-]{36}$' -and (Get-PlanNow) -eq $U.PlanSet) { [void](powercfg /setactive $U.Plan) }
-    if ($U.Mode -and ((Get-ScreenNow) -replace '/.*') -eq ("$($U.ModeSet)" -replace '/.*')) { [void](Set-ScreenNow "$($U.Mode)") }
+    $g = Get-MonGdi "$($U.ModeDev)"; if ($U.Mode -and $null -ne $g -and ((Get-ScreenNow $g) -replace '/.*') -eq ("$($U.ModeSet)" -replace '/.*')) { [void](Set-ScreenNow "$($U.Mode)" $g) }
     $c = Read-GameColor "$($U.ColorSet)"
     if ($c) {
         if (-not $script:Keep -and (Test-ColorNow $c)) { Set-GammaNow $script:ColorKept }
@@ -22547,8 +22877,8 @@ function Show-GamePanel($G) {
     $st = Get-StretchFor $n; $modes = Get-StretchModes; $nat = Get-NativeMode; $c = [ordered]@{ 'No change' = '' }
     foreach ($p in @($StretchPresets) + @(, $script:StretchPick)) { if ($p -and $modes.ContainsKey("$($p[0])x$($p[1])") -and -not ($p[0] -eq $nat[0] -and $p[1] -eq $nat[1]) -and ($p[0] -le $nat[0] -and $p[1] -le $nat[1])) { $c["$($p[0]) x $($p[1])"] = "$($p[0])x$($p[1])" } }
     if ($st) { $c["$($st[0]) x $($st[1])"] = "$($st[0])x$($st[1])" }
-    Add-GameRow $r 'Resolution' 'Stretched to fill your screen. Set the same size inside the game. More sizes: Stretched Res page.' (New-GameChoice 'StretchGames' $c "$(if ($st) { "$($st[0])x$($st[1])" })")
-    $size = if ($st) { $st } else { [HT.Native]::CurrentMode() }; $hz = Get-GameNum 'GameHz' $n 24 1000; $c = [ordered]@{ $(if ($st) { 'Highest' } else { 'No change' }) = '' }
+    Add-GameRow $r 'Resolution' 'Stretched to fill your screen. Set the same size inside the game. More sizes, and which monitor: Stretched Res page.' (New-GameChoice 'StretchGames' $c "$(if ($st) { "$($st[0])x$($st[1])" })")
+    $size = if ($st) { $st } else { [HT.Native]::CurrentMode((Get-StretchGdi)) }; $hz = Get-GameNum 'GameHz' $n 24 1000; $c = [ordered]@{ $(if ($st) { 'Highest' } else { 'No change' }) = '' }
     foreach ($h in @(@(Get-ModeHz $size[0] $size[1] | Select-Object -First 8) + $hz | Where-Object { $_ } | Sort-Object -Unique -Descending)) { $c["$h Hz"] = "$h" }
     Add-GameRow $r 'Refresh rate' "What your screen offers at $($size[0]) x $($size[1])." (New-GameChoice 'GameHz' $c "$hz")
     # colors: presets of the Color page, then fine-tuning
@@ -22693,8 +23023,11 @@ $Window.Add_ContentRendered({
     if (-not $ScreenshotDir) { Show-UpdateResult }
     if (-not $SelfTest) { Start-GpuDrvCheck }
     if (-not $ScreenshotDir) { Start-AppUpdCheck }   # with automatic installs off it only offers the update
-    if (-not $ScreenshotDir -and -not (Test-ColorDefault $script:ColorKept)) {
-        Set-ScreenColor $script:ColorKept
+    if (-not $ScreenshotDir -and -not $SelfTest -and $script:ColorKept.Vib -ne 50 -and "$(Get-Content $ColorFile -Raw -ErrorAction SilentlyContinue)" -notmatch '"More"') {   # before 3.2 the vibrance was for all monitors together
+        foreach ($p in @(Get-OtherMons)) { $c = $ColorDefault.Clone(); $c.Vib = $script:ColorKept.Vib; $script:ColorMore[$p] = $c }; try { Save-ColorFile } catch { }
+    }
+    if (-not $ScreenshotDir -and -not (Test-NoColors)) {
+        foreach ($p in @('') + @($script:ColorMore.Keys)) { Set-ScreenColor (Get-KeptColor $p) $p }
         if ("$(Get-Content $ColorKeeperFile -Raw -ErrorAction SilentlyContinue)".Trim() -ne (Get-ColorKeeperScript).Trim()) { Update-ColorKeeper }   # replace the helper an older version set up
     }
     if (-not $ScreenshotDir) {   # tasks set up by older versions: auto-clean opened a PowerShell window, start with Windows ran at low priority
@@ -22853,6 +23186,10 @@ $ui.BtnUpdManual.Add_Click({ Start-Process explorer.exe $(if ($script:UpdInfo.Pa
 # ---------------------------------------------------------------- what's new: opens by itself once after an update, later from About. One line each: Title | what it does | page (NavX) or Quick
 # To add one: put a line at the top. People see each line once, so old ones can stay. A line for a page that does not exist is caught by the self-test.
 $NewsText = @'
+Monitor overclock | Run one or several monitors faster than they are sold for. You test it first, and it goes back by itself. | NavDisplay
+Every monitor on its own | Refresh rate, HDR, brightness and contrast for each monitor, and a button to make it the main one. | NavDisplay
+Stretched on any monitor | Pick which monitor gets the stretched resolution. Games and the hotkey use it too. | NavStretch
+Colors for each monitor | Set colors and resolution for one monitor or all of them. Colors now also work with several monitors connected. | NavColor
 PC Check | One button finds hidden problems: a slow cable, a monitor on the wrong port, router lag, strict NAT, broken shortcuts and more. | NavCheck
 Tournament mode | One switch turns off the overlay, crosshair, macros and hotkeys before a match, and brings them back after it. | NavCheck
 Stutter finder | A frame test now names the program that was busy when your game stuttered. You can also export every test to a table. | NavFpsTool
@@ -23107,7 +23444,7 @@ function Get-RemoveScript([int]$WaitPid, [string]$Dir) {   # a running exe canno
 }
 function Remove-App {   # $true when the app has to close now
     if (Test-AppBusy) { Set-Status 'Something is still running in the app. Try again when it is finished.' $true; return $false }
-    $a = Show-Dialog 'Remove Hype Tweaks?' "Your tweaks stay on when you only remove the app. Undo first puts back your tweaks, the right-click menu, program settings, DNS, cooling, screen colors and blocked programs. Startup apps and game priorities stay as they are.`n`nYour license and backups stay in $DataDir, in case you come back." @('Undo and remove', 'Only remove', 'Cancel') 'warn'
+    $a = Show-Dialog 'Remove Hype Tweaks?' "Your tweaks stay on when you only remove the app. Undo first puts back your tweaks, the right-click menu, program settings, DNS, cooling, monitor overclock, screen colors and blocked programs. Startup apps and game priorities stay as they are.`n`nYour license and backups stay in $DataDir, in case you come back." @('Undo and remove', 'Only remove', 'Cancel') 'warn'
     if ($a -notin 'Undo and remove', 'Only remove') { return $false }
     if ($a -eq 'Undo and remove') {
         $bad = @(Undo-Everything) + @(foreach ($p in @((Read-Progs).Values)) { try { [void](Undo-Prog $p.Exe) } catch { Split-Path $p.Exe -Leaf } }); if (Test-Path -LiteralPath $ColorFile) { Reset-ScreenColor }
@@ -23127,7 +23464,7 @@ $ui.BtnUndoAll.Add_Click({ $ui.BtnRevertAll.RaiseEvent((New-Object Windows.Route
 $ui.BtnResetApp.Add_Click({
     if ((Show-Dialog 'Reset app settings?' "Puts the Settings switches back to default, resets your screen colors and forgets the selected game profile.`n`nYour tweaks, backups, saved configs, macros, added games, notes and license are kept." @('Reset', 'Cancel') 'warn') -ne 'Reset') { return }
     # your own things stay, above all SpecOrig: the only record of the real part names after a rename on LARP Specs
-    $keep = @{}; foreach ($k in 'SpecOrig', 'SpecCpu', 'NativeMode', 'Macros', 'MacroPick', 'CustomGames', 'Sounds', 'DispProfiles', 'GameDisp', 'HiddenGames', 'WidgetNotes', 'SeenVersion', 'TabsLayout', 'WelcomeSeen', 'DefExcl', 'Simple', 'Looks', 'GameUndo', 'OffAt', 'OffSleep', 'MicMuted') { if ($null -ne $AppSettings[$k]) { $keep[$k] = $AppSettings[$k] } }
+    $keep = @{}; foreach ($k in 'SpecOrig', 'SpecCpu', 'NativeMode', 'NativeModes', 'StretchDev', 'MonOc', 'MonEdid', 'MonGone', 'Macros', 'MacroPick', 'CustomGames', 'Sounds', 'DispProfiles', 'GameDisp', 'HiddenGames', 'WidgetNotes', 'SeenVersion', 'TabsLayout', 'WelcomeSeen', 'DefExcl', 'Simple', 'Looks', 'GameUndo', 'OffAt', 'OffSleep', 'MicMuted') { if ($null -ne $AppSettings[$k]) { $keep[$k] = $AppSettings[$k] } }
     foreach ($k in 'SaveDirs', 'SaveRoot', 'SaveKeep', 'SaveAuto', 'Routines', 'RoutineUndo', 'NewsSeen', 'DbkRoot', 'GmPlan', 'GameColor', 'CrossGame', 'StretchGames') { if ($null -ne $AppSettings[$k]) { $keep[$k] = $AppSettings[$k] } }
     Set-ClipHist $false
     Remove-Item $SettingsFile, "$SettingsFile.bak", $ProfileFile -ErrorAction SilentlyContinue
@@ -26386,6 +26723,36 @@ exit 87
             Remove-Sound 101; if (@(Get-Sounds).Count -ne 1 -or (Get-GameOpt 'HotkeyMap' '101') -or -not (Test-Path $wav)) { throw 'remove sound' }; [HT.Board]::Stop(0); $ui.NavDash.IsChecked = $true
         } finally { foreach ($k in $keep.Keys) { $AppSettings[$k] = $keep[$k] }; Remove-Item $SettingsFile -Force -ErrorAction SilentlyContinue; $SettingsFile = $sf0; [HT.Files]::Delete($d) }
     }
+    & {   # several monitors: only read, every change goes to a stand-in
+        $l = @(Get-HzList); if (-not $l -or @($l | Where-Object { $_.Hz -le 0 -or $_.Max -lt $_.Hz }).Count) { throw "refresh rates: $($l | Out-String)" }
+        if ($null -ne (Get-MonGdi 'nowhere') -or $null -eq (Get-MonGdi)) { throw 'monitor by path' }
+        foreach ($m in $l) { if ([HT.Native]::SetMode($m.W, $m.H, $m.Hz, $m.Gdi, 2) -ne 0 -or [HT.Native]::SetScaled(123, 77, 1, 1, 2, $m.Gdi) -ne -2) { throw "modes of $($m.Gdi)" }
+            $z = [HT.Native]::NvHz($m.Gdi); if ($z -gt 0 -and [math]::Abs($z / 1000 - $m.Hz) -gt 1.5) { throw "signal of $($m.Gdi): $z, Windows says $($m.Hz)" } }
+        if ((& $MonOcDo.Go) -ne -9 -or (& $MonHzDo.Go) -ne -9) { throw 'a test could change a real monitor' }
+        $d1 = '\\?\DISPLAY#AAA1234#5&1&0&UID1#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}'; $d2 = $d1 -replace 'AAA', 'BBB'; $a = "0,2560,1440,165000,1000,0,0,1,1,$d1;-1,1920,1080,60000,1001,2560,-40,1,1,$d2"
+        if ((Edit-Screens $a $d1 'Hdr' 1) -ne ($a -replace '^0', '1') -or (Edit-Screens $a $d2 'Main' 0) -ne "0,2560,1440,165000,1000,-2560,40,1,1,$d1;-1,1920,1080,60000,1001,0,0,1,1,$d2" -or (Edit-Screens $a 'x' 'Main' 0)) { throw 'edit a screen setup' }
+        $t = $Tweaks | Where-Object Id -eq 'maxhz'; $x = @(& $t.Merge @(60) @("60 $d2", "75 $d1") $t); $y = @(& $t.Merge @("60 $d2") @("120 $d2") $t); if ($x.Count -ne 3 -or $y.Count -ne 1 -or $y[0] -ne "60 $d2") { throw "refresh rate backup: $x / $y" }; & $t.Revert @("60 $d2")   # not connected: nothing happens
+        $keep = @{}; foreach ($k in 'StretchDev', 'NativeMode', 'NativeModes', 'MonOc', 'MonEdid') { $keep[$k] = $AppSettings[$k]; $AppSettings[$k] = $null }; $ck = $script:ColorKept; $cm = $script:ColorMore; $cd = $script:ColorDev; $cf = $ColorFile
+        try {
+            $ColorFile = Join-Path $env:TEMP "ht-mon-$PID.json"; $ColorPause = "$ColorFile.pause"; $pc = @{ Log = @() }; $script:Keep = $null
+            function Set-AppSetting($n, $v) { $AppSettings[$n] = $v }; function Get-OtherMons { $d1; $d2 }; function Update-ColorKeeper { }; function Set-ScreenColor($c, [string]$p) { $pc.Log += "$($p.Length):$($c.Gamma)" }
+            if (Get-StretchPath) { throw 'stretch: not the main monitor' }; $AppSettings.StretchDev = $d2; if ((Get-StretchPath) -ne $d2) { throw 'stretch: picked monitor' }; $AppSettings.StretchDev = 'gone'; if (Get-StretchPath) { throw 'stretch: unplugged monitor' }
+            Set-NativeSaved '' '1920x1080@144'; Set-NativeSaved $d1 '1x1@1'; Set-NativeSaved $d2 '2560x1440@60'; Set-NativeSaved $d1 $null; if ((Get-NativeSaved '') -ne '1920x1080@144' -or (Get-NativeSaved $d1) -or (Get-NativeSaved $d2) -ne '2560x1440@60') { throw 'normal resolution per monitor' }
+            # colors: one monitor, then another while the question waits; Revert puts back both, Keep saves both and only them
+            $script:ColorKept = $ColorDefault.Clone(); $script:ColorMore = @{}; $script:ColorBase = @{}; $script:ColorDraft = @{}; $c = $ColorDefault.Clone(); $c.Gamma = 125
+            $script:ColorDev = $d1; Set-ColorPreview $c; $script:ColorDev = $d2; Set-ColorPreview $c; Stop-Keep $false; if (($pc.Log -join ' ') -notmatch '^\d+:125 \d+:125 \d+:100 \d+:100$' -or $script:ColorMore.Count -or $script:ColorDraft.Count -or (Test-Path $ColorFile)) { throw "colors revert: $($pc.Log -join ' ')" }
+            $script:ColorDev = $d2; Set-ColorPreview $c; Stop-Keep $true; $script:ColorMore = @{}; $script:ColorKept = Read-ColorFile; if ($script:ColorMore.Count -ne 1 -or $script:ColorMore[$d2].Gamma -ne 125 -or $script:ColorKept.Gamma -ne 100 -or (Test-NoColors)) { throw 'colors of one monitor' }
+            $script:ColorDev = '*'; $pc.Log = @(); Set-ColorPreview $ColorDefault; Stop-Keep $true; if ($pc.Log.Count -ne 3 -or -not (Test-NoColors) -or (Test-Path $ColorFile)) { throw 'colors of all monitors' }
+            Set-GameOpt 'MonOc' $d1 '1920,1080,165,144'; Show-MonOc; if ($ui.BtnMonOcUndo.Visibility -ne 'Visible' -or $ui.MonOcList.Children.Count -ne @(Get-Mons).Count) { throw 'monitor overclock list' }
+            foreach ($r in $script:MonOcRows) { $s = @($ui.MonOcList.Children | ForEach-Object { $_.Children } | Where-Object { $_.Tag -eq $r })[0]; $s.Value += 7; if ($r.Hz -ne $r.Old + 7 -or -not $ui.BtnMonOc.IsEnabled -or $r.Text.Text -notmatch '\(\+7\)') { throw "overclock slider: $($r.Hz)" } }
+            Show-Monitors; $g = @($script:DdcBox.Keys)[0]; $script:DdcWas = @{}; Show-Ddc "[{`"G`":`"$($g -replace '\\', '\\')`",`"C`":16,`"Now`":75,`"Max`":100}]"; $b = $script:DdcBox[$g].Children[0]; $b.Children[2].Value = 60; if ($b.Children[1].Text -ne '60 (was 75)' -or @($script:DdcWant.Values)[0].V -ne 60) { throw "monitor brightness: $($b.Children[1].Text)" }; Show-Ddc 'junk'
+        } finally { $DdcTimer.Stop(); $script:DdcWant = @{}; $script:DdcWas = @{}; foreach ($k in $keep.Keys) { $AppSettings[$k] = $keep[$k] }; Remove-Item $ColorFile, $ColorPause -ErrorAction SilentlyContinue; $ColorFile = $cf; $script:ColorKept = $ck; $script:ColorMore = $cm; $script:ColorDev = $cd; $script:ColorDraft = @{}; $script:Keep = $null; Set-ColorUi $ck }
+        foreach ($to in 'es', 'pt') { $m = Read-Lang $to; foreach ($x in 'Monitor overclock', 'Test the new refresh rates', 'Remove overclock', 'Make it the main monitor', 'Monitor brightness', 'All monitors', $ui.TxtMonOc.Text) { if (-not $m.ContainsKey($x)) { throw "not translated ($to): $x" } } }
+    }
+    $e = New-Object byte[] 256; $e[126] = 1; $e[128] = 2; $n = [HT.Native]::EdidAdd($e, [byte[]](1..20)); if ($n.Length -ne 384 -or $n[126] -ne 2 -or $n[264] -ne 1 -or [HT.Native]::EdidAdd($e, $null) -or [HT.Native]::EdidAdd([byte[]](1..100), [byte[]](1..20))) { throw 'monitor data' }; $b20 = [byte[]](1..20); $b20[3] = 8; $n2 = [HT.Native]::EdidAdd($e, $b20); if ([HT.Native]::EdidAdd($n2, $b20).Length -ne 384 -or $n2[126] -ne 2 -or $e[126] -ne 1) { throw 'monitor data stacked' }
+    if ((Get-EdidRates 260 240 0) -join ',' -ne '260,255,250,245' -or (Get-EdidRates 300 200 220) -join ',' -ne '300,220,295,290,285') { throw 'listed rates' }
+    foreach ($x in @(0, 127), @(256, 383), @(257, 284)) { $s = 0; $n[$x[0]..$x[1]] | ForEach-Object { $s += $_ }; if ($s % 256) { throw "monitor data checksum $x" } }
+    'several monitors: ok'
     & {   # screen setups: the real screens are only read and asked (0x40), every switch goes to a stand-in
         $real = Get-ScreensNow; if ($real) {
             if (-not (Test-ScreensSame $real $real) -or -not (Test-ScreensHere $real $real)) { throw "screens read: $real" }
